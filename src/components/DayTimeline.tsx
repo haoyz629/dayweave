@@ -1,4 +1,5 @@
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { TAG_COLOR_HEX } from "../types/dayweave";
 import type { AppSettings, Priority, RecurringOccurrence, Tag, Task } from "../types/dayweave";
 import {
@@ -12,6 +13,8 @@ import {
 } from "../utils/dateUtils";
 import { extractTagFromText } from "../utils/quickCapture";
 import { layoutOverlappingItems, snapMinutes } from "../utils/timelineLayout";
+import { getMaxVisibleSubtasks, selectSubtaskWindow } from "../utils/timelineSubtasks";
+import type { IndexedSubtask, SubtaskWindowResult } from "../utils/timelineSubtasks";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
 import { FluentSelect } from "./FluentSelect";
 import { tip } from "./TooltipHost";
@@ -42,6 +45,7 @@ interface DayTimelineProps {
   onOpenInspector: (taskId: string) => void;
   onInspectRecurringRule?: (ruleId: string) => void;
   onToggleTaskDone: (task: Task) => void;
+  onToggleSubtaskDone: (task: Task, subtaskId: string) => void;
   onToggleOccurrenceDone: (occ: RecurringOccurrence) => void;
   onSkipOccurrence: (occ: RecurringOccurrence) => void;
   onReturnToPool: (task: Task) => void;
@@ -106,24 +110,38 @@ const RecurringIcon = () => (
 );
 
 const SubtaskIcon = () => (
-  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-    <rect x="3" y="3" width="18" height="18" rx="3" />
+  <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+    <rect x="3" y="3" width="18" height="18" rx="3.5" />
     <path strokeLinecap="round" strokeLinejoin="round" d="M8 12l2.5 2.5L16 9" />
   </svg>
 );
 
 const NoteIcon = () => (
-  <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" style={{ flexShrink: 0 }} aria-hidden="true">
-    <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h10" />
+  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ flexShrink: 0 }} aria-hidden="true">
+    <path strokeLinecap="round" d="M4 7h16M4 12h16M4 17h11" />
   </svg>
 );
 
-const NextStepIcon = () => (
-  <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" style={{ flexShrink: 0 }} aria-hidden="true">
-    <circle cx="12" cy="12" r="8" />
-    <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 9l3.5 3-3.5 3" />
+const MiniCheckIcon = () => (
+  <svg width="8" height="8" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+    <path d="M2.2 6.2L4.8 8.8L9.8 3.4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
+
+const ChevronDownIcon = () => (
+  <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.9" style={{ flexShrink: 0, opacity: 0.72 }} aria-hidden="true">
+    <path strokeLinecap="round" strokeLinejoin="round" d="M4.25 6.25L8 10l3.75-3.75" />
+  </svg>
+);
+
+function getDurClass(height: number): string {
+  if (height <= 35) return "is-dur-30";
+  if (height < 55) return "is-dur-45";
+  if (height < 70) return "is-dur-60";
+  if (height < 85) return "is-dur-75";
+  if (height < 110) return "is-dur-90";
+  return "is-dur-120";
+}
 
 export function DayTimeline({
   selectedDate,
@@ -141,6 +159,7 @@ export function DayTimeline({
   onOpenInspector,
   onInspectRecurringRule,
   onToggleTaskDone,
+  onToggleSubtaskDone,
   onToggleOccurrenceDone,
   onSkipOccurrence,
   onReturnToPool,
@@ -152,7 +171,9 @@ export function DayTimeline({
   const scrollRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const inlineInputRef = useRef<HTMLInputElement>(null);
+  const subPopoverRef = useRef<HTMLDivElement>(null);
   const didInitialScrollRef = useRef(false);
+  const batchTimersRef = useRef<Record<string, number>>({});
 
   const [dragState, setDragState] = useState<DragInteraction | null>(null);
   const [selectState, setSelectState] = useState<SelectCreateInteraction | null>(null);
@@ -160,7 +181,135 @@ export function DayTimeline({
   const [inlineTitle, setInlineTitle] = useState("");
   const [inlineTagId, setInlineTagId] = useState<string>("");
   const [inlinePriority, setInlinePriority] = useState<Priority>("");
+  const [pinnedBatchStart, setPinnedBatchStart] = useState<Record<string, number>>({});
+  const [subPopover, setSubPopover] = useState<{
+    taskId: string;
+    rect: { left: number; top: number; bottom: number; width: number; height: number };
+  } | null>(null);
+  const [subPopoverCoords, setSubPopoverCoords] = useState<{ left: number; top: number } | null>(null);
   const { pending, saving, save } = useSaveAttempt();
+
+  // Clear batch auto-advance timers on unmount
+  useEffect(() => {
+    const timers = batchTimersRef.current;
+    return () => {
+      Object.values(timers).forEach((id) => window.clearTimeout(id));
+    };
+  }, []);
+
+  // Close subtask popover when switching date or starting drag/select
+  useEffect(() => {
+    setSubPopover(null);
+  }, [selectedDate]);
+
+  useEffect(() => {
+    if (dragState?.moved || selectState?.moved) {
+      setSubPopover(null);
+    }
+  }, [dragState?.moved, selectState?.moved]);
+
+  // Dismiss subtask popover on outside click or Escape
+  useEffect(() => {
+    if (!subPopover) return;
+    function onPointerDown(e: PointerEvent) {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(".dw-sub-popover, .dw-sub-popover-trigger")) return;
+      setSubPopover(null);
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setSubPopover(null);
+      }
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [subPopover]);
+
+  const activeSubPopoverTask = useMemo(
+    () => (subPopover ? tasks.find((t) => t.id === subPopover.taskId) ?? null : null),
+    [subPopover, tasks],
+  );
+
+  useLayoutEffect(() => {
+    if (!subPopover || !activeSubPopoverTask || !subPopoverRef.current) {
+      setSubPopoverCoords(null);
+      return;
+    }
+    const el = subPopoverRef.current;
+    const pw = el.offsetWidth;
+    const ph = el.offsetHeight;
+    const r = subPopover.rect;
+    const left = Math.round(Math.max(12, Math.min(window.innerWidth - pw - 12, r.left + r.width / 2 - pw / 2)));
+    let top = Math.round(r.bottom + 8);
+    if (top + ph > window.innerHeight - 12) {
+      top = Math.round(Math.max(12, r.top - ph - 8));
+    }
+    setSubPopoverCoords({ left, top });
+  }, [subPopover, activeSubPopoverTask]);
+
+  const handleOpenSubPopover = useCallback(
+    (taskId: string, anchorEl: HTMLElement) => {
+      setSubPopover((prev) => {
+        if (prev?.taskId === taskId) return null;
+        const r = anchorEl.getBoundingClientRect();
+        return {
+          taskId,
+          rect: { left: r.left, top: r.top, bottom: r.bottom, width: r.width, height: r.height },
+        };
+      });
+    },
+    [],
+  );
+
+  const handleCardSubtaskToggle = useCallback(
+    (ev: Task, subtaskId: string, displayHeight: number) => {
+      const maxSubs = getMaxVisibleSubtasks(displayHeight, ev.note.trim().length > 0);
+      const currentPinned = pinnedBatchStart[ev.id];
+      const prevWin = selectSubtaskWindow(ev.subtasks, maxSubs, currentPinned);
+      const prevStart = prevWin.batchStart;
+
+      const nextSubtasks = ev.subtasks.map((s) => (s.id === subtaskId ? { ...s, done: !s.done } : s));
+      const curBatch = nextSubtasks.slice(prevStart, prevStart + maxSubs);
+      const curBatchAllDone = curBatch.length > 0 && curBatch.every((s) => s.done);
+      const hasOtherUndone = nextSubtasks.some(
+        (s, idx) => !s.done && (idx < prevStart || idx >= prevStart + maxSubs),
+      );
+
+      if (batchTimersRef.current[ev.id] !== undefined) {
+        window.clearTimeout(batchTimersRef.current[ev.id]);
+        delete batchTimersRef.current[ev.id];
+      }
+
+      if (maxSubs > 0 && curBatchAllDone && hasOtherUndone) {
+        setPinnedBatchStart((prev) => ({ ...prev, [ev.id]: prevStart }));
+        batchTimersRef.current[ev.id] = window.setTimeout(() => {
+          delete batchTimersRef.current[ev.id];
+          setPinnedBatchStart((prev) => {
+            if (prev[ev.id] === undefined) return prev;
+            const next = { ...prev };
+            delete next[ev.id];
+            return next;
+          });
+        }, 650);
+      } else if (currentPinned !== undefined) {
+        setPinnedBatchStart((prev) => {
+          if (prev[ev.id] === undefined) return prev;
+          const next = { ...prev };
+          delete next[ev.id];
+          return next;
+        });
+      }
+
+      onToggleSubtaskDone(ev, subtaskId);
+    },
+    [onToggleSubtaskDone, pinnedBatchStart],
+  );
 
   const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags]);
   const getTag = (tagId: string) => tagMap.get(tagId) ?? null;
@@ -625,7 +774,13 @@ export function DayTimeline({
       </div>
 
       {/* 00:00 - 24:00 60px/hour Timeline Scroll Container */}
-      <div ref={scrollRef} className="dw-timeline-scroll win-scroll">
+      <div
+        ref={scrollRef}
+        className="dw-timeline-scroll win-scroll"
+        onScroll={() => {
+          if (subPopover) setSubPopover(null);
+        }}
+      >
         <div className="dw-timeline-inner">
           {/* Crisp Vermilion Current Time Indicator */}
           <div
@@ -719,9 +874,9 @@ export function DayTimeline({
                 const startMin = isDragging ? dragState.curStart : ev.startMin;
                 const duration = isDragging ? dragState.curDur : ev.duration;
                 const height = Math.max(26, duration);
-                const compact = height < 44;
+                const compact = height <= 35;
                 const spacious = height >= 76;
-                const extraSpacious = height >= 108;
+                const durCls = getDurClass(height);
                 const pos = layoutMap.get(ev.id) ?? { col: 0, totalCols: 1 };
                 const widthPct = 100 / pos.totalCols;
                 const leftPct = pos.col * widthPct;
@@ -729,10 +884,114 @@ export function DayTimeline({
                 const tagHex = tg ? TAG_COLOR_HEX[tg.color] ?? TAG_COLOR_HEX.blue : TAG_COLOR_HEX.blue;
                 const subDone = ev.subtasks.filter((s) => s.done).length;
                 const allSubDone = ev.subtasks.length > 0 && subDone === ev.subtasks.length;
-                const nextSubtask = ev.subtasks.find((s) => !s.done) ?? null;
+                const firstUndoneIdx = ev.subtasks.findIndex((s) => !s.done);
+                const firstUndone = firstUndoneIdx >= 0 ? ev.subtasks[firstUndoneIdx] : null;
+                const cueIdx = firstUndoneIdx >= 0 ? firstUndoneIdx : 0;
+                const cueSub = ev.subtasks.length > 0 ? ev.subtasks[cueIdx] : null;
                 const noteText = ev.note.trim();
+                const hasSubs = ev.subtasks.length > 0;
+                const hasNote = noteText.length > 0;
+                const maxSubs = getMaxVisibleSubtasks(height, hasNote);
+                const subWin: SubtaskWindowResult = selectSubtaskWindow(
+                  ev.subtasks,
+                  maxSubs,
+                  pinnedBatchStart[ev.id],
+                );
                 const hudAbove = startMin + duration > 22 * 60;
                 const timeRangeStr = `${fmtMinutes(startMin)}–${fmtMinutes(startMin + duration)}`;
+                const isPopOpen = subPopover?.taskId === ev.id;
+                const subTipAttrs = hasSubs
+                  ? tip(`子任务 ${subDone}/${ev.subtasks.length}`, {
+                      sub: firstUndone ? `${firstUndoneIdx + 1}. ${firstUndone.text}` : "全部已完成",
+                      side: "top",
+                    })
+                  : {};
+                const narrowNoteCollapsed = hasNote && (height < 55 || hasSubs);
+
+                const renderSubItem = (sub: IndexedSubtask) => (
+                  <div key={sub.id} className={`dw-sub-item${sub.done ? " is-done" : ""}`}>
+                    <button
+                      type="button"
+                      className={`dw-sub-check-btn${sub.done ? " is-checked" : ""}`}
+                      aria-label={`${sub.done ? "取消完成" : "完成"}第 ${sub.stepNum} 步：${sub.text}`}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleCardSubtaskToggle(ev, sub.id, height);
+                      }}
+                    >
+                      {sub.done && <MiniCheckIcon />}
+                    </button>
+                    <span className="dw-sub-step-num tabular-nums">{sub.stepNum}.</span>
+                    <span className="dw-sub-text">{sub.text}</span>
+                  </div>
+                );
+
+                const renderMoreBtn = () => {
+                  if (subWin.hiddenTotal <= 0) return null;
+                  const hasUndone = subWin.hiddenUndone > 0;
+                  const label = hasUndone ? `+${subWin.hiddenUndone} 未完` : `全${ev.subtasks.length}步`;
+                  return (
+                    <button
+                      type="button"
+                      className={`dw-sub-more-btn dw-sub-popover-trigger${hasUndone ? " has-undone" : ""}${
+                        isPopOpen ? " is-open" : ""
+                      }`}
+                      aria-label={`展开全部 ${ev.subtasks.length} 步子任务`}
+                      aria-expanded={isPopOpen}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenSubPopover(ev.id, e.currentTarget);
+                      }}
+                      {...subTipAttrs}
+                    >
+                      {hasUndone && <span className="dw-sub-more-dot" aria-hidden="true" />}
+                      <span>{label}</span>
+                      <ChevronDownIcon />
+                    </button>
+                  );
+                };
+
+                const renderSubStackRow = (sub: IndexedSubtask, idx: number, totalShown: number) => {
+                  if (idx === totalShown - 1 && subWin.hiddenTotal > 0) {
+                    return (
+                      <div key={sub.id} className="dw-sub-row-wrap">
+                        {renderSubItem(sub)}
+                        {renderMoreBtn()}
+                      </div>
+                    );
+                  }
+                  return renderSubItem(sub);
+                };
+
+                const renderSubChip = () => {
+                  if (!hasSubs) return null;
+                  return (
+                    <button
+                      type="button"
+                      className={`dw-event-micro-chip is-mono is-clickable dw-sub-popover-trigger${
+                        allSubDone ? " is-complete" : ""
+                      }${isPopOpen ? " is-open" : ""}`}
+                      aria-label={`展开子任务清单（${subDone}/${ev.subtasks.length}）`}
+                      aria-expanded={isPopOpen}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenSubPopover(ev.id, e.currentTarget);
+                      }}
+                      {...subTipAttrs}
+                    >
+                      <SubtaskIcon />
+                      <span>
+                        {subDone}/{ev.subtasks.length}
+                      </span>
+                      <ChevronDownIcon />
+                    </button>
+                  );
+                };
+
+                const advCls = subWin.isAdvancing ? " is-advancing" : "";
 
                 return (
                   <div
@@ -762,7 +1021,7 @@ export function DayTimeline({
                         moved: false,
                       });
                     }}
-                    className={`dw-event-block ev-${getColorClass(ev.tagId)}${compact ? " is-compact" : ""}${
+                    className={`dw-event-block ev-${getColorClass(ev.tagId)} ${durCls}${compact ? " is-compact" : ""}${
                       spacious ? " is-spacious" : ""
                     }${ev.done ? " is-done" : ""}${selectedTaskId === ev.id ? " is-selected" : ""}${
                       justWovenTaskId === ev.id ? " is-just-woven" : ""
@@ -794,7 +1053,7 @@ export function DayTimeline({
                     />
 
                     <div className="dw-event-inner">
-                      {/* TIER 1: Primary Anchor — Title + Priority + Right-Anchored Semantic Time */}
+                      {/* ROW 1: Compact Single Header (Wide puts Tag + Subtask Chip + Time on Row 1 to free vertical room) */}
                       <div className="dw-event-head">
                         <div className="dw-event-left">
                           <input
@@ -808,96 +1067,202 @@ export function DayTimeline({
                           <div className={`dw-event-title${ev.done ? " is-done" : ""}`}>{ev.title}</div>
                           {ev.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
                           {ev.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
+                          {compact && cueSub && (
+                            <button
+                              type="button"
+                              className="dw-event-inline-cue dw-event-wide-cue dw-sub-popover-trigger"
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleOpenSubPopover(ev.id, e.currentTarget);
+                              }}
+                              {...subTipAttrs}
+                            >
+                              <span className="dw-event-inline-cue-num tabular-nums">{cueIdx + 1}.</span>
+                              <span className={`dw-event-inline-cue-text${cueSub.done ? " is-done" : ""}`}>
+                                {cueSub.text}
+                              </span>
+                            </button>
+                          )}
                         </div>
 
-                        <div className="dw-event-right">
-                          <span
-                            className={`dw-event-head-time font-mono tabular-nums${
-                              compact ? " is-always" : " is-wide-only"
-                            }`}
-                          >
-                            {timeRangeStr}
-                          </span>
-                          {compact && tg && (
-                            <span className="dw-event-micro-chip is-wide-only">
+                        <div className="dw-event-wide-meta">
+                          {tg && (
+                            <span className="dw-event-micro-chip">
                               <span className="dw-event-tag-dot" style={{ background: tagHex }} aria-hidden="true" />
-                              {tg.name}
+                              <span className="dw-event-tag-name">{tg.name}</span>
                             </span>
                           )}
-                          {compact && noteText && (
-                            <span className="dw-event-note-badge" {...tip(noteText, { side: "top" })}>
+                          {renderSubChip()}
+                          {compact && hasNote && (
+                            <span className="dw-note-badge-compact" {...tip(noteText, { side: "top" })}>
                               <NoteIcon />
                             </span>
                           )}
+                          <span className="dw-event-head-time font-mono tabular-nums">
+                            {timeRangeStr}
+                            {height >= 60 ? ` · ${fmtDuration(duration)}` : ""}
+                          </span>
                         </div>
-                      </div>
 
-                      {/* TIER 2: Secondary Context (Left) + Frosted Micro-Chips (Right) */}
-                      {!compact && (
-                        <div className="dw-event-subrow">
-                          <div className="dw-event-subrow-left">
-                            <span className="dw-event-narrow-time font-mono tabular-nums">
-                              {timeRangeStr}
-                              <span className="dw-event-meta-dur">{fmtDuration(duration)}</span>
-                            </span>
-                            {noteText && (
-                              <span className="dw-event-wide-note" {...tip(noteText, { side: "top" })}>
-                                {noteText}
-                              </span>
-                            )}
-                            {!spacious && noteText && (
-                              <span className="dw-event-note-badge is-narrow-only" {...tip(noteText, { side: "top" })}>
+                        {compact && (
+                          <div className="dw-event-narrow-head-right">
+                            {renderSubChip()}
+                            {hasNote && (
+                              <span className="dw-note-badge-compact" {...tip(noteText, { side: "top" })}>
                                 <NoteIcon />
                               </span>
                             )}
+                            <span className="dw-event-head-time font-mono tabular-nums">{timeRangeStr}</span>
                           </div>
+                        )}
+                      </div>
 
-                          <div className="dw-event-chips">
-                            {tg && (
-                              <span className="dw-event-micro-chip">
-                                <span className="dw-event-tag-dot" style={{ background: tagHex }} aria-hidden="true" />
-                                <span className="dw-event-tag-name">{tg.name}</span>
-                              </span>
-                            )}
-                            {ev.subtasks.length > 0 && (
-                              <span
-                                className={`dw-event-micro-chip is-mono${allSubDone ? " is-complete" : ""}`}
-                                {...tip(
-                                  nextSubtask
-                                    ? `子任务 ${subDone}/${ev.subtasks.length} · 下一项：${nextSubtask.text}`
-                                    : `全部 ${ev.subtasks.length} 项子任务已完成`,
-                                  { side: "top" },
-                                )}
-                              >
-                                <SubtaskIcon />
-                                {subDone}/{ev.subtasks.length}
-                              </span>
-                            )}
-                            <span className="dw-event-micro-chip is-mono is-wide-only">{fmtDuration(duration)}</span>
-                          </div>
+                      {/* Narrow Container Fallback Meta Row (< 330px, >= 45m) */}
+                      {!compact && (
+                        <div className="dw-event-narrow-meta">
+                          <span className="dw-event-head-time font-mono tabular-nums">{timeRangeStr}</span>
+                          {tg && (
+                            <span className="dw-event-micro-chip">
+                              <span className="dw-event-tag-dot" style={{ background: tagHex }} aria-hidden="true" />
+                              <span className="dw-event-tag-name">{tg.name}</span>
+                            </span>
+                          )}
+                          {renderSubChip()}
+                          {narrowNoteCollapsed && (
+                            <span className="dw-note-badge-compact" {...tip(noteText, { side: "top" })}>
+                              <NoteIcon />
+                            </span>
+                          )}
                         </div>
                       )}
 
-                      {/* TIER 3: Spacious Actionable Callout Strip (>=76px) */}
-                      {spacious && (nextSubtask || noteText) && (
-                        <div className="dw-event-callout">
-                          {nextSubtask ? (
-                            <div className="dw-event-next-step">
-                              <NextStepIcon />
-                              <span className="dw-event-context-label">下一步</span>
-                              <span className="dw-event-context-text">{nextSubtask.text}</span>
-                            </div>
+                      {/* BODY: Adaptive Numbered Subtasks + Three-Bars Note (45m–120m+) */}
+                      {!compact && (hasSubs || hasNote) && (
+                        <div
+                          className="dw-event-body"
+                          style={height >= 70 && height < 85 && hasSubs && hasNote ? { gap: 1 } : undefined}
+                        >
+                          {height < 55 ? (
+                            hasSubs && hasNote ? (
+                              <div className={`dw-event-combo-row${advCls}`}>
+                                {subWin.visible[0] && renderSubItem(subWin.visible[0])}
+                                {renderMoreBtn()}
+                                <span className="dw-event-combo-sep is-hide-narrow" aria-hidden="true" />
+                                <div className="dw-event-combo-note is-hide-narrow" {...tip(noteText, { side: "top" })}>
+                                  <span className="dw-note-icon-lead" aria-label="备注">
+                                    <NoteIcon />
+                                  </span>
+                                  <span className="dw-note-text">{noteText}</span>
+                                </div>
+                              </div>
+                            ) : hasSubs ? (
+                              <div
+                                className={`dw-event-sub-inline-row${subWin.visible.length === 1 ? " is-single" : ""}${advCls}`}
+                              >
+                                {subWin.visible.map((s) => renderSubItem(s))}
+                                {renderMoreBtn()}
+                              </div>
+                            ) : (
+                              <div className="dw-event-note-strip" {...tip(noteText, { side: "top" })}>
+                                <span className="dw-note-icon-lead" aria-label="备注">
+                                  <NoteIcon />
+                                </span>
+                                <span className="dw-note-text">{noteText}</span>
+                              </div>
+                            )
+                          ) : height < 70 ? (
+                            hasSubs && hasNote ? (
+                              <>
+                                <div
+                                  className={`dw-event-sub-inline-row${subWin.visible.length === 1 ? " is-single" : ""}${advCls}`}
+                                >
+                                  {subWin.visible.map((s) => renderSubItem(s))}
+                                  {renderMoreBtn()}
+                                </div>
+                                <div className="dw-event-note-strip has-top-sep" {...tip(noteText, { side: "top" })}>
+                                  <span className="dw-note-icon-lead" aria-label="备注">
+                                    <NoteIcon />
+                                  </span>
+                                  <span className="dw-note-text">{noteText}</span>
+                                </div>
+                              </>
+                            ) : hasSubs ? (
+                              <div className={`dw-event-sub-stack${advCls}`}>
+                                {subWin.visible.map((s, idx) => renderSubStackRow(s, idx, subWin.visible.length))}
+                              </div>
+                            ) : (
+                              <div className="dw-event-note-strip is-box" {...tip(noteText, { side: "top" })}>
+                                <span className="dw-note-icon-lead" aria-label="备注">
+                                  <NoteIcon />
+                                </span>
+                                <span className="dw-note-text is-clamp-2">{noteText}</span>
+                              </div>
+                            )
+                          ) : height < 85 ? (
+                            hasSubs && hasNote ? (
+                              <>
+                                <div className={`dw-event-sub-stack${advCls}`} style={{ gap: 1 }}>
+                                  {subWin.visible.map((s, idx) => renderSubStackRow(s, idx, subWin.visible.length))}
+                                </div>
+                                <div className="dw-event-note-strip has-top-sep" {...tip(noteText, { side: "top" })}>
+                                  <span className="dw-note-icon-lead" aria-label="备注">
+                                    <NoteIcon />
+                                  </span>
+                                  <span className="dw-note-text">{noteText}</span>
+                                </div>
+                              </>
+                            ) : hasSubs ? (
+                              <div className={`dw-event-sub-stack${advCls}`}>
+                                {subWin.visible.map((s, idx) => renderSubStackRow(s, idx, subWin.visible.length))}
+                              </div>
+                            ) : (
+                              <div className="dw-event-note-strip is-box" {...tip(noteText, { side: "top" })}>
+                                <span className="dw-note-icon-lead" aria-label="备注">
+                                  <NoteIcon />
+                                </span>
+                                <span className="dw-note-text is-clamp-2">{noteText}</span>
+                              </div>
+                            )
+                          ) : height < 110 ? (
+                            <>
+                              {hasSubs && (
+                                <div className={`dw-event-sub-stack${advCls}`}>
+                                  {subWin.visible.map((s, idx) => renderSubStackRow(s, idx, subWin.visible.length))}
+                                </div>
+                              )}
+                              {hasNote && (
+                                <div
+                                  className={`dw-event-note-strip${hasSubs ? " has-top-sep" : " is-box"}`}
+                                  {...tip(noteText, { side: "top" })}
+                                >
+                                  <span className="dw-note-icon-lead" aria-label="备注">
+                                    <NoteIcon />
+                                  </span>
+                                  <span className={`dw-note-text${hasSubs ? "" : " is-clamp-3"}`}>{noteText}</span>
+                                </div>
+                              )}
+                            </>
                           ) : (
-                            <div className={`dw-event-note-line${extraSpacious ? " is-clamp-2" : ""}`}>
-                              <NoteIcon />
-                              <span className="dw-event-context-text">{noteText}</span>
-                            </div>
-                          )}
-                          {nextSubtask && noteText && extraSpacious && (
-                            <div className="dw-event-note-line">
-                              <NoteIcon />
-                              <span className="dw-event-context-text">{noteText}</span>
-                            </div>
+                            <>
+                              {hasSubs && (
+                                <div className={`dw-event-sub-stack${advCls}`}>
+                                  {subWin.visible.map((s, idx) => renderSubStackRow(s, idx, subWin.visible.length))}
+                                </div>
+                              )}
+                              {hasNote && (
+                                <div
+                                  className="dw-event-note-strip is-box"
+                                  style={hasSubs ? { marginTop: 1 } : undefined}
+                                  {...tip(noteText, { side: "top" })}
+                                >
+                                  <span className="dw-note-icon-lead" aria-label="备注">
+                                    <NoteIcon />
+                                  </span>
+                                  <span className="dw-note-text is-clamp-2">{noteText}</span>
+                                </div>
+                              )}
+                            </>
                           )}
                         </div>
                       )}
@@ -965,14 +1330,16 @@ export function DayTimeline({
                     ? pendingOccReschedule.nextDuration
                     : origDur;
                 const height = Math.max(26, duration);
-                const compact = height < 44;
+                const compact = height <= 35;
                 const spacious = height >= 76;
+                const durCls = getDurClass(height);
                 const pos = layoutMap.get(occ.id) ?? { col: 0, totalCols: 1 };
                 const widthPct = 100 / pos.totalCols;
                 const leftPct = pos.col * widthPct;
                 const tg = getTag(occ.tagId);
                 const tagHex = tg ? TAG_COLOR_HEX[tg.color] ?? TAG_COLOR_HEX.blue : TAG_COLOR_HEX.blue;
                 const noteText = occ.note.trim();
+                const hasNote = noteText.length > 0;
                 const hudAbove = startMin + duration > 22 * 60;
                 const timeRangeStr = `${fmtMinutes(startMin)}–${fmtMinutes(startMin + duration)}`;
 
@@ -1005,7 +1372,7 @@ export function DayTimeline({
                         moved: false,
                       });
                     }}
-                    className={`dw-event-block ev-${getColorClass(occ.tagId)}${compact ? " is-compact" : ""}${
+                    className={`dw-event-block ev-${getColorClass(occ.tagId)} ${durCls}${compact ? " is-compact" : ""}${
                       spacious ? " is-spacious" : ""
                     }${occ.done ? " is-done" : ""}${isPending ? " is-pending-reschedule" : ""}`}
                     style={{
@@ -1053,65 +1420,71 @@ export function DayTimeline({
                           {occ.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
                         </div>
 
-                        <div className="dw-event-right">
-                          <span
-                            className={`dw-event-head-time font-mono tabular-nums${
-                              compact ? " is-always" : " is-wide-only"
-                            }`}
-                          >
-                            {timeRangeStr}
-                          </span>
-                          {compact && tg && (
-                            <span className="dw-event-micro-chip is-wide-only">
+                        <div className="dw-event-wide-meta">
+                          {tg && (
+                            <span className="dw-event-micro-chip">
                               <span className="dw-event-tag-dot" style={{ background: tagHex }} aria-hidden="true" />
-                              {tg.name}
+                              <span className="dw-event-tag-name">{tg.name}</span>
                             </span>
                           )}
-                          {compact && noteText && (
-                            <span className="dw-event-note-badge" {...tip(noteText, { side: "top" })}>
+                          <span className="dw-event-micro-chip">重复</span>
+                          {compact && hasNote && (
+                            <span className="dw-note-badge-compact" {...tip(noteText, { side: "top" })}>
+                              <NoteIcon />
+                            </span>
+                          )}
+                          <span className="dw-event-head-time font-mono tabular-nums">
+                            {timeRangeStr}
+                            {height >= 60 ? ` · ${fmtDuration(duration)}` : ""}
+                          </span>
+                        </div>
+
+                        {compact && (
+                          <div className="dw-event-narrow-head-right">
+                            {hasNote && (
+                              <span className="dw-note-badge-compact" {...tip(noteText, { side: "top" })}>
+                                <NoteIcon />
+                              </span>
+                            )}
+                            <span className="dw-event-head-time font-mono tabular-nums">{timeRangeStr}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      {!compact && (
+                        <div className="dw-event-narrow-meta">
+                          <span className="dw-event-head-time font-mono tabular-nums">{timeRangeStr}</span>
+                          {tg && (
+                            <span className="dw-event-micro-chip">
+                              <span className="dw-event-tag-dot" style={{ background: tagHex }} aria-hidden="true" />
+                              <span className="dw-event-tag-name">{tg.name}</span>
+                            </span>
+                          )}
+                          <span className="dw-event-micro-chip">重复</span>
+                          {height < 55 && hasNote && (
+                            <span className="dw-note-badge-compact" {...tip(noteText, { side: "top" })}>
                               <NoteIcon />
                             </span>
                           )}
                         </div>
-                      </div>
-
-                      {!compact && (
-                        <div className="dw-event-subrow">
-                          <div className="dw-event-subrow-left">
-                            <span className="dw-event-narrow-time font-mono tabular-nums">
-                              {timeRangeStr}
-                              <span className="dw-event-meta-dur">{fmtDuration(duration)}</span>
-                            </span>
-                            {noteText && (
-                              <span className="dw-event-wide-note" {...tip(noteText, { side: "top" })}>
-                                {noteText}
-                              </span>
-                            )}
-                            {!spacious && noteText && (
-                              <span className="dw-event-note-badge is-narrow-only" {...tip(noteText, { side: "top" })}>
-                                <NoteIcon />
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="dw-event-chips">
-                            {tg && (
-                              <span className="dw-event-micro-chip">
-                                <span className="dw-event-tag-dot" style={{ background: tagHex }} aria-hidden="true" />
-                                <span className="dw-event-tag-name">{tg.name}</span>
-                              </span>
-                            )}
-                            <span className="dw-event-micro-chip">重复</span>
-                            <span className="dw-event-micro-chip is-mono is-wide-only">{fmtDuration(duration)}</span>
-                          </div>
-                        </div>
                       )}
 
-                      {spacious && noteText && (
-                        <div className="dw-event-callout">
-                          <div className="dw-event-note-line">
-                            <NoteIcon />
-                            <span className="dw-event-context-text">{noteText}</span>
+                      {!compact && hasNote && (
+                        <div className="dw-event-body">
+                          <div
+                            className={`dw-event-note-strip${height >= 55 ? " is-box" : ""}`}
+                            {...tip(noteText, { side: "top" })}
+                          >
+                            <span className="dw-note-icon-lead" aria-label="备注">
+                              <NoteIcon />
+                            </span>
+                            <span
+                              className={`dw-note-text${
+                                height >= 85 ? " is-clamp-3" : height >= 55 ? " is-clamp-2" : ""
+                              }`}
+                            >
+                              {noteText}
+                            </span>
                           </div>
                         </div>
                       )}
@@ -1288,6 +1661,71 @@ export function DayTimeline({
           </div>
         </div>
       </div>
+
+      {/* In-Place Quick Subtask Checklist Popover (Portal, Zero Redundant Copy) */}
+      {subPopover && activeSubPopoverTask && activeSubPopoverTask.subtasks.length > 0 && (() => {
+        const popTask = activeSubPopoverTask;
+        const popTg = getTag(popTask.tagId);
+        const popHex = popTg ? TAG_COLOR_HEX[popTg.color] ?? TAG_COLOR_HEX.blue : TAG_COLOR_HEX.blue;
+        const popDone = popTask.subtasks.filter((s) => s.done).length;
+        const popAllDone = popDone === popTask.subtasks.length;
+        return createPortal(
+          <div
+            ref={subPopoverRef}
+            className="dw-sub-popover"
+            role="dialog"
+            aria-label={`${popTask.title} 子任务清单`}
+            style={
+              subPopoverCoords
+                ? { left: `${subPopoverCoords.left}px`, top: `${subPopoverCoords.top}px`, visibility: "visible" }
+                : { left: 0, top: 0, visibility: "hidden" }
+            }
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="dw-sub-pop-head">
+              <div className="dw-sub-pop-title-wrap">
+                <span className="dw-sub-pop-dot" style={{ background: popHex }} aria-hidden="true" />
+                <span className="dw-sub-pop-title">{popTask.title}</span>
+              </div>
+              <div className="dw-sub-pop-actions">
+                <span className={`dw-sub-pop-count tabular-nums${popAllDone ? " is-complete" : ""}`}>
+                  {popDone}/{popTask.subtasks.length}
+                </span>
+                <button
+                  type="button"
+                  className="dw-sub-pop-close"
+                  aria-label="关闭"
+                  onClick={() => setSubPopover(null)}
+                >
+                  <RemoveIcon />
+                </button>
+              </div>
+            </div>
+            <div className="dw-sub-pop-list win-scroll">
+              {popTask.subtasks.map((s, idx) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={`dw-sub-pop-item${s.done ? " is-done" : ""}`}
+                  onClick={() => onToggleSubtaskDone(popTask, s.id)}
+                >
+                  <span
+                    className={`dw-sub-check-btn${s.done ? " is-checked" : ""}`}
+                    style={{ ["--ev-bar" as string]: popHex }}
+                    aria-hidden="true"
+                  >
+                    {s.done && <MiniCheckIcon />}
+                  </span>
+                  <span className="dw-sub-pop-num tabular-nums">{idx + 1}.</span>
+                  <span className="dw-sub-pop-text">{s.text}</span>
+                </button>
+              ))}
+            </div>
+          </div>,
+          document.body,
+        );
+      })()}
     </div>
   );
 }

@@ -11,6 +11,8 @@ interface TitleBarProps {
   activeModule: AppModule;
   calendarView: CalendarView;
   tags: Tag[];
+  floatingVisible: boolean;
+  onToggleFloating: () => void;
   onSwitchCalendarView: (view: CalendarView) => void;
   onQuickCapture: (rawText: string) => Promise<boolean>;
   onOpenCreateModal: () => void;
@@ -21,6 +23,8 @@ export function TitleBar({
   activeModule,
   calendarView,
   tags,
+  floatingVisible,
+  onToggleFloating,
   onSwitchCalendarView,
   onQuickCapture,
   onOpenCreateModal,
@@ -261,6 +265,39 @@ export function TitleBar({
             </button>
           </div>
         )}
+
+        <button
+          type="button"
+          className={`dw-floating-toggle-btn${floatingVisible ? " is-active" : ""}`}
+          aria-pressed={floatingVisible}
+          aria-label="最小化并切换到桌面浮窗"
+          onClick={onToggleFloating}
+          {...tip("最小化并切换到桌面浮窗", { side: "bottom" })}
+        >
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.45"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M13.5 5.5V4.25A1.75 1.75 0 0 0 11.75 2.5h-8A1.75 1.75 0 0 0 2 4.25v6.5A1.75 1.75 0 0 0 3.75 12.5H6" />
+            <rect
+              x="7.75"
+              y="7.25"
+              width="6.25"
+              height="6.75"
+              rx="1.5"
+              fill="currentColor"
+              fillOpacity={floatingVisible ? "0.22" : "0.10"}
+            />
+            <path d="M9.6 9.65h2.55M9.6 11.7h1.65" strokeWidth="1.25" />
+          </svg>
+        </button>
 
         <div className="dw-win-controls" role="group" aria-label="窗口控制">
           <button

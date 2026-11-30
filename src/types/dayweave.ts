@@ -4,6 +4,33 @@ export type Priority = "" | "P1" | "P2";
 export type RecurrenceFrequency = "daily" | "weekdays" | "weekly" | "monthly";
 export type AppModule = "workbench" | "tasks" | "recurring" | "trash" | "settings";
 export type CalendarView = "day" | "month";
+export type FloatingExpandedView = "today" | "month-compact" | "month-board";
+export type FloatingView = FloatingExpandedView | "capsule";
+export type FloatingLayer = "top" | "desktop";
+
+export interface FloatingState {
+  visible: boolean;
+  view: FloatingView;
+  lastExpandedView: FloatingExpandedView;
+  layer: FloatingLayer;
+  opacity: number;
+  hoverClarify: boolean;
+  locked: boolean;
+  shortcut: string;
+  launchOnStart: boolean;
+}
+
+export const DEFAULT_FLOATING_STATE: FloatingState = {
+  visible: false,
+  view: "today",
+  lastExpandedView: "today",
+  layer: "top",
+  opacity: 16,
+  hoverClarify: true,
+  locked: false,
+  shortcut: "Alt+Shift+Space",
+  launchOnStart: false,
+};
 
 export interface Tag {
   id: string;
@@ -134,6 +161,7 @@ export interface AppSettings {
   defaultDuration: number;
   enableDragCreate: boolean;
   autoDraft: boolean;
+  reminderEnabled: boolean;
   taskLeadMinutes: number;
   closeToTray: boolean;
 }
@@ -170,6 +198,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultDuration: 60,
   enableDragCreate: true,
   autoDraft: true,
+  reminderEnabled: true,
   taskLeadMinutes: 5,
   closeToTray: true,
 };
@@ -178,13 +207,17 @@ export function parseSettingsMap(map: Record<string, string>): AppSettings {
   const snapRaw = Number(map["ui.snap_step"]);
   const durRaw = Number(map["ui.default_duration"]);
   const leadRaw = Number(map["ui.reminder.task_lead"]);
+  const validLead = Number.isInteger(leadRaw) && leadRaw >= 0 && leadRaw <= 60 ? leadRaw : 5;
+  const rawEnabled = map["ui.reminder.enabled"];
+  const reminderEnabled = rawEnabled === undefined ? validLead > 0 : rawEnabled !== "false";
   return {
     showLunar: map["ui.show_lunar"] !== "false",
     snapStep: snapRaw === 30 ? 30 : 15,
     defaultDuration: Number.isFinite(durRaw) && durRaw >= 15 && durRaw <= 240 ? durRaw : 60,
     enableDragCreate: map["ui.enable_drag_create"] !== "false",
     autoDraft: map["ui.auto_draft"] !== "false",
-    taskLeadMinutes: Number.isInteger(leadRaw) && leadRaw >= 0 && leadRaw <= 60 ? leadRaw : 5,
+    reminderEnabled,
+    taskLeadMinutes: validLead > 0 ? validLead : 5,
     closeToTray: map["ui.desktop.close_to_tray"] !== "false",
   };
 }

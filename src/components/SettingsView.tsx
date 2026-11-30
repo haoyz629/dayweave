@@ -1,17 +1,29 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { HolidayCalendarSettings } from "../holiday-calendar-status";
-import { getAutostartEnabled, sendTestNotification, setAutostartEnabled } from "../tauri";
+import {
+  getAutostartEnabled,
+  resetFloatingPosition,
+  sendTestNotification,
+  setAutostartEnabled,
+  setFloatingLaunchOnStart,
+  setFloatingLayer,
+  setFloatingShortcut,
+  setFloatingView,
+  setFloatingVisible,
+} from "../tauri";
 import { TAG_COLOR_HEX, TAG_COLOR_LABELS } from "../types/dayweave";
-import type { AppSettings, Tag, TagColor, Task } from "../types/dayweave";
+import type { AppSettings, FloatingLayer, FloatingState, FloatingView, Tag, TagColor, Task } from "../types/dayweave";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
 import { FluentSelect } from "./FluentSelect";
 
 interface SettingsViewProps {
   settings: AppSettings;
+  floatingState: FloatingState;
   savingSettings: boolean;
   tags: Tag[];
   tasks: Task[];
   onUpdateSetting: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
+  onFloatingStateChange: (next: FloatingState) => void;
   onCreateTag: (name: string, color: TagColor) => Promise<boolean>;
   onDeleteTag: (tagId: string) => Promise<boolean>;
   onNotify: (msg: string, isError?: boolean) => void;
@@ -19,10 +31,12 @@ interface SettingsViewProps {
 
 export function SettingsView({
   settings,
+  floatingState,
   savingSettings,
   tags,
   tasks,
   onUpdateSetting,
+  onFloatingStateChange,
   onCreateTag,
   onDeleteTag,
   onNotify,
@@ -283,15 +297,190 @@ export function SettingsView({
             <HolidayCalendarSettings compact onResult={(msg, err) => onNotify(msg, err)} />
           </div>
 
-          {/* 5. Desktop Reminders & System */}
+          {/* 5. Desktop Floating Widget & Month Calendar */}
+          <div className="dw-settings-card">
+            <div className="dw-settings-card-title">桌面浮窗与月历</div>
+
+            <div className="dw-settings-row">
+              <div>
+                <div className="dw-settings-row-title">显示桌面浮窗</div>
+                <div className="dw-settings-row-sub">
+                  在桌面以轻透玻璃形态常驻今日轻单、桌面月历或悬浮胶囊
+                </div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <button
+                  type="button"
+                  className="dw-btn-ghost"
+                  onClick={async () => {
+                    try {
+                      const next = await resetFloatingPosition();
+                      onFloatingStateChange(next);
+                      onNotify("已将桌面浮窗回正到主屏右上安全区");
+                    } catch (err) {
+                      onNotify(`重置位置失败：${String(err)}`, true);
+                    }
+                  }}
+                >
+                  重置位置
+                </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={floatingState.visible}
+                  onClick={async () => {
+                    try {
+                      const next = await setFloatingVisible(!floatingState.visible);
+                      onFloatingStateChange(next);
+                      onNotify(next.visible ? "已开启桌面浮窗" : "已隐藏桌面浮窗");
+                    } catch (err) {
+                      onNotify(`切换桌面浮窗失败：${String(err)}`, true);
+                    }
+                  }}
+                  className={`sw-track${floatingState.visible ? " on" : ""}`}
+                >
+                  <div className="sw-thumb" />
+                </button>
+              </div>
+            </div>
+
+            <div className="dw-settings-row">
+              <div>
+                <div className="dw-settings-row-title">启动今序时自动显示桌面浮窗</div>
+                <div className="dw-settings-row-sub">配合开机启动，登录后直接呈现桌面轻单或月历</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={floatingState.launchOnStart}
+                onClick={async () => {
+                  try {
+                    const next = await setFloatingLaunchOnStart(!floatingState.launchOnStart);
+                    onFloatingStateChange(next);
+                    onNotify(next.launchOnStart ? "已开启启动时自动显示桌面浮窗" : "已关闭启动时自动显示桌面浮窗");
+                  } catch (err) {
+                    onNotify(`保存设置失败：${String(err)}`, true);
+                  }
+                }}
+                className={`sw-track${floatingState.launchOnStart ? " on" : ""}`}
+              >
+                <div className="sw-thumb" />
+              </button>
+            </div>
+
+            <div className="dw-settings-row">
+              <div>
+                <div className="dw-settings-row-title">浮窗视图形态</div>
+                <div className="dw-settings-row-sub">也可在浮窗顶部或系统托盘菜单随时切换</div>
+              </div>
+              <FluentSelect<FloatingView>
+                ariaLabel="浮窗视图形态"
+                style={{ width: 176 }}
+                value={floatingState.view}
+                onChange={async (v) => {
+                  try {
+                    const next = await setFloatingView(v);
+                    onFloatingStateChange(next);
+                  } catch (err) {
+                    onNotify(`切换形态失败：${String(err)}`, true);
+                  }
+                }}
+                options={[
+                  { value: "today", label: "今日轻单" },
+                  { value: "month-compact", label: "紧凑月历" },
+                  { value: "month-board", label: "桌面大月历" },
+                  { value: "capsule", label: "悬浮胶囊" },
+                ]}
+              />
+            </div>
+
+            <div className="dw-settings-row">
+              <div>
+                <div className="dw-settings-row-title">显示层级</div>
+                <div className="dw-settings-row-sub">置顶悬浮压在窗口上方；贴靠桌面留在壁纸层且 Win+D 保留</div>
+              </div>
+              <FluentSelect<FloatingLayer>
+                ariaLabel="显示层级"
+                style={{ width: 176 }}
+                value={floatingState.layer}
+                onChange={async (v) => {
+                  try {
+                    const next = await setFloatingLayer(v);
+                    onFloatingStateChange(next);
+                    onNotify(v === "desktop" ? "浮窗已切换为贴靠桌面层" : "浮窗已切换为置顶悬浮");
+                  } catch (err) {
+                    onNotify(`切换层级失败：${String(err)}`, true);
+                  }
+                }}
+                options={[
+                  { value: "top", label: "置顶悬浮" },
+                  { value: "desktop", label: "贴靠桌面" },
+                ]}
+              />
+            </div>
+
+            <div className="dw-settings-row">
+              <div>
+                <div className="dw-settings-row-title">全局呼出与快录快捷键</div>
+                <div className="dw-settings-row-sub">任意应用下按下即可唤出浮窗并聚焦快录（胶囊态自动展开临时快录）</div>
+              </div>
+              <FluentSelect<string>
+                ariaLabel="全局呼出与快录快捷键"
+                style={{ width: 212 }}
+                value={floatingState.shortcut}
+                onChange={async (v) => {
+                  try {
+                    const next = await setFloatingShortcut(v);
+                    onFloatingStateChange(next);
+                    onNotify(v ? `全局快录快捷键已设为 ${v}` : "已关闭全局快录快捷键");
+                  } catch (err) {
+                    onNotify(String(err), true);
+                  }
+                }}
+                options={[
+                  { value: "Alt+Shift+Space", label: "Alt+Shift+Space（推荐）" },
+                  { value: "Alt+K", label: "Alt+K" },
+                  { value: "Ctrl+Alt+D", label: "Ctrl+Alt+D" },
+                  { value: "Ctrl+Shift+Space", label: "Ctrl+Shift+Space" },
+                  { value: "", label: "关闭全局快捷键" },
+                  ...(["Alt+Shift+Space", "Alt+K", "Ctrl+Alt+D", "Ctrl+Shift+Space", ""].includes(floatingState.shortcut)
+                    ? []
+                    : [{ value: floatingState.shortcut, label: floatingState.shortcut }]),
+                ]}
+              />
+            </div>
+          </div>
+
+          {/* 6. Desktop Reminders & System */}
           <div className="dw-settings-card">
             <div className="dw-settings-card-title">提醒与系统</div>
 
             <div className="dw-settings-row">
               <div>
+                <div className="dw-settings-row-title">任务桌面通知</div>
+                <div className="dw-settings-row-sub">
+                  关闭后不再弹出任务开始前、结束前及稍后提醒的 Windows 通知
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.reminderEnabled}
+                disabled={savingSettings}
+                onClick={() => onUpdateSetting("reminderEnabled", !settings.reminderEnabled)}
+                className={`sw-track${settings.reminderEnabled ? " on" : ""}`}
+              >
+                <div className="sw-thumb" />
+              </button>
+            </div>
+
+            <div className="dw-settings-row" style={settings.reminderEnabled ? undefined : { opacity: 0.56 }}>
+              <div>
                 <div className="dw-settings-row-title">日程提前提醒</div>
                 <div className="dw-settings-row-sub">
-                  开始前和结束前触发 Windows 通知
+                  {settings.reminderEnabled
+                    ? "开始前和结束前触发 Windows 通知"
+                    : "已关闭任务桌面通知，重新开启后将恢复此提前时长"}
                 </div>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -299,21 +488,25 @@ export function SettingsView({
                   ariaLabel="日程提前提醒"
                   style={{ width: 156 }}
                   value={settings.taskLeadMinutes}
-                  disabled={savingSettings}
+                  disabled={savingSettings || !settings.reminderEnabled}
                   onChange={(v) => onUpdateSetting("taskLeadMinutes", v)}
                   options={[
-                    { value: 0, label: "关闭提醒" },
                     { value: 5, label: "提前 5 分钟（推荐）" },
                     { value: 10, label: "提前 10 分钟" },
                     { value: 15, label: "提前 15 分钟" },
                     { value: 30, label: "提前 30 分钟" },
                     { value: 60, label: "提前 60 分钟" },
-                    ...([0, 5, 10, 15, 30, 60].includes(settings.taskLeadMinutes)
+                    ...([5, 10, 15, 30, 60].includes(settings.taskLeadMinutes)
                       ? []
                       : [{ value: settings.taskLeadMinutes, label: `提前 ${settings.taskLeadMinutes} 分钟` }]),
                   ]}
                 />
-                <button type="button" className="dw-btn-ghost" onClick={() => void handleTestNotification()}>
+                <button
+                  type="button"
+                  className="dw-btn-ghost"
+                  disabled={!settings.reminderEnabled}
+                  onClick={() => void handleTestNotification()}
+                >
                   测试通知
                 </button>
               </div>

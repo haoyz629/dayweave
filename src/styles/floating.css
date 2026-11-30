@@ -1,0 +1,1674 @@
+/* =========================================================================
+   今序 · Dayweave — Refined Win11 Fluent Light Acrylic Floating Widget
+   Unified 12px Alignment Rail · Crisp Halo-Free Ink · Ceramic Active Cards
+   ========================================================================= */
+
+html.dw-floating-doc,
+html.dw-floating-doc body,
+html.dw-floating-doc #root {
+  background: transparent !important;
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+}
+
+.dw-fl-root {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  --fl-alpha: var(--fl-base-alpha, 0.14);
+  --fl-ink-primary: #090F1D;
+  --fl-ink-secondary: #162235;
+  --fl-ink-muted: #29384E;
+  --fl-ink-faint: rgba(15, 23, 42, 0.44);
+  --fl-accent-glass: #1E40AF;
+  --fl-hairline: rgba(15, 23, 42, 0.10);
+  --fl-glass-control: rgba(255, 255, 255, 0.36);
+  --fl-glass-control-hover: rgba(255, 255, 255, 0.74);
+  --fl-glass-control-border: rgba(15, 23, 42, 0.11);
+}
+
+.dw-fl-root[data-hover-clarify="true"]:hover,
+.dw-fl-root[data-hover-clarify="true"]:focus-within,
+.dw-fl-root[data-hover-clarify="true"].is-popover-open,
+.dw-fl-root.is-interacting {
+  --fl-alpha: var(--fl-hover-alpha, 0.26);
+}
+
+/* Color accent tokens: Luminous ceramic-frost tints stay clean over any wallpaper */
+.dw-fl-c-blue {
+  --fl-dot: #2563EB;
+  --fl-ink: #1D4ED8;
+  --fl-card-bg: rgba(240, 246, 255, 0.78);
+  --fl-card-bd: rgba(37, 99, 235, 0.24);
+  --fl-badge-bg: rgba(37, 99, 235, 0.12);
+}
+.dw-fl-c-indigo {
+  --fl-dot: #6366F1;
+  --fl-ink: #4338CA;
+  --fl-card-bg: rgba(244, 243, 255, 0.78);
+  --fl-card-bd: rgba(99, 102, 241, 0.24);
+  --fl-badge-bg: rgba(99, 102, 241, 0.12);
+}
+.dw-fl-c-emerald {
+  --fl-dot: #10B981;
+  --fl-ink: #047857;
+  --fl-card-bg: rgba(239, 250, 245, 0.80);
+  --fl-card-bd: rgba(16, 185, 129, 0.28);
+  --fl-badge-bg: rgba(16, 185, 129, 0.13);
+}
+.dw-fl-c-amber {
+  --fl-dot: #D97706;
+  --fl-ink: #B45309;
+  --fl-card-bg: rgba(254, 249, 236, 0.82);
+  --fl-card-bd: rgba(217, 119, 6, 0.28);
+  --fl-badge-bg: rgba(217, 119, 6, 0.13);
+}
+.dw-fl-c-rose {
+  --fl-dot: #E11D48;
+  --fl-ink: #BE123C;
+  --fl-card-bg: rgba(255, 243, 245, 0.80);
+  --fl-card-bd: rgba(225, 29, 72, 0.26);
+  --fl-badge-bg: rgba(225, 29, 72, 0.12);
+}
+
+/* Main Crisp Square-Rounded Acrylic Surface (matches native Win11 DWMWCP_ROUND 8px) */
+.dw-fl-surface {
+  flex: 1;
+  min-height: 0;
+  border-radius: 8px;
+  background: rgba(248, 251, 255, var(--fl-alpha));
+  border: 1px solid rgba(255, 255, 255, 0.46);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.58),
+    inset 0 0 0 1px rgba(15, 23, 42, 0.08);
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+  transition: background 180ms var(--w-ease), border-color 180ms var(--w-ease);
+}
+
+.dw-fl-root.is-interacting .dw-fl-surface {
+  background: rgba(248, 251, 255, 0.34);
+  border-color: rgba(37, 99, 235, 0.48);
+}
+
+/* =========================================================================
+   Header (42px · Left rail 12px · Guaranteed zero overlap at 332px width)
+   ========================================================================= */
+.dw-fl-head {
+  height: 42px;
+  padding: 0 8px 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  background: rgba(255, 255, 255, 0.14);
+  border-bottom: 1px solid var(--fl-hairline);
+  cursor: grab;
+  flex-shrink: 0;
+}
+.dw-fl-head:active { cursor: grabbing; }
+.dw-fl-root[data-locked="true"] .dw-fl-head,
+.dw-fl-root[data-locked="true"] .dw-fl-capsule {
+  cursor: default !important;
+}
+
+.dw-fl-head-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+/* Fixed-width meta slot keeps [今日 | 月历] pixel-locked across all views */
+.dw-fl-head-meta {
+  width: 114px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.dw-fl-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--fl-ink-primary);
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dw-fl-stat {
+  font-family: var(--w-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--fl-ink-muted);
+  background: rgba(15, 23, 42, 0.06);
+  padding: 1px 5px;
+  border-radius: 999px;
+  line-height: 1.3;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Unified Segmented Switcher — softer glass track, crisp elevated white thumb */
+.dw-fl-view-switch {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 2px;
+  border-radius: var(--w-radius-md);
+  background: rgba(15, 23, 42, 0.065);
+  border: 1px solid rgba(15, 23, 42, 0.07);
+  flex-shrink: 0;
+}
+
+.dw-fl-view-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc(50% - 2px);
+  border-radius: var(--w-radius-sm);
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.10);
+  transition: transform 200ms var(--w-ease);
+  pointer-events: none;
+  z-index: 0;
+}
+.dw-fl-view-thumb.is-month {
+  transform: translateX(100%);
+}
+
+.dw-fl-view-btn {
+  position: relative;
+  z-index: 1;
+  min-width: 32px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--w-radius-sm);
+  border: none;
+  background: transparent;
+  color: var(--fl-ink-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 150ms var(--w-ease);
+}
+.dw-fl-view-btn:hover:not(.is-active) {
+  color: var(--fl-ink-primary);
+}
+.dw-fl-view-btn.is-active {
+  color: var(--w-accent-ink);
+  font-weight: 600;
+}
+
+/* Header Action Icons — crisp, unwashed, active state stays sharp */
+.dw-fl-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.dw-fl-ico {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fl-ink-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 140ms var(--w-ease), color 140ms var(--w-ease), border-color 140ms var(--w-ease);
+}
+.dw-fl-ico:hover {
+  background: rgba(255, 255, 255, 0.56);
+  color: var(--fl-ink-primary);
+}
+.dw-fl-ico.is-active {
+  color: var(--w-accent-ink);
+  background: rgba(37, 99, 235, 0.13);
+  border-color: rgba(37, 99, 235, 0.22);
+}
+.dw-fl-ico.is-active:hover {
+  background: rgba(37, 99, 235, 0.19);
+}
+.dw-fl-ico.is-return:hover {
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+}
+.dw-fl-ico svg {
+  width: 14px;
+  height: 14px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* =========================================================================
+   Body & Unified 3-Column Task Rows (12px outer rail)
+   ========================================================================= */
+.dw-fl-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.dw-fl-body.win-scroll::-webkit-scrollbar,
+.dw-fl-day-agenda.win-scroll::-webkit-scrollbar,
+.dw-fl-pool-list.win-scroll::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+.dw-fl-group-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 6px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fl-ink-muted);
+  border: none;
+  background: transparent;
+  width: 100%;
+  text-align: left;
+  border-radius: var(--w-radius-sm);
+  transition: color 130ms var(--w-ease), background 130ms var(--w-ease);
+}
+.dw-fl-group-label.is-btn { cursor: pointer; }
+.dw-fl-group-label.is-btn:hover {
+  color: var(--fl-ink-primary);
+  background: rgba(255, 255, 255, 0.36);
+}
+.dw-fl-group-toggle-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-weight: 500;
+}
+.dw-fl-group-label.is-open .dw-fl-mini-chev {
+  transform: rotate(180deg);
+}
+
+.dw-fl-hairline {
+  height: 1px;
+  background: var(--fl-hairline);
+  margin: 5px 6px;
+  flex-shrink: 0;
+}
+
+/* Every row (normal and is-now) shares identical horizontal insets: 6px container + 6px row = 12px rail */
+.dw-fl-row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6.5px 6px;
+  border-radius: var(--w-radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  transition: background 140ms var(--w-ease), border-color 140ms var(--w-ease);
+}
+.dw-fl-row:hover {
+  background: rgba(255, 255, 255, 0.46);
+}
+
+/* Understated Frosted Glass Active Row — mirrors the quiet Quick-Capture well */
+.dw-fl-row.is-now {
+  background: rgba(255, 255, 255, 0.44);
+  border-color: rgba(15, 23, 42, 0.10);
+  border-radius: var(--w-radius-md);
+  padding: 7.5px 6px 8px;
+  margin: 2.5px 0;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.48);
+}
+.dw-fl-row.is-now:hover {
+  background: rgba(255, 255, 255, 0.64);
+  border-color: rgba(15, 23, 42, 0.16);
+}
+
+.dw-fl-row.is-done {
+  opacity: 0.56;
+}
+.dw-fl-row.is-done .dw-fl-row-title {
+  text-decoration: line-through;
+  color: var(--fl-ink-muted);
+}
+
+/* Glass-Aware Fluent Checkbox (blends gently instead of punching harsh white holes) */
+.dw-fl-check {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1.5px solid rgba(15, 23, 42, 0.30);
+  background: rgba(255, 255, 255, 0.40);
+  cursor: pointer;
+  flex-shrink: 0;
+  margin: 2px 0 0;
+  display: inline-grid;
+  place-content: center;
+  transition: background-color 130ms var(--w-ease), border-color 130ms var(--w-ease), transform 90ms var(--w-ease);
+}
+.dw-fl-row.is-now .dw-fl-check:not(:checked) {
+  background: rgba(255, 255, 255, 0.78);
+  border-color: rgba(15, 23, 42, 0.26);
+}
+.dw-fl-check:hover {
+  border-color: var(--w-accent);
+  background: rgba(255, 255, 255, 0.88);
+}
+.dw-fl-check:active {
+  transform: scale(0.91);
+}
+.dw-fl-check:checked {
+  border-color: var(--w-accent);
+  background-color: var(--w-accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3.75 8.25L6.6 11.1L12.25 5.25' stroke='white' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 10.5px 10.5px;
+}
+.dw-fl-check.is-sm {
+  width: 13px;
+  height: 13px;
+  border-radius: 3.5px;
+  margin-top: 0;
+}
+
+/* Crisp circular semantic dot — optically aligned with first text line across every row */
+.dw-fl-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 999px;
+  background: var(--fl-dot, #2563EB);
+  flex-shrink: 0;
+  margin-top: 6.5px;
+}
+
+.dw-fl-row-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.dw-fl-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 18px;
+}
+
+.dw-fl-row-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.42;
+  color: var(--fl-ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: color 130ms var(--w-ease);
+}
+.dw-fl-row.is-now .dw-fl-row-title {
+  font-weight: 600;
+}
+.dw-fl-row-title:hover {
+  color: var(--w-accent-ink);
+}
+
+.dw-fl-row-time {
+  font-family: var(--w-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--fl-ink-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.dw-fl-row-time.is-multiday {
+  font-family: var(--w-font-sans);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--fl-ink-muted);
+  background: rgba(15, 23, 42, 0.055);
+  padding: 1px 6px;
+  border-radius: 4px;
+  line-height: 1.4;
+}
+.dw-fl-row.is-now .dw-fl-row-time {
+  color: var(--fl-ink-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.dw-fl-row-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--fl-ink-muted);
+}
+
+.dw-fl-now-range {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--fl-ink-muted);
+}
+.dw-fl-now-remain {
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  color: var(--fl-ink-muted);
+  opacity: 0.82;
+}
+
+/* Crisp Restrained Semantic Micro-Badges */
+.dw-fl-p1,
+.dw-fl-p2,
+.dw-fl-rec {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 1;
+  letter-spacing: 0.01em;
+}
+.dw-fl-p1 {
+  background: rgba(255, 241, 242, 0.88);
+  color: #E11D48;
+  font-weight: 700;
+}
+.dw-fl-p2 {
+  background: rgba(254, 243, 199, 0.88);
+  color: #B45309;
+  font-weight: 700;
+}
+.dw-fl-rec {
+  background: rgba(238, 242, 255, 0.88);
+  color: #4338CA;
+  font-weight: 600;
+}
+
+.dw-fl-sub-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: none;
+  background: transparent;
+  padding: 0 3px 0 0;
+  color: var(--fl-ink-secondary);
+  font-family: var(--w-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  border-radius: 4px;
+  transition: color 130ms var(--w-ease);
+}
+.dw-fl-sub-trigger:hover {
+  color: var(--w-accent-ink);
+}
+.dw-fl-mini-chev {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+  transition: transform 160ms var(--w-ease);
+}
+.dw-fl-sub-trigger.is-open .dw-fl-mini-chev {
+  transform: rotate(180deg);
+}
+
+.dw-fl-now-bar {
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.08);
+  margin-top: 6.5px;
+  overflow: hidden;
+}
+.dw-fl-now-bar > span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--fl-dot, var(--w-accent));
+  opacity: 0.72;
+  border-radius: 999px;
+  transform-origin: left center;
+  transition: transform 300ms var(--w-ease);
+}
+
+.dw-fl-row-hover {
+  display: none;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.dw-fl-row:hover .dw-fl-row-hover { display: flex; }
+.dw-fl-row:hover .dw-fl-row-time.hide-on-hover { display: none; }
+
+.dw-fl-micro-btn {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: rgba(255, 255, 255, 0.88);
+  color: var(--fl-ink-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 130ms var(--w-ease), color 130ms var(--w-ease), border-color 130ms var(--w-ease);
+}
+.dw-fl-micro-btn.is-accent {
+  color: var(--w-accent-ink);
+  border-color: var(--w-accent-border);
+}
+.dw-fl-micro-btn:hover {
+  background: var(--w-accent);
+  border-color: var(--w-accent);
+  color: #FFFFFF;
+}
+
+.dw-fl-sub-list {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.dw-fl-sub-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--fl-ink-secondary);
+  cursor: pointer;
+}
+.dw-fl-sub-item.is-done span {
+  text-decoration: line-through;
+  color: var(--fl-ink-muted);
+}
+
+.dw-fl-empty {
+  padding: 20px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--fl-ink-muted);
+}
+
+/* =========================================================================
+   Refined Translucent Quick Capture Well (Aligned to 12px rail)
+   ========================================================================= */
+.dw-fl-quick-wrap {
+  padding: 6px 12px 8px;
+  flex-shrink: 0;
+}
+.dw-fl-quick-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: var(--w-radius-md);
+  background: rgba(255, 255, 255, 0.44);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  transition: background 140ms var(--w-ease), border-color 140ms var(--w-ease), box-shadow 140ms var(--w-ease);
+}
+.dw-fl-quick-line.is-solid {
+  background: rgba(255, 255, 255, 0.94);
+}
+.dw-fl-quick-line:hover {
+  background: rgba(255, 255, 255, 0.64);
+  border-color: rgba(15, 23, 42, 0.16);
+}
+.dw-fl-quick-line:focus-within {
+  background: rgba(255, 255, 255, 0.94);
+  border-color: var(--w-accent);
+  box-shadow: 0 0 0 2.5px var(--w-accent-ring);
+}
+.dw-fl-quick-plus-ico {
+  width: 13px;
+  height: 13px;
+  color: var(--w-accent);
+  flex-shrink: 0;
+}
+.dw-fl-quick-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 12px;
+  color: var(--fl-ink-primary);
+  min-width: 0;
+}
+.dw-fl-quick-input::placeholder {
+  color: var(--fl-ink-muted);
+}
+.dw-fl-quick-kbd {
+  font-family: var(--w-font-mono);
+  font-size: 10px;
+  color: var(--fl-ink-muted);
+  background: rgba(15, 23, 42, 0.06);
+  padding: 1.5px 5px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.dw-fl-quick-go {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 5px;
+  border: none;
+  background: var(--w-accent);
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 130ms var(--w-ease);
+}
+.dw-fl-quick-go:hover:not(:disabled) {
+  background: var(--w-accent-hover);
+}
+.dw-fl-parse-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+  font-size: 10.5px;
+}
+.dw-fl-chip {
+  padding: 1.5px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.86);
+  color: var(--fl-ink-secondary);
+  font-weight: 500;
+}
+.dw-fl-chip.is-accent { background: rgba(219, 234, 254, 0.92); color: var(--w-accent-ink); }
+.dw-fl-chip.is-p1 { background: rgba(255, 241, 242, 0.92); color: var(--w-rose-text); font-weight: 700; }
+
+/* =========================================================================
+   Collapsible Pool & Upcoming Footer Drawer (Aligned to 12px rail)
+   ========================================================================= */
+.dw-fl-pool {
+  flex-shrink: 0;
+  border-top: 1px solid var(--fl-hairline);
+  background: rgba(255, 255, 255, 0.14);
+}
+.dw-fl-pool-bar {
+  height: 34px;
+  padding: 0 8px 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.dw-fl-pool-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.dw-fl-pool-tab {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--w-radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fl-ink-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms var(--w-ease), color 140ms var(--w-ease), border-color 140ms var(--w-ease);
+}
+.dw-fl-pool-tab:hover {
+  background: rgba(255, 255, 255, 0.48);
+  color: var(--fl-ink-primary);
+}
+.dw-fl-pool.is-open .dw-fl-pool-tab:not(.is-active) {
+  font-weight: 500;
+  color: var(--fl-ink-muted);
+}
+.dw-fl-pool-tab.is-active {
+  background: rgba(255, 255, 255, 0.78);
+  border-color: rgba(15, 23, 42, 0.10);
+  color: var(--w-accent-ink);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+.dw-fl-pool-tab-count {
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--fl-ink-muted);
+  background: rgba(15, 23, 42, 0.06);
+  padding: 0 5px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: 999px;
+}
+.dw-fl-pool-tab.is-active .dw-fl-pool-tab-count {
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+}
+.dw-fl-pool-p1-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: #E11D48;
+  flex-shrink: 0;
+}
+.dw-fl-pool-chev-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--w-radius-sm);
+  border: none;
+  background: transparent;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+  transition: background 140ms var(--w-ease);
+}
+.dw-fl-pool-chev-btn:hover {
+  background: rgba(255, 255, 255, 0.48);
+}
+.dw-fl-chev {
+  width: 13px;
+  height: 13px;
+  color: var(--fl-ink-muted);
+  transition: transform 180ms var(--w-ease);
+}
+.dw-fl-pool.is-open .dw-fl-chev {
+  transform: rotate(180deg);
+}
+.dw-fl-pool-list {
+  max-height: 136px;
+  overflow-y: auto;
+  padding: 2px 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dw-fl-pool.is-compact .dw-fl-pool-list {
+  max-height: 112px;
+}
+.dw-fl-pool-empty {
+  padding: 10px 0;
+}
+.dw-fl-pool-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4.5px 6px;
+  border-radius: var(--w-radius-sm);
+  font-size: 12px;
+  color: var(--fl-ink-primary);
+  transition: background 130ms var(--w-ease);
+}
+.dw-fl-pool-row:hover {
+  background: rgba(255, 255, 255, 0.50);
+}
+.dw-fl-pool-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.dw-fl-pool-title:hover {
+  color: var(--w-accent-ink);
+}
+
+/* Read-Only Upcoming Scheduled Rows (Browse Only) */
+.dw-fl-upcoming-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 6px;
+  border-radius: var(--w-radius-sm);
+  font-size: 12px;
+  color: var(--fl-ink-primary);
+  cursor: default;
+  transition: background 130ms var(--w-ease);
+}
+.dw-fl-upcoming-row:hover {
+  background: rgba(255, 255, 255, 0.36);
+}
+.dw-fl-upcoming-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 999px;
+  background: var(--fl-dot, #2563EB);
+  flex-shrink: 0;
+}
+.dw-fl-upcoming-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dw-fl-upcoming-when {
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--fl-ink-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* =========================================================================
+   Desktop Month Calendar (Compact & Board · Aligned to 12px rail)
+   ========================================================================= */
+.dw-fl-month-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px 6px;
+  flex-shrink: 0;
+}
+
+/* Cohesive Segmented Navigation Bar [ ‹ | 今 | › ] */
+.dw-fl-nav-group {
+  display: inline-flex;
+  align-items: center;
+  height: 25px;
+  border-radius: 6px;
+  background: var(--fl-glass-control);
+  border: 1px solid var(--fl-glass-control-border);
+  overflow: hidden;
+}
+.dw-fl-nav-seg {
+  height: 100%;
+  padding: 0 9px;
+  border: none;
+  background: transparent;
+  color: var(--fl-ink-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 130ms var(--w-ease), color 130ms var(--w-ease);
+}
+.dw-fl-nav-seg.is-icon {
+  width: 26px;
+  padding: 0;
+}
+.dw-fl-nav-seg + .dw-fl-nav-seg {
+  border-left: 1px solid rgba(15, 23, 42, 0.08);
+}
+.dw-fl-nav-seg:hover {
+  background: var(--fl-glass-control-hover);
+  color: var(--w-accent-ink);
+}
+.dw-fl-nav-seg svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.dw-fl-nav-pill {
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--fl-glass-control-border);
+  background: var(--fl-glass-control);
+  color: var(--fl-ink-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 130ms var(--w-ease), color 130ms var(--w-ease), border-color 130ms var(--w-ease);
+}
+.dw-fl-nav-pill:hover {
+  background: var(--fl-glass-control-hover);
+  color: var(--w-accent-ink);
+  border-color: var(--w-accent-border);
+}
+.dw-fl-nav-pill svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.dw-fl-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  padding: 2px 12px 4px;
+  text-align: center;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--fl-ink-muted);
+  flex-shrink: 0;
+}
+.dw-fl-weekdays .is-weekend {
+  color: rgba(41, 56, 78, 0.78);
+}
+
+.dw-fl-cal-compact {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 3px;
+  padding: 0 12px 8px;
+  flex-shrink: 0;
+}
+
+.dw-fl-cal-cell {
+  position: relative;
+  height: 43px;
+  border-radius: var(--w-radius-md);
+  border: 1px solid transparent;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+  padding: 4px 2px 3px;
+  transition: background 130ms var(--w-ease), border-color 130ms var(--w-ease), box-shadow 130ms var(--w-ease);
+}
+.dw-fl-cal-cell:hover {
+  background: rgba(255, 255, 255, 0.48);
+}
+
+.dw-fl-cal-num {
+  font-family: var(--w-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.1;
+  color: var(--fl-ink-primary);
+}
+.dw-fl-cal-lunar {
+  font-size: 9px;
+  color: var(--fl-ink-muted);
+  line-height: 1.1;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dw-fl-cal-lunar.is-accent {
+  color: var(--fl-accent-glass);
+  font-weight: 600;
+}
+.dw-fl-cal-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 4px;
+  margin-top: 0.5px;
+}
+.dw-fl-cal-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--w-accent);
+}
+.dw-fl-cal-dot.is-flex {
+  background: var(--w-amber);
+}
+
+/* Out-of-month cells recede crisply via ink tone (no blurry opacity wash) */
+.dw-fl-cal-cell.is-other .dw-fl-cal-num,
+.dw-fl-cal-cell.is-other .dw-fl-cal-lunar {
+  color: var(--fl-ink-faint);
+}
+.dw-fl-cal-cell.is-other .dw-fl-cal-dots {
+  opacity: 0.45;
+}
+
+/* Today (unselected): soft sapphire glass tint */
+.dw-fl-cal-cell.is-today {
+  background: rgba(37, 99, 235, 0.12);
+  border-color: rgba(37, 99, 235, 0.24);
+}
+.dw-fl-cal-cell.is-today .dw-fl-cal-num {
+  color: var(--w-accent-ink);
+  font-weight: 700;
+}
+
+/* Selected (non-today): clean frosted glass selection ring */
+.dw-fl-cal-cell.is-selected:not(.is-today) {
+  background: rgba(255, 255, 255, 0.68);
+  border-color: rgba(37, 99, 235, 0.46);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06);
+}
+
+/* Today + Selected: ONE unified iconic Sapphire Tile (no box-inside-a-box clutter!) */
+.dw-fl-cal-cell.is-today.is-selected {
+  background: var(--w-accent-grad);
+  border-color: rgba(29, 78, 216, 0.45);
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28);
+}
+.dw-fl-cal-cell.is-today.is-selected .dw-fl-cal-num {
+  color: #FFFFFF;
+}
+.dw-fl-cal-cell.is-today.is-selected .dw-fl-cal-lunar,
+.dw-fl-cal-cell.is-today.is-selected .dw-fl-cal-lunar.is-accent {
+  color: rgba(255, 255, 255, 0.88);
+}
+.dw-fl-cal-cell.is-today.is-selected .dw-fl-cal-dot {
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: none;
+}
+.dw-fl-cal-cell.is-today.is-selected .dw-fl-cal-dot.is-flex {
+  background: #FDE68A;
+}
+.dw-fl-cal-cell.is-today.is-selected .dw-fl-hol {
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.dw-fl-hol {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+.dw-fl-hol.is-rest { color: var(--w-success-text); }
+.dw-fl-hol.is-work { color: var(--w-rose-text); }
+
+/* Selected Day Agenda Section */
+.dw-fl-day-agenda {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 6px 10px;
+  border-top: 1px solid var(--fl-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.dw-fl-day-agenda-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fl-ink-secondary);
+}
+.dw-fl-day-agenda-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.dw-fl-day-agenda-lunar {
+  font-weight: 500;
+  color: var(--fl-ink-muted);
+}
+.dw-fl-day-agenda-count {
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--fl-ink-muted);
+}
+
+/* =========================================================================
+   Desktop Full Month Board (Aligned to 12px rail · Unified Multi-Day Spans)
+   ========================================================================= */
+.dw-fl-board {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 12px 8px;
+  gap: 4px;
+}
+.dw-fl-board-week {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.dw-fl-board-week-cells {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+}
+.dw-fl-board-cell {
+  border-radius: var(--w-radius-md);
+  padding: 3.5px 6px;
+  background: rgba(255, 255, 255, 0.24);
+  border: 1px solid rgba(15, 23, 42, 0.07);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow: hidden;
+  cursor: pointer;
+  transition: background 140ms var(--w-ease), border-color 140ms var(--w-ease);
+}
+.dw-fl-board-cell:hover {
+  background: rgba(255, 255, 255, 0.48);
+  border-color: rgba(15, 23, 42, 0.13);
+}
+.dw-fl-board-cell.is-other {
+  background: rgba(255, 255, 255, 0.12);
+}
+.dw-fl-board-cell.is-other .dw-fl-board-num,
+.dw-fl-board-cell.is-other .dw-fl-board-lunar {
+  color: var(--fl-ink-faint);
+}
+.dw-fl-board-cell.is-today {
+  background: rgba(255, 255, 255, 0.40);
+  border-color: rgba(15, 23, 42, 0.11);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.48);
+}
+.dw-fl-board-cell.is-selected {
+  background: rgba(255, 255, 255, 0.46);
+  border-color: rgba(15, 23, 42, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.54);
+}
+.dw-fl-board-cell.is-selected:hover {
+  background: rgba(255, 255, 255, 0.58);
+  border-color: rgba(15, 23, 42, 0.20);
+}
+.dw-fl-board-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.dw-fl-board-num-wrap { display: flex; align-items: center; gap: 3px; }
+.dw-fl-board-num {
+  font-family: var(--w-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fl-ink-primary);
+}
+.dw-fl-board-cell.is-today .dw-fl-board-num {
+  background: var(--w-accent);
+  color: #FFFFFF;
+  padding: 0.5px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+}
+.dw-fl-board-lunar {
+  font-size: 9px;
+  color: var(--fl-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dw-fl-board-lunar.is-accent { color: var(--w-accent-ink); font-weight: 600; }
+.dw-fl-board-ev {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  line-height: 1.25;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--fl-card-bg, rgba(240, 246, 255, 0.80));
+  border: 1px solid var(--fl-card-bd, rgba(37, 99, 235, 0.22));
+  color: var(--fl-ink-primary);
+  min-width: 0;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.dw-fl-board-ev.is-done { opacity: 0.52; text-decoration: line-through; }
+.dw-fl-board-ev-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--fl-dot, #2563EB);
+  flex-shrink: 0;
+}
+.dw-fl-board-ev-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dw-fl-board-more {
+  font-size: 9.5px;
+  font-weight: 500;
+  color: var(--fl-ink-muted);
+  padding-left: 3px;
+  flex-shrink: 0;
+  line-height: 1.15;
+}
+
+/* Continuous Multi-Day Spanning Bars on Desktop Month Board (mirrors main MonthView) */
+.dw-fl-board-span-layer {
+  position: absolute;
+  top: 21.5px;
+  left: 0;
+  right: 0;
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  column-gap: 4px;
+  grid-auto-rows: 16px;
+  row-gap: 2px;
+  pointer-events: none;
+  z-index: 6;
+}
+.dw-fl-board-span-bar {
+  pointer-events: auto;
+  margin: 0 5px;
+  padding: 0 6px 0 8px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1px solid var(--fl-card-bd, rgba(37, 99, 235, 0.24));
+  background: var(--fl-card-bg, rgba(240, 246, 255, 0.88));
+  box-shadow: inset 3px 0 0 0 var(--fl-dot, #2563EB);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--fl-ink-primary);
+  cursor: pointer;
+  min-width: 0;
+  overflow: hidden;
+  text-align: left;
+  transition: border-color 130ms var(--w-ease), box-shadow 130ms var(--w-ease), filter 130ms var(--w-ease);
+}
+.dw-fl-board-span-bar.is-done {
+  opacity: 0.56;
+  text-decoration: line-through;
+}
+.dw-fl-board-span-bar.is-cont-left {
+  margin-left: 0;
+  padding-left: 6px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 1px dashed var(--fl-dot, #2563EB);
+  box-shadow: none;
+}
+.dw-fl-board-span-bar.is-cont-right {
+  margin-right: 0;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right: 1px dashed var(--fl-dot, #2563EB);
+}
+.dw-fl-board-span-bar:hover,
+.dw-fl-board-span-bar.is-hovered {
+  border-color: var(--fl-dot, #2563EB);
+  box-shadow: inset 3px 0 0 0 var(--fl-dot, #2563EB), 0 0 0 1px rgba(37, 99, 235, 0.16);
+  filter: brightness(0.97);
+}
+.dw-fl-board-span-bar.is-cont-left:hover,
+.dw-fl-board-span-bar.is-cont-left.is-hovered {
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.16);
+}
+.dw-fl-board-span-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dw-fl-board-span-p1 {
+  color: var(--w-rose-text);
+  font-weight: 700;
+  margin-right: 3px;
+}
+.dw-fl-board-span-days {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  color: var(--fl-ink-muted);
+}
+
+/* =========================================================================
+   Crisp Square-Rounded Compact Floating Bar (Capsule Mode)
+   ========================================================================= */
+.dw-fl-capsule {
+  width: 100%;
+  height: 42px;
+  padding: 0 7px 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: grab;
+  flex-shrink: 0;
+}
+.dw-fl-capsule:active { cursor: grabbing; }
+.dw-fl-cap-dot {
+  width: 3.5px;
+  height: 16px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.dw-fl-cap-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fl-ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dw-fl-cap-time {
+  font-family: var(--w-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--w-accent-ink);
+  white-space: nowrap;
+}
+.dw-fl-cap-acts {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.dw-fl-cap-quick {
+  width: 100%;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--fl-hairline);
+  background: rgba(255, 255, 255, 0.56);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dw-fl-cap-quick-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--fl-ink-muted);
+}
+
+/* =========================================================================
+   Appearance Popover
+   ========================================================================= */
+.dw-fl-popover {
+  position: absolute;
+  top: 44px;
+  right: 10px;
+  width: 232px;
+  padding: 12px;
+  border-radius: var(--w-radius-md);
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(20px);
+  border: 1px solid rgba(15, 23, 42, 0.13);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.05);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.dw-fl-pop-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fl-ink-secondary);
+  margin-bottom: 5px;
+}
+.dw-fl-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 2px;
+  border-radius: 6px;
+  background: #EEF2F7;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  gap: 2px;
+}
+.dw-fl-seg.cols-3 { grid-template-columns: repeat(3, 1fr); }
+.dw-fl-seg-btn {
+  height: 24px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--fl-ink-muted);
+  cursor: pointer;
+  transition: color 130ms var(--w-ease), background 130ms var(--w-ease);
+}
+.dw-fl-seg-btn:hover:not(.is-active) {
+  color: var(--fl-ink-primary);
+}
+.dw-fl-seg-btn.is-active {
+  background: #FFFFFF;
+  color: var(--w-accent-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+.dw-fl-range {
+  width: 100%;
+  accent-color: var(--w-accent);
+  cursor: pointer;
+  margin-top: 5px;
+}
+.dw-fl-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dw-fl-switch-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--w-text-2);
+}
+.dw-fl-switch-desc {
+  font-size: 10px;
+  color: var(--w-text-3);
+}
+.dw-fl-switch {
+  width: 32px;
+  height: 17px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(148, 163, 184, 0.48);
+  position: relative;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+  transition: background 160ms var(--w-ease);
+}
+.dw-fl-switch.is-on { background: var(--w-accent); }
+.dw-fl-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  background: #FFFFFF;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.16);
+  transition: transform 160ms var(--w-ease);
+}
+.dw-fl-switch.is-on::after { transform: translateX(15px); }
+.dw-fl-pop-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 9px;
+  border-top: 1px solid var(--fl-hairline);
+}
+.dw-fl-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--w-accent-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+}
+.dw-fl-link-btn svg {
+  width: 12px;
+  height: 12px;
+}
+.dw-fl-link-btn:hover { text-decoration: underline; }
+.dw-fl-pop-shortcut {
+  font-size: 10px;
+  color: var(--w-text-3);
+}
+
+/* =========================================================================
+   In-flow Slim Status / Undo Bar (Aligned to 12px rail)
+   ========================================================================= */
+.dw-fl-toast {
+  flex-shrink: 0;
+  margin: 2px 12px 2px;
+  padding: 4.5px 8px;
+  min-height: 25px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.90);
+  border: 1px solid rgba(15, 23, 42, 0.11);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--fl-ink-primary);
+}
+.dw-fl-toast.is-error {
+  border-color: var(--w-rose-border);
+  background: rgba(255, 241, 242, 0.95);
+  color: var(--w-rose-text);
+}
+.dw-fl-toast-msg {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dw-fl-toast-acts {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.dw-fl-toast-undo {
+  border: none;
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 130ms var(--w-ease), color 130ms var(--w-ease);
+}
+.dw-fl-toast-undo:hover { background: var(--w-accent); color: #FFFFFF; }
+.dw-fl-toast-close {
+  border: none;
+  background: transparent;
+  color: var(--fl-ink-muted);
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+.dw-fl-toast-close svg {
+  width: 11px;
+  height: 11px;
+}
+.dw-fl-toast-close:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--fl-ink-primary);
+}
+
+/* =========================================================================
+   Bottom Vertical Resize Handle & 8-Way Board Resize Zones
+   ========================================================================= */
+.dw-fl-resize-handle {
+  height: 8px;
+  width: 100%;
+  flex-shrink: 0;
+  cursor: ns-resize;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.14);
+  touch-action: none;
+}
+.dw-fl-resize-handle::after {
+  content: "";
+  width: 30px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.18);
+  transition: background 140ms var(--w-ease), transform 140ms var(--w-ease);
+}
+.dw-fl-resize-handle:hover::after,
+.dw-fl-root.is-interacting .dw-fl-resize-handle::after {
+  transform: scaleX(1.45);
+  background: var(--w-accent);
+}
+.dw-fl-root[data-locked="true"] .dw-fl-resize-handle {
+  cursor: default;
+  pointer-events: none;
+  opacity: 0.35;
+}
+
+/* Full 8-way Edge & Corner Resize Hit Zones (Desktop Month Board) */
+.dw-fl-edge {
+  position: absolute;
+  z-index: 35;
+  touch-action: none;
+}
+.dw-fl-edge-l  { top: 10px; bottom: 10px; left: 0; width: 6px; cursor: ew-resize; }
+.dw-fl-edge-r  { top: 10px; bottom: 10px; right: 0; width: 6px; cursor: ew-resize; }
+.dw-fl-edge-t  { left: 10px; right: 10px; top: 0; height: 5px; cursor: ns-resize; }
+.dw-fl-edge-tl { top: 0; left: 0; width: 11px; height: 11px; cursor: nwse-resize; }
+.dw-fl-edge-tr { top: 0; right: 0; width: 11px; height: 11px; cursor: nesw-resize; }
+.dw-fl-edge-bl { bottom: 0; left: 0; width: 12px; height: 12px; cursor: nesw-resize; }
+.dw-fl-edge-br { bottom: 0; right: 0; width: 12px; height: 12px; cursor: nwse-resize; }
+.dw-fl-root[data-locked="true"] .dw-fl-edge {
+  pointer-events: none;
+}

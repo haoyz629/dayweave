@@ -554,6 +554,7 @@ impl Database {
             ("ui.default_duration", "60"),
             ("ui.enable_drag_create", "true"),
             ("ui.auto_draft", "true"),
+            ("ui.reminder.enabled", "true"),
             ("ui.reminder.task_lead", "5"),
             ("ui.desktop.close_to_tray", "true"),
         ];

@@ -4,6 +4,7 @@ mod database;
 mod desktop_notifications;
 mod domain;
 mod error;
+mod floating_window;
 mod holiday_calendar;
 mod legacy;
 
@@ -21,15 +22,16 @@ use database::{
     RescheduleRecurringResultDto, TagDto, TaskBlockNotificationDto, TaskDto, TaskInput,
     WorkspaceSnapshotDto,
 };
+use floating_window::FloatingStateDto;
 use tauri::{
-    menu::{Menu, MenuItem},
+    menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
     AppHandle, Emitter, Manager, State, Window, WindowEvent,
 };
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
 
-struct AppState {
-    database: Mutex<Database>,
+pub(crate) struct AppState {
+    pub(crate) database: Mutex<Database>,
 }
 
 fn with_database<T>(
@@ -41,6 +43,16 @@ fn with_database<T>(
         .lock()
         .map_err(|_| "数据库锁不可用，请重试".to_string())?;
     operation(&mut database).map_err(|error| error.to_string())
+}
+
+fn with_database_emit<T>(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    operation: impl FnOnce(&mut Database) -> crate::error::AppResult<T>,
+) -> Result<T, String> {
+    let result = with_database(state, operation)?;
+    let _ = app.emit("workspace-updated", ());
+    Ok(result)
 }
 
 // ---- Holiday Calendar ----
@@ -110,109 +122,139 @@ fn get_workspace_snapshot(state: State<'_, AppState>) -> Result<WorkspaceSnapsho
 // ---- Tags ----
 
 #[tauri::command]
-fn create_tag(state: State<'_, AppState>, name: String, color: String) -> Result<TagDto, String> {
-    with_database(&state, |db| db.create_tag(&name, &color))
+fn create_tag(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    color: String,
+) -> Result<TagDto, String> {
+    with_database_emit(&app, &state, |db| db.create_tag(&name, &color))
 }
 
 #[tauri::command]
-fn delete_tag(state: State<'_, AppState>, tag_id: String) -> Result<(), String> {
-    with_database(&state, |db| db.delete_tag(&tag_id))
+fn delete_tag(app: AppHandle, state: State<'_, AppState>, tag_id: String) -> Result<(), String> {
+    with_database_emit(&app, &state, |db| db.delete_tag(&tag_id))
 }
 
 // ---- Tasks ----
 
 #[tauri::command]
 fn create_task(
+    app: AppHandle,
     state: State<'_, AppState>,
     input: TaskInput,
     from_draft_id: Option<String>,
 ) -> Result<TaskDto, String> {
-    with_database(&state, |db| db.create_task(input, from_draft_id.as_deref()))
+    with_database_emit(&app, &state, |db| {
+        db.create_task(input, from_draft_id.as_deref())
+    })
 }
 
 #[tauri::command]
 fn update_task(
+    app: AppHandle,
     state: State<'_, AppState>,
     task_id: String,
     input: TaskInput,
 ) -> Result<TaskDto, String> {
-    with_database(&state, |db| db.update_task(&task_id, input))
+    with_database_emit(&app, &state, |db| db.update_task(&task_id, input))
 }
 
 #[tauri::command]
-fn soft_delete_task(state: State<'_, AppState>, task_id: String) -> Result<TaskDto, String> {
-    with_database(&state, |db| db.soft_delete_task(&task_id))
+fn soft_delete_task(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<TaskDto, String> {
+    with_database_emit(&app, &state, |db| db.soft_delete_task(&task_id))
 }
 
 #[tauri::command]
-fn restore_task(state: State<'_, AppState>, task_id: String) -> Result<TaskDto, String> {
-    with_database(&state, |db| db.restore_task(&task_id))
+fn restore_task(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<TaskDto, String> {
+    with_database_emit(&app, &state, |db| db.restore_task(&task_id))
 }
 
 #[tauri::command]
-fn purge_task(state: State<'_, AppState>, task_id: String) -> Result<(), String> {
-    with_database(&state, |db| db.purge_task(&task_id))
+fn purge_task(app: AppHandle, state: State<'_, AppState>, task_id: String) -> Result<(), String> {
+    with_database_emit(&app, &state, |db| db.purge_task(&task_id))
 }
 
 #[tauri::command]
-fn empty_trash(state: State<'_, AppState>) -> Result<usize, String> {
-    with_database(&state, |db| db.empty_trash())
+fn empty_trash(app: AppHandle, state: State<'_, AppState>) -> Result<usize, String> {
+    with_database_emit(&app, &state, |db| db.empty_trash())
 }
 
 // ---- Drafts ----
 
 #[tauri::command]
-fn upsert_draft(state: State<'_, AppState>, input: DraftInput) -> Result<DraftDto, String> {
-    with_database(&state, |db| db.upsert_draft(input))
+fn upsert_draft(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: DraftInput,
+) -> Result<DraftDto, String> {
+    with_database_emit(&app, &state, |db| db.upsert_draft(input))
 }
 
 #[tauri::command]
-fn delete_draft(state: State<'_, AppState>, draft_id: String) -> Result<(), String> {
-    with_database(&state, |db| db.delete_draft(&draft_id))
+fn delete_draft(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    draft_id: String,
+) -> Result<(), String> {
+    with_database_emit(&app, &state, |db| db.delete_draft(&draft_id))
 }
 
 // ---- Recurring Rules & Occurrences ----
 
 #[tauri::command]
 fn create_recurring_rule(
+    app: AppHandle,
     state: State<'_, AppState>,
     input: RecurringRuleInput,
 ) -> Result<RecurringRuleDto, String> {
-    with_database(&state, |db| db.create_recurring_rule(input))
+    with_database_emit(&app, &state, |db| db.create_recurring_rule(input))
 }
 
 #[tauri::command]
 fn update_recurring_rule(
+    app: AppHandle,
     state: State<'_, AppState>,
     rule_id: String,
     input: RecurringRuleInput,
 ) -> Result<RecurringRuleDto, String> {
-    with_database(&state, |db| db.update_recurring_rule(&rule_id, input))
+    with_database_emit(&app, &state, |db| db.update_recurring_rule(&rule_id, input))
 }
 
 #[tauri::command]
 fn toggle_recurring_rule(
+    app: AppHandle,
     state: State<'_, AppState>,
     rule_id: String,
     active: bool,
 ) -> Result<RecurringRuleDto, String> {
-    with_database(&state, |db| db.toggle_recurring_rule(&rule_id, active))
+    with_database_emit(&app, &state, |db| db.toggle_recurring_rule(&rule_id, active))
 }
 
 #[tauri::command]
 fn archive_recurring_rule(
+    app: AppHandle,
     state: State<'_, AppState>,
     rule_id: String,
 ) -> Result<RecurringRuleDto, String> {
-    with_database(&state, |db| db.archive_recurring_rule(&rule_id))
+    with_database_emit(&app, &state, |db| db.archive_recurring_rule(&rule_id))
 }
 
 #[tauri::command]
 fn restore_recurring_rule(
+    app: AppHandle,
     state: State<'_, AppState>,
     rule_id: String,
 ) -> Result<RecurringRuleDto, String> {
-    with_database(&state, |db| db.restore_recurring_rule(&rule_id))
+    with_database_emit(&app, &state, |db| db.restore_recurring_rule(&rule_id))
 }
 
 #[tauri::command]
@@ -228,18 +270,20 @@ fn list_recurring_occurrences_range(
 
 #[tauri::command]
 fn set_recurring_occurrence_state(
+    app: AppHandle,
     state: State<'_, AppState>,
     input: RecurringOccurrenceStateInput,
 ) -> Result<RecurringOccurrenceDto, String> {
-    with_database(&state, |db| db.set_recurring_occurrence_state(input))
+    with_database_emit(&app, &state, |db| db.set_recurring_occurrence_state(input))
 }
 
 #[tauri::command]
 fn reschedule_recurring_occurrence(
+    app: AppHandle,
     state: State<'_, AppState>,
     input: RescheduleRecurringOccurrenceInput,
 ) -> Result<RescheduleRecurringResultDto, String> {
-    with_database(&state, |db| db.reschedule_recurring_occurrence(input))
+    with_database_emit(&app, &state, |db| db.reschedule_recurring_occurrence(input))
 }
 
 // ---- UI Settings & Desktop ----
@@ -251,11 +295,131 @@ fn get_ui_setting(state: State<'_, AppState>, key: String) -> Result<Option<Stri
 
 #[tauri::command]
 fn set_ui_setting(
+    app: AppHandle,
     state: State<'_, AppState>,
     key: String,
     value: String,
 ) -> Result<(), String> {
-    with_database(&state, |db| db.set_ui_setting(&key, &value))
+    with_database_emit(&app, &state, |db| db.set_ui_setting(&key, &value))
+}
+
+// ---- Desktop Floating Window ----
+
+#[tauri::command]
+fn get_floating_state(app: AppHandle) -> Result<FloatingStateDto, String> {
+    Ok(floating_window::read_state(&app))
+}
+
+#[tauri::command]
+async fn set_floating_visible(app: AppHandle, visible: bool) -> Result<FloatingStateDto, String> {
+    tauri::async_runtime::spawn_blocking(move || floating_window::set_visible(&app, visible))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn toggle_floating_window(app: AppHandle) -> Result<FloatingStateDto, String> {
+    tauri::async_runtime::spawn_blocking(move || floating_window::toggle_visible(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_floating_view(app: AppHandle, view: String) -> Result<FloatingStateDto, String> {
+    tauri::async_runtime::spawn_blocking(move || floating_window::set_view(&app, &view))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_floating_capsule_quick_open(app: AppHandle, open: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || floating_window::set_capsule_quick_open(&app, open))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_floating_layer(app: AppHandle, layer: String) -> Result<FloatingStateDto, String> {
+    tauri::async_runtime::spawn_blocking(move || floating_window::set_layer(&app, &layer))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn set_floating_locked(app: AppHandle, locked: bool) -> Result<FloatingStateDto, String> {
+    floating_window::set_locked(&app, locked)
+}
+
+#[tauri::command]
+fn set_floating_appearance(
+    app: AppHandle,
+    opacity: u8,
+    hover_clarify: bool,
+) -> Result<FloatingStateDto, String> {
+    floating_window::set_appearance(&app, opacity, hover_clarify)
+}
+
+#[tauri::command]
+fn set_floating_launch_on_start(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<FloatingStateDto, String> {
+    floating_window::set_launch_on_start(&app, enabled)
+}
+
+#[tauri::command]
+async fn set_floating_shortcut(app: AppHandle, shortcut: String) -> Result<FloatingStateDto, String> {
+    tauri::async_runtime::spawn_blocking(move || floating_window::set_shortcut(&app, &shortcut))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn reset_floating_position(app: AppHandle) -> Result<FloatingStateDto, String> {
+    tauri::async_runtime::spawn_blocking(move || floating_window::reset_position(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn open_main_window_focus(
+    app: AppHandle,
+    date: Option<String>,
+    task_id: Option<String>,
+    calendar_view: Option<String>,
+) -> Result<(), String> {
+    floating_window::open_main_with_focus(&app, date, task_id, calendar_view);
+    Ok(())
+}
+
+#[tauri::command]
+fn begin_floating_drag(app: AppHandle) -> Result<(), String> {
+    floating_window::begin_drag(&app)
+}
+
+#[tauri::command]
+fn update_floating_drag(app: AppHandle) -> Result<(), String> {
+    floating_window::update_drag(&app)
+}
+
+#[tauri::command]
+fn end_floating_drag(app: AppHandle) -> Result<(), String> {
+    floating_window::end_drag(&app)
+}
+
+#[tauri::command]
+fn begin_floating_resize(app: AppHandle, edge: Option<String>) -> Result<(), String> {
+    floating_window::begin_resize(&app, edge.as_deref().unwrap_or("bottom"))
+}
+
+#[tauri::command]
+fn update_floating_resize(app: AppHandle) -> Result<(), String> {
+    floating_window::update_resize(&app)
+}
+
+#[tauri::command]
+fn end_floating_resize(app: AppHandle) -> Result<(), String> {
+    floating_window::end_resize(&app)
 }
 
 #[tauri::command]
@@ -348,17 +512,79 @@ fn initialize_app_logo(app: AppHandle) -> Result<(), String> {
 
 fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "显示今序 · Dayweave", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let toggle_floating = MenuItem::with_id(app, "floating_toggle", "显示 / 隐藏桌面浮窗", true, None::<&str>)?;
+    let floating_today = MenuItem::with_id(app, "floating_today", "浮窗：今日轻单", true, None::<&str>)?;
+    let floating_month_compact = MenuItem::with_id(app, "floating_month_compact", "浮窗：紧凑月历", true, None::<&str>)?;
+    let floating_month_board = MenuItem::with_id(app, "floating_month_board", "浮窗：桌面大月历", true, None::<&str>)?;
+    let floating_capsule = MenuItem::with_id(app, "floating_capsule", "浮窗：悬浮胶囊", true, None::<&str>)?;
+    let floating_layer = MenuItem::with_id(app, "floating_layer", "切换置顶 / 贴靠桌面", true, None::<&str>)?;
+    let floating_quick = MenuItem::with_id(app, "floating_quick", "全局快录", true, None::<&str>)?;
+    let floating_reset = MenuItem::with_id(app, "floating_reset", "重置浮窗位置", true, None::<&str>)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &show,
+            &sep1,
+            &toggle_floating,
+            &floating_today,
+            &floating_month_compact,
+            &floating_month_board,
+            &floating_capsule,
+            &floating_layer,
+            &floating_quick,
+            &floating_reset,
+            &sep2,
+            &quit,
+        ],
+    )?;
     let builder = TrayIconBuilder::with_id("main-tray")
         .icon(tray_logo())
         .menu(&menu)
         .tooltip("今序 · Dayweave")
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => show_main_window(app),
-            "quit" => app.exit(0),
-            _ => {}
+        .on_menu_event(|app, event| {
+            let id = event.id.as_ref().to_string();
+            match id.as_str() {
+                "show" => show_main_window(app),
+                "quit" => app.exit(0),
+                _ => {
+                    let app_clone = app.clone();
+                    tauri::async_runtime::spawn_blocking(move || match id.as_str() {
+                        "floating_toggle" => {
+                            let _ = floating_window::toggle_visible(&app_clone);
+                        }
+                        "floating_today" => {
+                            let _ = floating_window::set_view(&app_clone, "today");
+                            let _ = floating_window::set_visible(&app_clone, true);
+                        }
+                        "floating_month_compact" => {
+                            let _ = floating_window::set_view(&app_clone, "month-compact");
+                            let _ = floating_window::set_visible(&app_clone, true);
+                        }
+                        "floating_month_board" => {
+                            let _ = floating_window::set_view(&app_clone, "month-board");
+                            let _ = floating_window::set_visible(&app_clone, true);
+                        }
+                        "floating_capsule" => {
+                            let _ = floating_window::set_view(&app_clone, "capsule");
+                            let _ = floating_window::set_visible(&app_clone, true);
+                        }
+                        "floating_layer" => {
+                            let current = floating_window::read_state(&app_clone);
+                            let next = if current.layer == "desktop" { "top" } else { "desktop" };
+                            let _ = floating_window::set_layer(&app_clone, next);
+                        }
+                        "floating_quick" => floating_window::trigger_quick_capture(&app_clone),
+                        "floating_reset" => {
+                            let _ = floating_window::reset_position(&app_clone);
+                        }
+                        _ => {}
+                    });
+                }
+            }
         })
         .on_tray_icon_event(|tray, event| {
             if let tauri::tray::TrayIconEvent::Click {
@@ -374,24 +600,37 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+fn reminders_enabled_for_settings(enabled_raw: Option<&str>, task_lead: i64) -> bool {
+    let enabled = enabled_raw.map(|value| value != "false").unwrap_or(true);
+    enabled && task_lead > 0
+}
+
 fn launch_reminder_worker(app: AppHandle) {
     thread::spawn(move || loop {
         let (task_blocks, snoozed) = if let Some(state) = app.try_state::<AppState>() {
             match state.database.lock() {
                 Ok(mut database) => {
+                    let enabled_raw = database
+                        .get_ui_setting("ui.reminder.enabled")
+                        .ok()
+                        .flatten();
                     let task_lead = database
                         .get_ui_setting("ui.reminder.task_lead")
                         .ok()
                         .flatten()
                         .and_then(|value| value.parse::<i64>().ok())
                         .unwrap_or(5);
-                    let task_blocks = database
-                        .claim_due_task_block_notifications(task_lead)
-                        .unwrap_or_default();
-                    let snoozed = database
-                        .claim_due_task_block_reminder_snoozes(&chrono::Utc::now().to_rfc3339())
-                        .unwrap_or_default();
-                    (task_blocks, snoozed)
+                    if !reminders_enabled_for_settings(enabled_raw.as_deref(), task_lead) {
+                        (Vec::new(), Vec::new())
+                    } else {
+                        let task_blocks = database
+                            .claim_due_task_block_notifications(task_lead)
+                            .unwrap_or_default();
+                        let snoozed = database
+                            .claim_due_task_block_reminder_snoozes(&chrono::Utc::now().to_rfc3339())
+                            .unwrap_or_default();
+                        (task_blocks, snoozed)
+                    }
                 }
                 Err(_) => (Vec::new(), Vec::new()),
             }
@@ -462,9 +701,13 @@ pub(crate) fn complete_task_block_reminder(
         .database
         .lock()
         .map_err(|_| "提醒数据库暂不可用".to_string())?;
-    database
+    let completed = database
         .complete_task_block_reminder(reminder)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    if completed {
+        let _ = app.emit("workspace-updated", ());
+    }
+    Ok(completed)
 }
 
 pub fn run() {
@@ -486,6 +729,7 @@ pub fn run() {
             application.manage(AppState {
                 database: Mutex::new(database),
             });
+            application.manage(floating_window::FloatingRuntime::new());
             legacy::migrate_local_storage(&application.path().app_local_data_dir()?)?;
             tauri::WebviewWindowBuilder::from_config(
                 application,
@@ -497,6 +741,7 @@ pub fn run() {
             setup_tray(application)?;
             let app_handle = application.handle().clone();
             initialize_app_logo(app_handle.clone()).map_err(std::io::Error::other)?;
+            floating_window::initialize_on_startup(&app_handle);
             #[cfg(windows)]
             if let Err(error) = desktop_notifications::initialize(
                 &app_handle,
@@ -509,6 +754,29 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window: &Window, event: &WindowEvent| {
+            if window.label() == floating_window::FLOATING_LABEL {
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let app_clone = window.app_handle().clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            let _ = floating_window::set_visible(&app_clone, false);
+                        });
+                    }
+                    WindowEvent::Moved(pos) => {
+                        floating_window::save_window_position_debounced(
+                            window.app_handle(),
+                            pos.x,
+                            pos.y,
+                        );
+                    }
+                    WindowEvent::Focused(false) => {
+                        floating_window::restore_desktop_layer_on_blur(window.app_handle());
+                    }
+                    _ => {}
+                }
+                return;
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let close_to_tray = if let Some(state) = window.app_handle().try_state::<AppState>() {
                     match state.database.lock() {
@@ -526,6 +794,8 @@ pub fn run() {
                 if close_to_tray {
                     api.prevent_close();
                     let _ = window.hide();
+                } else {
+                    window.app_handle().exit(0);
                 }
             }
         })
@@ -557,7 +827,39 @@ pub fn run() {
             set_autostart_enabled,
             send_test_notification,
             set_app_window_title,
+            get_floating_state,
+            set_floating_visible,
+            toggle_floating_window,
+            set_floating_view,
+            set_floating_capsule_quick_open,
+            set_floating_layer,
+            set_floating_locked,
+            set_floating_appearance,
+            set_floating_launch_on_start,
+            set_floating_shortcut,
+            reset_floating_position,
+            open_main_window_focus,
+            begin_floating_drag,
+            update_floating_drag,
+            end_floating_drag,
+            begin_floating_resize,
+            update_floating_resize,
+            end_floating_resize,
         ])
         .run(tauri::generate_context!())
         .expect("启动今序时发生无法恢复的错误");
+}
+
+#[cfg(test)]
+mod reminder_toggle_tests {
+    use super::reminders_enabled_for_settings;
+
+    #[test]
+    fn reminder_switch_controls_notification_delivery() {
+        assert!(reminders_enabled_for_settings(None, 5));
+        assert!(reminders_enabled_for_settings(Some("true"), 5));
+        assert!(!reminders_enabled_for_settings(Some("false"), 5));
+        assert!(!reminders_enabled_for_settings(Some("true"), 0));
+        assert!(!reminders_enabled_for_settings(None, 0));
+    }
 }

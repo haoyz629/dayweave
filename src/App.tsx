@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AllTasksView } from "./components/AllTasksView";
 import { CreateModal } from "./components/CreateModal";
 import { DayTimeline } from "./components/DayTimeline";
@@ -22,14 +23,20 @@ import {
   deleteDraft,
   deleteTag,
   emptyTrash,
+  getFloatingState,
   getWorkspaceSnapshot,
+  isDesktopRuntime,
   listRecurringOccurrencesRange,
+  onFloatingStateUpdated,
+  onMainFocusRequest,
   onReminderActivated,
+  onWorkspaceUpdated,
   purgeTask,
   rescheduleRecurringOccurrence,
   restoreRecurringRule,
   restoreTask,
   setAppWindowTitle,
+  setFloatingVisible,
   setRecurringOccurrenceState,
   setUiSetting,
   softDeleteTask,
@@ -38,13 +45,14 @@ import {
   updateTask,
   upsertDraft,
 } from "./tauri";
-import { DEFAULT_SETTINGS, parseSettingsMap, TAG_COLOR_HEX } from "./types/dayweave";
+import { DEFAULT_FLOATING_STATE, DEFAULT_SETTINGS, parseSettingsMap, TAG_COLOR_HEX } from "./types/dayweave";
 import type {
   AppModule,
   AppSettings,
   CalendarView,
   Draft,
   DraftInput,
+  FloatingState,
   Priority,
   RecurringOccurrence,
   RecurringRule,
@@ -123,6 +131,7 @@ export default function App() {
   } | null>(null);
   const [occurrenceRetry, setOccurrenceRetry] = useState(0);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [floatingState, setFloatingState] = useState<FloatingState>(DEFAULT_FLOATING_STATE);
   const [savingSettings, setSavingSettings] = useState(false);
   const settingWritePending = useRef(false);
   const settingsVersion = useRef(0);
@@ -204,9 +213,18 @@ export default function App() {
     return () => { current = false; };
   }, [loaded, occurrenceRequest]);
 
-  // Listen to Windows reminder activations
+  // Listen to Windows reminder activations & cross-window floating widget sync
   useEffect(() => {
-    let stop: (() => void) | undefined;
+    let stopReminder: (() => void) | undefined;
+    let stopWorkspace: (() => void) | undefined;
+    let stopFloating: (() => void) | undefined;
+    let stopFocus: (() => void) | undefined;
+    let syncTimer: number | null = null;
+
+    void getFloatingState()
+      .then(setFloatingState)
+      .catch(() => {});
+
     void onReminderActivated((ev) => {
       if (ev.action === "completed") {
         void refreshWorkspace();
@@ -218,9 +236,47 @@ export default function App() {
         setSelectedTaskId(ev.target.taskId);
       }
     }).then((unlisten) => {
-      stop = unlisten;
+      stopReminder = unlisten;
     });
-    return () => stop?.();
+
+    void onWorkspaceUpdated(() => {
+      if (syncTimer) window.clearTimeout(syncTimer);
+      syncTimer = window.setTimeout(() => {
+        void refreshWorkspace();
+        setOccurrenceRetry((n) => n + 1);
+      }, 80);
+    }).then((unlisten) => {
+      stopWorkspace = unlisten;
+    });
+
+    void onFloatingStateUpdated((next) => {
+      setFloatingState(next);
+    }).then((unlisten) => {
+      stopFloating = unlisten;
+    });
+
+    void onMainFocusRequest((payload) => {
+      setActiveModule("workbench");
+      const nextView = payload.calendarView === "month" ? "month" : "day";
+      setCalendarView(nextView);
+      if (payload.date) setSelectedDate(payload.date);
+      if (payload.taskId) {
+        setDraftsOpen(false);
+        setSelectedTaskId(payload.taskId);
+      } else if (nextView === "month") {
+        setSelectedTaskId(null);
+      }
+    }).then((unlisten) => {
+      stopFocus = unlisten;
+    });
+
+    return () => {
+      if (syncTimer) window.clearTimeout(syncTimer);
+      stopReminder?.();
+      stopWorkspace?.();
+      stopFloating?.();
+      stopFocus?.();
+    };
   }, [refreshWorkspace, showToast]);
 
   useEffect(() => {
@@ -398,6 +454,27 @@ export default function App() {
       );
     },
     [handleUpdateTask, showToast],
+  );
+
+  const handleToggleSubtaskDone = useCallback(
+    (task: Task, subtaskId: string) => {
+      const realTask = tasks.find((t) => t.id === task.id) ?? task;
+      const nextSubtasks = realTask.subtasks.map((s) =>
+        s.id === subtaskId ? { ...s, done: !s.done } : s,
+      );
+      handleUpdateTask(realTask, { subtasks: nextSubtasks });
+      setInspectorPreview((prev) =>
+        prev && prev.id === realTask.id
+          ? {
+              ...prev,
+              subtasks: prev.subtasks.map((s) =>
+                s.id === subtaskId ? { ...s, done: !s.done } : s,
+              ),
+            }
+          : prev,
+      );
+    },
+    [tasks, handleUpdateTask],
   );
 
   const handleReturnToPool = useCallback(
@@ -1043,6 +1120,7 @@ export default function App() {
         defaultDuration: "ui.default_duration",
         enableDragCreate: "ui.enable_drag_create",
         autoDraft: "ui.auto_draft",
+        reminderEnabled: "ui.reminder.enabled",
         taskLeadMinutes: "ui.reminder.task_lead",
         closeToTray: "ui.desktop.close_to_tray",
       };
@@ -1050,9 +1128,23 @@ export default function App() {
       setSavingSettings(true);
       try {
         await setUiSetting(keyMap[key], String(value));
+        if (key === "reminderEnabled" && value === true) {
+          const lead = settings.taskLeadMinutes > 0 ? settings.taskLeadMinutes : 5;
+          await setUiSetting("ui.reminder.task_lead", String(lead));
+        }
         settingsVersion.current += 1;
-        setSettings((prev) => ({ ...prev, [key]: value }));
-        showToast("偏好设置已生效");
+        setSettings((prev) => ({
+          ...prev,
+          [key]: value,
+          ...(key === "reminderEnabled" && value === true && prev.taskLeadMinutes <= 0
+            ? { taskLeadMinutes: 5 }
+            : {}),
+        }));
+        if (key === "reminderEnabled") {
+          showToast(value ? "已开启任务桌面通知" : "已关闭任务桌面通知");
+        } else {
+          showToast("偏好设置已生效");
+        }
       } catch (error) {
         showToast(`保存设置失败：${String(error)}`, true);
       } finally {
@@ -1060,7 +1152,7 @@ export default function App() {
         setSavingSettings(false);
       }
     },
-    [loaded, showToast],
+    [loaded, settings.taskLeadMinutes, showToast],
   );
 
   return (
@@ -1069,6 +1161,19 @@ export default function App() {
         activeModule={activeModule}
         calendarView={calendarView}
         tags={tags}
+        floatingVisible={floatingState.visible}
+        onToggleFloating={() => {
+          void setFloatingVisible(true)
+            .then((next) => {
+              setFloatingState(next);
+              if (isDesktopRuntime()) {
+                void getCurrentWindow().minimize().catch(() => {});
+              } else {
+                showToast("已切换到桌面浮窗");
+              }
+            })
+            .catch((err) => showToast(`切换桌面浮窗失败：${String(err)}`, true));
+        }}
         onSwitchCalendarView={(v) => {
           setCalendarView(v);
           setActiveModule("workbench");
@@ -1174,6 +1279,7 @@ export default function App() {
                     onOpenInspector={(id) => requestInspectorLeave({ kind: "switchTask", taskId: id })}
                     onInspectRecurringRule={handleInspectRecurringRule}
                     onToggleTaskDone={handleToggleTaskDone}
+                    onToggleSubtaskDone={handleToggleSubtaskDone}
                     onToggleOccurrenceDone={(occ) => void handleToggleOccurrenceDone(occ)}
                     onSkipOccurrence={(occ) => void handleSkipOccurrence(occ)}
                     onReturnToPool={handleReturnToPool}
@@ -1260,10 +1366,12 @@ export default function App() {
         {activeModule === "settings" && (
           <SettingsView
             settings={settings}
+            floatingState={floatingState}
             savingSettings={!loaded || savingSettings}
             tags={tags}
             tasks={tasks}
             onUpdateSetting={(k, v) => void handleUpdateSetting(k, v)}
+            onFloatingStateChange={setFloatingState}
             onCreateTag={handleCreateTag}
             onDeleteTag={handleDeleteTag}
             onNotify={showToast}

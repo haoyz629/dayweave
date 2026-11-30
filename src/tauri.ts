@@ -2,8 +2,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { HolidayCalendarSnapshot } from "./official-holiday-calendar";
 import type {
+  CalendarView,
   Draft,
   DraftInput,
+  FloatingLayer,
+  FloatingState,
+  FloatingView,
   RecurringOccurrence,
   RecurringOccurrenceStateInput,
   RecurringRule,
@@ -16,6 +20,7 @@ import type {
   TaskInput,
   WorkspaceSnapshot,
 } from "./types/dayweave";
+import { DEFAULT_FLOATING_STATE } from "./types/dayweave";
 import { isStatutoryWorkday, parseDateParts, shiftDate, todayDateStr, weekdayNumMon1 } from "./utils/dateUtils";
 
 export function isDesktopRuntime(): boolean {
@@ -369,6 +374,7 @@ function createInitialDevStore(): DevStore {
       "ui.default_duration": "60",
       "ui.enable_drag_create": "true",
       "ui.auto_draft": "true",
+      "ui.reminder.enabled": "true",
       "ui.reminder.task_lead": "5",
       "ui.desktop.close_to_tray": "true",
     },
@@ -859,4 +865,244 @@ export async function getHolidayCalendar(): Promise<HolidayCalendarSnapshot> {
 
 export async function checkHolidayUpdates(years: number[] = [], force = false): Promise<HolidayCalendarSnapshot> {
   return invokeDesktop<HolidayCalendarSnapshot>("check_holiday_updates", { years, force });
+}
+
+// =========================================================================
+// Desktop Floating Window APIs & Cross-Window Events
+// =========================================================================
+
+const DEV_FLOATING_KEY = "dayweave_v2_dev_floating_state";
+
+function readDevFloatingState(): FloatingState {
+  try {
+    const raw = localStorage.getItem(DEV_FLOATING_KEY);
+    if (raw) {
+      return { ...DEFAULT_FLOATING_STATE, ...(JSON.parse(raw) as Partial<FloatingState>) };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { ...DEFAULT_FLOATING_STATE };
+}
+
+function writeDevFloatingState(next: FloatingState): FloatingState {
+  try {
+    localStorage.setItem(DEV_FLOATING_KEY, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent("dayweave-dev-floating-state", { detail: next }));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+function normalizeFloatingState(raw: unknown): FloatingState {
+  if (!raw || typeof raw !== "object") return { ...DEFAULT_FLOATING_STATE };
+  const partial = raw as Partial<FloatingState>;
+  const view: FloatingView =
+    partial.view === "month-compact" || partial.view === "month-board" || partial.view === "capsule"
+      ? partial.view
+      : "today";
+  const lastExpandedView =
+    partial.lastExpandedView === "month-compact" || partial.lastExpandedView === "month-board"
+      ? partial.lastExpandedView
+      : view === "month-compact" || view === "month-board"
+        ? view
+        : "today";
+  return {
+    visible: Boolean(partial.visible),
+    view,
+    lastExpandedView,
+    layer: partial.layer === "desktop" ? "desktop" : "top",
+    opacity:
+      typeof partial.opacity === "number" && Number.isFinite(partial.opacity)
+        ? Math.max(0, Math.min(75, Math.round(partial.opacity)))
+        : DEFAULT_FLOATING_STATE.opacity,
+    hoverClarify: partial.hoverClarify !== false,
+    locked: Boolean(partial.locked),
+    shortcut: typeof partial.shortcut === "string" ? partial.shortcut : DEFAULT_FLOATING_STATE.shortcut,
+    launchOnStart: Boolean(partial.launchOnStart),
+  };
+}
+
+export async function getFloatingState(): Promise<FloatingState> {
+  if (isDesktopRuntime()) return normalizeFloatingState(await invokeDesktop<FloatingState>("get_floating_state"));
+  return readDevFloatingState();
+}
+
+export async function setFloatingVisible(visible: boolean): Promise<FloatingState> {
+  if (isDesktopRuntime()) {
+    return normalizeFloatingState(await invokeDesktop<FloatingState>("set_floating_visible", { visible }));
+  }
+  return writeDevFloatingState({ ...readDevFloatingState(), visible });
+}
+
+export async function toggleFloatingWindow(): Promise<FloatingState> {
+  if (isDesktopRuntime()) return normalizeFloatingState(await invokeDesktop<FloatingState>("toggle_floating_window"));
+  const cur = readDevFloatingState();
+  return writeDevFloatingState({ ...cur, visible: !cur.visible });
+}
+
+export async function setFloatingView(view: FloatingView): Promise<FloatingState> {
+  if (isDesktopRuntime()) {
+    return normalizeFloatingState(await invokeDesktop<FloatingState>("set_floating_view", { view }));
+  }
+  const cur = readDevFloatingState();
+  const lastExpandedView =
+    view !== "capsule"
+      ? view
+      : cur.view !== "capsule"
+        ? cur.view
+        : cur.lastExpandedView;
+  return writeDevFloatingState({ ...cur, view, lastExpandedView });
+}
+
+export async function setFloatingCapsuleQuickOpen(open: boolean): Promise<void> {
+  if (isDesktopRuntime()) return invokeDesktop<void>("set_floating_capsule_quick_open", { open });
+}
+
+export async function setFloatingLayer(layer: FloatingLayer): Promise<FloatingState> {
+  if (isDesktopRuntime()) {
+    return normalizeFloatingState(await invokeDesktop<FloatingState>("set_floating_layer", { layer }));
+  }
+  return writeDevFloatingState({ ...readDevFloatingState(), layer });
+}
+
+export async function setFloatingLocked(locked: boolean): Promise<FloatingState> {
+  if (isDesktopRuntime()) {
+    return normalizeFloatingState(await invokeDesktop<FloatingState>("set_floating_locked", { locked }));
+  }
+  return writeDevFloatingState({ ...readDevFloatingState(), locked });
+}
+
+export async function setFloatingAppearance(opacity: number, hoverClarify: boolean): Promise<FloatingState> {
+  const clamped = Math.max(0, Math.min(75, Math.round(opacity)));
+  if (isDesktopRuntime()) {
+    return normalizeFloatingState(
+      await invokeDesktop<FloatingState>("set_floating_appearance", {
+        opacity: clamped,
+        hoverClarify,
+      }),
+    );
+  }
+  return writeDevFloatingState({
+    ...readDevFloatingState(),
+    opacity: clamped,
+    hoverClarify,
+  });
+}
+
+export async function setFloatingLaunchOnStart(enabled: boolean): Promise<FloatingState> {
+  if (isDesktopRuntime()) {
+    return normalizeFloatingState(await invokeDesktop<FloatingState>("set_floating_launch_on_start", { enabled }));
+  }
+  return writeDevFloatingState({ ...readDevFloatingState(), launchOnStart: enabled });
+}
+
+export async function setFloatingShortcut(shortcut: string): Promise<FloatingState> {
+  if (isDesktopRuntime()) {
+    return normalizeFloatingState(await invokeDesktop<FloatingState>("set_floating_shortcut", { shortcut }));
+  }
+  return writeDevFloatingState({ ...readDevFloatingState(), shortcut: shortcut.trim() });
+}
+
+export async function resetFloatingPosition(): Promise<FloatingState> {
+  if (isDesktopRuntime()) return normalizeFloatingState(await invokeDesktop<FloatingState>("reset_floating_position"));
+  return writeDevFloatingState({ ...readDevFloatingState(), visible: true });
+}
+
+export async function openMainWindowFocus(
+  date?: string,
+  taskId?: string,
+  calendarView?: CalendarView,
+): Promise<void> {
+  if (isDesktopRuntime()) {
+    return invokeDesktop<void>("open_main_window_focus", {
+      date: date ?? null,
+      taskId: taskId ?? null,
+      calendarView: calendarView ?? null,
+    });
+  }
+}
+
+export async function beginFloatingDrag(): Promise<void> {
+  if (isDesktopRuntime()) return invokeDesktop<void>("begin_floating_drag");
+}
+
+export async function updateFloatingDrag(): Promise<void> {
+  if (isDesktopRuntime()) return invokeDesktop<void>("update_floating_drag");
+}
+
+export async function endFloatingDrag(): Promise<void> {
+  if (isDesktopRuntime()) return invokeDesktop<void>("end_floating_drag");
+}
+
+export type FloatingResizeEdge =
+  | "left"
+  | "right"
+  | "top"
+  | "bottom"
+  | "top-left"
+  | "top-right"
+  | "bottom-left"
+  | "bottom-right";
+
+export async function beginFloatingResize(edge: FloatingResizeEdge = "bottom"): Promise<void> {
+  if (isDesktopRuntime()) return invokeDesktop<void>("begin_floating_resize", { edge });
+}
+
+export async function updateFloatingResize(): Promise<void> {
+  if (isDesktopRuntime()) return invokeDesktop<void>("update_floating_resize");
+}
+
+export async function endFloatingResize(): Promise<void> {
+  if (isDesktopRuntime()) return invokeDesktop<void>("end_floating_resize");
+}
+
+export async function onWorkspaceUpdated(handler: () => void): Promise<() => void> {
+  if (isDesktopRuntime()) {
+    return listen("workspace-updated", () => handler());
+  }
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === DEV_STORE_KEY) handler();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
+}
+
+export async function onFloatingStateUpdated(handler: (state: FloatingState) => void): Promise<() => void> {
+  if (isDesktopRuntime()) {
+    return listen<FloatingState>("floating-state-updated", (ev) => handler(normalizeFloatingState(ev.payload)));
+  }
+  const onCustom = (ev: Event) => {
+    handler((ev as CustomEvent<FloatingState>).detail);
+  };
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === DEV_FLOATING_KEY) handler(readDevFloatingState());
+  };
+  window.addEventListener("dayweave-dev-floating-state", onCustom);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener("dayweave-dev-floating-state", onCustom);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+export async function onFloatingQuickCapture(handler: () => void): Promise<() => void> {
+  if (isDesktopRuntime()) {
+    return listen("floating-quick-capture", () => handler());
+  }
+  return () => {};
+}
+
+export interface MainFocusRequestPayload {
+  date?: string | null;
+  taskId?: string | null;
+  calendarView?: CalendarView | null;
+}
+
+export async function onMainFocusRequest(handler: (payload: MainFocusRequestPayload) => void): Promise<() => void> {
+  if (isDesktopRuntime()) {
+    return listen<MainFocusRequestPayload>("main-focus-request", (ev) => handler(ev.payload));
+  }
+  return () => {};
 }

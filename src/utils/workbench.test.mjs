@@ -6,6 +6,8 @@ import { layoutWeekMultiDayBars } from "./monthSpanLayout.ts";
 import { filterPoolTasks } from "./poolFilter.ts";
 import { buildMiniCalDotMap } from "./miniCalDots.ts";
 import { formatTrashRetentionCountdown } from "./trashRetention.ts";
+import { getMaxVisibleSubtasks, selectSubtaskWindow } from "./timelineSubtasks.ts";
+import { formatUpcomingWhen, selectUpcomingTasks } from "./floatingUpcoming.ts";
 
 const sampleTags = [
   { id: "work", name: "工作", color: "blue" },
@@ -278,4 +280,115 @@ test("formatTrashRetentionCountdown formats days, warning threshold, hours, minu
     label: "30 天后彻底删除",
     tone: "normal",
   });
+});
+
+test("timelineSubtasks computes duration capacities and group-paging window with fixed step numbers", () => {
+  assert.equal(getMaxVisibleSubtasks(30, true), 0);
+  assert.equal(getMaxVisibleSubtasks(45, true), 1);
+  assert.equal(getMaxVisibleSubtasks(45, false), 2);
+  assert.equal(getMaxVisibleSubtasks(60, true), 2);
+  assert.equal(getMaxVisibleSubtasks(75, true), 2);
+  assert.equal(getMaxVisibleSubtasks(75, false), 3);
+  assert.equal(getMaxVisibleSubtasks(90, true), 2);
+  assert.equal(getMaxVisibleSubtasks(90, false), 3);
+  assert.equal(getMaxVisibleSubtasks(120, true), 3);
+  assert.equal(getMaxVisibleSubtasks(120, false), 4);
+
+  const fourSteps = [
+    { id: "s1", text: "第一步", done: true },
+    { id: "s2", text: "第二步", done: false },
+    { id: "s3", text: "第三步", done: false },
+    { id: "s4", text: "第四步", done: false },
+  ];
+
+  // Batch 0 ([s1, s2]) stays in-place while s2 is still undone
+  const w1 = selectSubtaskWindow(fourSteps, 2);
+  assert.deepEqual(
+    w1.visible.map((s) => [s.stepNum, s.id]),
+    [
+      [1, "s1"],
+      [2, "s2"],
+    ],
+  );
+  assert.equal(w1.batchStart, 0);
+  assert.equal(w1.hiddenTotal, 2);
+  assert.equal(w1.hiddenUndone, 2);
+  assert.equal(w1.isAdvancing, false);
+
+  // When s2 is also checked, pinning batchStart=0 holds [s1, s2] during grace period
+  const batch0Done = fourSteps.map((s) => (s.id === "s2" ? { ...s, done: true } : s));
+  const wGrace = selectSubtaskWindow(batch0Done, 2, 0);
+  assert.deepEqual(
+    wGrace.visible.map((s) => s.stepNum),
+    [1, 2],
+  );
+  assert.equal(wGrace.isAdvancing, true);
+
+  // After grace pin clears, window advances to [3, 4] keeping original step numbers
+  const w2 = selectSubtaskWindow(batch0Done, 2);
+  assert.deepEqual(
+    w2.visible.map((s) => [s.stepNum, s.id]),
+    [
+      [3, "s3"],
+      [4, "s4"],
+    ],
+  );
+  assert.equal(w2.batchStart, 2);
+  assert.equal(w2.hiddenTotal, 2);
+  assert.equal(w2.hiddenUndone, 0);
+
+  // When all 4 are done, displays the last batch [3, 4]
+  const allDone = fourSteps.map((s) => ({ ...s, done: true }));
+  const wDone = selectSubtaskWindow(allDone, 2);
+  assert.deepEqual(
+    wDone.visible.map((s) => s.stepNum),
+    [3, 4],
+  );
+  assert.equal(wDone.hiddenUndone, 0);
+});
+
+test("selectUpcomingTasks filters future scheduled tasks after today and formats readable dates", () => {
+  const mk = (overrides) => ({
+    id: "t",
+    title: "任务",
+    note: "",
+    mode: "timeline",
+    tagId: "work",
+    priority: "",
+    done: false,
+    date: "2026-11-30",
+    startMin: 600,
+    duration: 60,
+    dateStart: "2026-11-30",
+    dateEnd: "2026-11-30",
+    subtasks: [],
+    deletedAt: null,
+    createdAt: "",
+    updatedAt: "",
+    ...overrides,
+  });
+
+  const sample = [
+    mk({ id: "today", date: "2026-11-30", startMin: 600, title: "今日任务" }),
+    mk({ id: "pool", mode: "pool", title: "待安排任务" }),
+    mk({ id: "done-future", date: "2026-12-01", done: true, title: "已完成未来任务" }),
+    mk({ id: "active-flex", mode: "flex", dateStart: "2026-11-30", dateEnd: "2026-12-03", title: "进行中多日任务" }),
+    mk({ id: "later-flex", mode: "flex", dateStart: "2026-12-03", dateEnd: "2026-12-05", title: "跨日未来任务" }),
+    mk({ id: "tmr-late", date: "2026-12-01", startMin: 900, title: "明天下午" }),
+    mk({ id: "tmr-early", date: "2026-12-01", startMin: 570, priority: "P1", title: "明天上午" }),
+    mk({ id: "tmr-flex", mode: "flex", dateStart: "2026-12-01", dateEnd: "2026-12-01", title: "明天全天" }),
+    mk({ id: "day-after", date: "2026-12-02", startMin: 630, title: "后天会议" }),
+    mk({ id: "next-year", date: "2027-01-05", startMin: 600, title: "跨年安排" }),
+  ];
+
+  const upcoming = selectUpcomingTasks(sample, "2026-11-30");
+  assert.deepEqual(
+    upcoming.map((item) => item.task.id),
+    ["tmr-early", "tmr-late", "tmr-flex", "day-after", "later-flex", "next-year"],
+  );
+  assert.equal(formatUpcomingWhen(upcoming[0].task, "2026-11-30"), "明天 09:30");
+  assert.equal(formatUpcomingWhen(upcoming[2].task, "2026-11-30"), "明天 全天");
+  assert.equal(formatUpcomingWhen(upcoming[3].task, "2026-11-30"), "后天 10:30");
+  assert.equal(formatUpcomingWhen(upcoming[4].task, "2026-11-30"), "12/3–12/5");
+  assert.equal(formatUpcomingWhen(upcoming[5].task, "2026-11-30"), "2027/1/5 10:00");
 });

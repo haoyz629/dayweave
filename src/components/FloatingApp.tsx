@@ -1,0 +1,2094 @@
+import { CSSProperties, FormEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useHolidayCalendarSync } from "../holiday-calendar-sync";
+import {
+  beginFloatingDrag,
+  beginFloatingResize,
+  createTask,
+  endFloatingDrag,
+  endFloatingResize,
+  getFloatingState,
+  getWorkspaceSnapshot,
+  isDesktopRuntime,
+  listRecurringOccurrencesRange,
+  onFloatingQuickCapture,
+  onFloatingStateUpdated,
+  onWorkspaceUpdated,
+  openMainWindowFocus,
+  rescheduleRecurringOccurrence,
+  setFloatingAppearance,
+  setFloatingCapsuleQuickOpen,
+  setFloatingLayer,
+  setFloatingLocked,
+  setFloatingView,
+  setFloatingVisible,
+  setRecurringOccurrenceState,
+  updateFloatingDrag,
+  updateFloatingResize,
+  updateTask,
+} from "../tauri";
+import type { FloatingResizeEdge } from "../tauri";
+import { DEFAULT_FLOATING_STATE, DEFAULT_SETTINGS, parseSettingsMap, TAG_COLOR_HEX } from "../types/dayweave";
+import type {
+  AppSettings,
+  FloatingLayer,
+  FloatingState,
+  FloatingView,
+  Priority,
+  RecurringOccurrence,
+  Tag,
+  TagColor,
+  Task,
+  TaskInput,
+} from "../types/dayweave";
+import {
+  buildMonthGrid,
+  calcDayProgressLabel,
+  calcDaySpan,
+  fmtMinutes,
+  formatDateShortCn,
+  formatYearMonthCn,
+  getCellLunarBadge,
+  getCellWorkState,
+  isDateInRange,
+  parseDateParts,
+  shanghaiNowParts,
+  shiftMonth,
+  WEEKDAY_SHORT_CN,
+  weekdayIndexSun0,
+} from "../utils/dateUtils";
+import { buildMiniCalDotMap } from "../utils/miniCalDots";
+import { layoutWeekMultiDayBars } from "../utils/monthSpanLayout";
+import { parseQuickCapture } from "../utils/quickCapture";
+import { findAvailableSlot } from "../utils/timelineLayout";
+import { formatUpcomingTooltip, formatUpcomingWhen, selectUpcomingTasks } from "../utils/floatingUpcoming";
+
+const WEEKDAY_TINY = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+const BOARD_SPAN_HEIGHT = 16;
+const BOARD_SPAN_GAP = 2;
+
+interface DayEntry {
+  kind: "task" | "occurrence";
+  id: string;
+  title: string;
+  mode: "timeline" | "flex";
+  startMin: number | null;
+  duration: number;
+  priority: Priority;
+  tagId: string;
+  done: boolean;
+  task?: Task;
+  occ?: RecurringOccurrence;
+}
+
+function toTaskInput(task: Task): TaskInput {
+  return {
+    title: task.title,
+    note: task.note,
+    mode: task.mode,
+    tagId: task.tagId,
+    priority: task.priority,
+    done: task.done,
+    date: task.date,
+    startMin: task.startMin,
+    duration: task.duration,
+    dateStart: task.dateStart,
+    dateEnd: task.dateEnd,
+    subtasks: task.subtasks.map((s) => ({ id: s.id, text: s.text, done: s.done })),
+  };
+}
+
+function fmtRemain(mins: number): string {
+  if (mins < 60) return `${mins}m`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m ? `${h}h${m}m` : `${h}h`;
+}
+
+export function FloatingApp() {
+  const holidayKey = useHolidayCalendarSync();
+  const [clock, setClock] = useState(() => shanghaiNowParts());
+  const [flState, setFlState] = useState<FloatingState>(DEFAULT_FLOATING_STATE);
+  const [lastMonthStyle, setLastMonthStyle] = useState<"month-compact" | "month-board">("month-compact");
+
+  const [tags, setTags] = useState<Tag[]>([]);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [occurrences, setOccurrences] = useState<RecurringOccurrence[]>([]);
+
+  const [monthAnchor, setMonthAnchor] = useState(() => shanghaiNowParts().date);
+  const [selectedDate, setSelectedDate] = useState(() => shanghaiNowParts().date);
+  const [showDone, setShowDone] = useState(false);
+  const [poolOpen, setPoolOpen] = useState(false);
+  const [footerTab, setFooterTab] = useState<"pool" | "upcoming">("pool");
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const [capsuleQuickOpen, setCapsuleQuickOpen] = useState(false);
+  const [expandedSubs, setExpandedSubs] = useState<Record<string, boolean>>({});
+  const [quickText, setQuickText] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [interacting, setInteracting] = useState(false);
+  const [boardCellHeight, setBoardCellHeight] = useState(82);
+  const [hoveredSpanTaskId, setHoveredSpanTaskId] = useState<string | null>(null);
+
+  const [toast, setToast] = useState<{ text: string; isError?: boolean; undo?: () => void | Promise<void> } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const quickInputRef = useRef<HTMLInputElement>(null);
+  const capInputRef = useRef<HTMLInputElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const boardRef = useRef<HTMLDivElement>(null);
+
+  const showToast = useCallback((text: string, isError = false, undo?: () => void | Promise<void>) => {
+    setToast({ text, isError, undo });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), undo ? 6500 : 2000);
+  }, []);
+
+  // Build 42-day grid covering monthAnchor (also covers today when in today view)
+  const monthCells = useMemo(() => buildMonthGrid(monthAnchor), [monthAnchor]);
+  const occRange = useMemo(() => {
+    const from = monthCells[0]?.date ?? clock.date;
+    const to = monthCells[monthCells.length - 1]?.date ?? clock.date;
+    return {
+      from: clock.date < from ? clock.date : from,
+      to: clock.date > to ? clock.date : to,
+    };
+  }, [monthCells, clock.date]);
+
+  const refreshData = useCallback(async () => {
+    try {
+      const [snap, occs] = await Promise.all([
+        getWorkspaceSnapshot(),
+        listRecurringOccurrencesRange(occRange.from, occRange.to),
+      ]);
+      setTags(snap.tags);
+      setTasks(snap.tasks);
+      setSettings(parseSettingsMap(snap.settings));
+      setOccurrences(occs.filter((o) => !o.skipped));
+    } catch (err) {
+      showToast(`同步失败：${String(err)}`, true);
+    }
+  }, [occRange.from, occRange.to, showToast]);
+
+  // Initial load & clock tick
+  useEffect(() => {
+    void getFloatingState()
+      .then((s) => {
+        setFlState(s);
+        if (s.view === "month-compact" || s.view === "month-board") {
+          setLastMonthStyle(s.view);
+        } else if (s.lastExpandedView === "month-compact" || s.lastExpandedView === "month-board") {
+          setLastMonthStyle(s.lastExpandedView);
+        }
+      })
+      .catch(() => {});
+    const timer = window.setInterval(() => setClock(shanghaiNowParts()), 20_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    void refreshData();
+  }, [refreshData, holidayKey]);
+
+  // Cross-window realtime listeners
+  useEffect(() => {
+    let timer: number | null = null;
+    let stopWorkspace: (() => void) | undefined;
+    let stopFlState: (() => void) | undefined;
+    let stopQuick: (() => void) | undefined;
+
+    void onWorkspaceUpdated(() => {
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void refreshData();
+      }, 60);
+    }).then((fn) => {
+      stopWorkspace = fn;
+    });
+
+    void onFloatingStateUpdated((next) => {
+      setFlState(next);
+      if (next.view === "month-compact" || next.view === "month-board") {
+        setLastMonthStyle(next.view);
+      }
+      if (next.view !== "capsule") {
+        setCapsuleQuickOpen(false);
+      }
+    }).then((fn) => {
+      stopFlState = fn;
+    });
+
+    void onFloatingQuickCapture(() => {
+      setPopoverOpen(false);
+      setFlState((prev) => {
+        if (prev.view === "capsule") {
+          setCapsuleQuickOpen(true);
+          window.setTimeout(() => capInputRef.current?.focus(), 40);
+        } else {
+          window.setTimeout(() => quickInputRef.current?.focus(), 40);
+        }
+        return prev;
+      });
+    }).then((fn) => {
+      stopQuick = fn;
+    });
+
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      stopWorkspace?.();
+      stopFlState?.();
+      stopQuick?.();
+    };
+  }, [refreshData]);
+
+  // Close appearance popover on outside pointerdown
+  useEffect(() => {
+    if (!popoverOpen) return;
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement;
+      if (popoverRef.current?.contains(target) || target.closest("[data-fl-popover-trigger]")) return;
+      setPopoverOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [popoverOpen]);
+
+  const tagMap = useMemo(() => {
+    const m = new Map<string, Tag>();
+    for (const t of tags) m.set(t.id, t);
+    return m;
+  }, [tags]);
+
+  const colorOf = useCallback(
+    (tagId: string): TagColor => tagMap.get(tagId)?.color ?? "blue",
+    [tagMap],
+  );
+
+  // Build unified day entries (tasks + recurring occurrences) for any YYYY-MM-DD
+  const getDayEntries = useCallback(
+    (dateStr: string): DayEntry[] => {
+      const list: DayEntry[] = [];
+      for (const t of tasks) {
+        if (t.mode === "timeline" && t.date === dateStr) {
+          list.push({
+            kind: "task",
+            id: t.id,
+            title: t.title,
+            mode: "timeline",
+            startMin: t.startMin,
+            duration: t.duration,
+            priority: t.priority,
+            tagId: t.tagId,
+            done: t.done,
+            task: t,
+          });
+        } else if (t.mode === "flex" && t.dateStart <= dateStr && t.dateEnd >= dateStr) {
+          list.push({
+            kind: "task",
+            id: t.id,
+            title: t.title,
+            mode: "flex",
+            startMin: null,
+            duration: t.duration,
+            priority: t.priority,
+            tagId: t.tagId,
+            done: t.done,
+            task: t,
+          });
+        }
+      }
+      for (const occ of occurrences) {
+        if (occ.occurrenceDate !== dateStr || occ.skipped) continue;
+        list.push({
+          kind: "occurrence",
+          id: occ.id,
+          title: occ.title,
+          mode: occ.mode,
+          startMin: occ.startMin,
+          duration: occ.duration,
+          priority: occ.priority,
+          tagId: occ.tagId,
+          done: occ.done,
+          occ,
+        });
+      }
+      list.sort((a, b) => {
+        if (a.done !== b.done) return a.done ? 1 : -1;
+        if (a.mode !== b.mode) return a.mode === "timeline" ? -1 : 1;
+        return (a.startMin ?? 0) - (b.startMin ?? 0);
+      });
+      return list;
+    },
+    [tasks, occurrences],
+  );
+
+  const todayEntries = useMemo(() => getDayEntries(clock.date), [getDayEntries, clock.date]);
+  const poolTasks = useMemo(() => tasks.filter((t) => t.mode === "pool" && !t.done), [tasks]);
+  const p1PoolCount = useMemo(() => poolTasks.filter((t) => t.priority === "P1").length, [poolTasks]);
+  const upcomingTasks = useMemo(() => selectUpcomingTasks(tasks, clock.date), [tasks, clock.date]);
+
+  const activeNowEntry = useMemo(
+    () =>
+      todayEntries.find(
+        (e) =>
+          !e.done &&
+          e.mode === "timeline" &&
+          e.startMin !== null &&
+          clock.minutes >= e.startMin &&
+          clock.minutes < e.startMin + e.duration,
+      ) ?? null,
+    [todayEntries, clock.minutes],
+  );
+
+  const capsuleFocus = useMemo(() => {
+    if (activeNowEntry) return { entry: activeNowEntry, isNow: true };
+    const open = todayEntries.filter((e) => !e.done);
+    const upcoming = open.find((e) => e.mode === "timeline" && e.startMin !== null && e.startMin > clock.minutes);
+    const first = upcoming ?? open[0] ?? null;
+    return { entry: first, isNow: false };
+  }, [activeNowEntry, todayEntries, clock.minutes]);
+
+  // Smooth pointer-capture drag via Win32 GetCursorPos + SetWindowPos (always visible while dragging!)
+  const handleDragPointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLElement>) => {
+      if (flState.locked || e.button !== 0) return;
+      if ((e.target as HTMLElement).closest("button, input, form, [role='tablist']")) return;
+      if (!isDesktopRuntime()) return;
+
+      const elTarget = e.currentTarget;
+      const pointerId = e.pointerId;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      let started = false;
+      let rafId: number | null = null;
+      let pendingUpdate = false;
+
+      try {
+        elTarget.setPointerCapture(pointerId);
+      } catch {
+        // ignore capture error
+      }
+
+      const scheduleUpdate = () => {
+        if (pendingUpdate) return;
+        pendingUpdate = true;
+        rafId = window.requestAnimationFrame(() => {
+          pendingUpdate = false;
+          void updateFloatingDrag().catch(() => {});
+        });
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        if (!started) {
+          if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 3) return;
+          started = true;
+          setInteracting(true);
+          void beginFloatingDrag().catch(() => {});
+        }
+        scheduleUpdate();
+      };
+
+      const cleanup = () => {
+        elTarget.removeEventListener("pointermove", onMove);
+        elTarget.removeEventListener("pointerup", cleanup);
+        elTarget.removeEventListener("pointercancel", cleanup);
+        elTarget.removeEventListener("lostpointercapture", cleanup);
+        if (rafId !== null) window.cancelAnimationFrame(rafId);
+        try {
+          if (elTarget.hasPointerCapture(pointerId)) elTarget.releasePointerCapture(pointerId);
+        } catch {
+          // ignore
+        }
+        if (started) {
+          started = false;
+          setInteracting(false);
+          void endFloatingDrag().catch(() => {});
+        }
+      };
+
+      elTarget.addEventListener("pointermove", onMove);
+      elTarget.addEventListener("pointerup", cleanup);
+      elTarget.addEventListener("pointercancel", cleanup);
+      elTarget.addEventListener("lostpointercapture", cleanup);
+    },
+    [flState.locked],
+  );
+
+  // Edge/corner resize (vertical for lists; full 8-way width+height for Desktop Month Board)
+  const handleResizePointerDown = useCallback(
+    (edge: FloatingResizeEdge) => (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (flState.locked || e.button !== 0) return;
+      if (!isDesktopRuntime()) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const elTarget = e.currentTarget;
+      const pointerId = e.pointerId;
+      let rafId: number | null = null;
+      let pendingUpdate = false;
+      let ended = false;
+
+      setInteracting(true);
+      try {
+        elTarget.setPointerCapture(pointerId);
+      } catch {
+        // ignore
+      }
+      void beginFloatingResize(edge).catch(() => {});
+
+      const onMove = () => {
+        if (pendingUpdate) return;
+        pendingUpdate = true;
+        rafId = window.requestAnimationFrame(() => {
+          pendingUpdate = false;
+          void updateFloatingResize().catch(() => {});
+        });
+      };
+
+      const cleanup = () => {
+        if (ended) return;
+        ended = true;
+        elTarget.removeEventListener("pointermove", onMove);
+        elTarget.removeEventListener("pointerup", cleanup);
+        elTarget.removeEventListener("pointercancel", cleanup);
+        elTarget.removeEventListener("lostpointercapture", cleanup);
+        if (rafId !== null) window.cancelAnimationFrame(rafId);
+        try {
+          if (elTarget.hasPointerCapture(pointerId)) elTarget.releasePointerCapture(pointerId);
+        } catch {
+          // ignore
+        }
+        setInteracting(false);
+        void endFloatingResize().catch(() => {});
+      };
+
+      elTarget.addEventListener("pointermove", onMove);
+      elTarget.addEventListener("pointerup", cleanup);
+      elTarget.addEventListener("pointercancel", cleanup);
+      elTarget.addEventListener("lostpointercapture", cleanup);
+    },
+    [flState.locked],
+  );
+
+  // View & Preference mutations
+  const switchView = useCallback(async (nextView: FloatingView) => {
+    setPopoverOpen(false);
+    if (nextView === "month-compact" || nextView === "month-board") {
+      setLastMonthStyle(nextView);
+    }
+    if (nextView !== "capsule") {
+      setCapsuleQuickOpen(false);
+    }
+    try {
+      const updated = await setFloatingView(nextView);
+      setFlState(updated);
+    } catch (err) {
+      showToast(`切换视图失败：${String(err)}`, true);
+    }
+  }, [showToast]);
+
+  const toggleCapsuleQuick = useCallback(async (nextOpen: boolean) => {
+    setCapsuleQuickOpen(nextOpen);
+    try {
+      await setFloatingCapsuleQuickOpen(nextOpen);
+      if (nextOpen) {
+        window.setTimeout(() => capInputRef.current?.focus(), 40);
+      }
+    } catch {
+      // ignore resize error
+    }
+  }, []);
+
+  const handleToggleLayer = useCallback(
+    async (nextLayer?: FloatingLayer) => {
+      const target = nextLayer ?? (flState.layer === "desktop" ? "top" : "desktop");
+      try {
+        const updated = await setFloatingLayer(target);
+        setFlState(updated);
+      } catch (err) {
+        showToast(`切换层级失败：${String(err)}`, true);
+      }
+    },
+    [flState.layer, showToast],
+  );
+
+  const handleUpdateAppearance = useCallback(
+    async (opacity: number, hoverClarify: boolean) => {
+      setFlState((prev) => ({ ...prev, opacity, hoverClarify }));
+      try {
+        const updated = await setFloatingAppearance(opacity, hoverClarify);
+        setFlState(updated);
+      } catch (err) {
+        showToast(`保存外观失败：${String(err)}`, true);
+      }
+    },
+    [showToast],
+  );
+
+  const handleToggleLocked = useCallback(async () => {
+    try {
+      const updated = await setFloatingLocked(!flState.locked);
+      setFlState(updated);
+    } catch (err) {
+      showToast(`更新锁定状态失败：${String(err)}`, true);
+    }
+  }, [flState.locked, showToast]);
+
+  const activeTargetDate = flState.view === "month-compact" ? selectedDate : clock.date;
+
+  const handleOpenMain = useCallback(async () => {
+    setPopoverOpen(false);
+    const viewTarget = flState.view === "month-compact" || flState.view === "month-board" ? "month" : "day";
+    try {
+      await openMainWindowFocus(activeTargetDate, undefined, viewTarget);
+    } catch {
+      // ignore
+    }
+  }, [activeTargetDate, flState.view]);
+
+  const handleCloseToMain = useCallback(async () => {
+    setPopoverOpen(false);
+    const viewTarget = flState.view === "month-compact" || flState.view === "month-board" ? "month" : "day";
+    try {
+      await setFloatingVisible(false);
+    } catch {
+      // ignore
+    }
+    try {
+      await openMainWindowFocus(activeTargetDate, undefined, viewTarget);
+    } catch {
+      // ignore
+    }
+  }, [activeTargetDate, flState.view]);
+
+  // Floating window shortcut: Ctrl+M summons the main Dayweave window across all views
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "m") {
+        e.preventDefault();
+        void handleOpenMain();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleOpenMain]);
+
+  // Task / Occurrence mutations
+  const handleToggleEntryDone = useCallback(
+    async (entry: DayEntry) => {
+      if (entry.kind === "task" && entry.task) {
+        const task = entry.task;
+        const nextDone = !task.done;
+        try {
+          const saved = await updateTask(task.id, { ...toTaskInput(task), done: nextDone });
+          setTasks((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
+          showToast(
+            nextDone ? `已完成「${task.title}」` : `已恢复「${task.title}」`,
+            false,
+            async () => {
+              const reverted = await updateTask(task.id, { ...toTaskInput(saved), done: task.done });
+              setTasks((prev) => prev.map((t) => (t.id === reverted.id ? reverted : t)));
+            },
+          );
+        } catch (err) {
+          showToast(`更新失败：${String(err)}`, true);
+        }
+      } else if (entry.kind === "occurrence" && entry.occ) {
+        const occ = entry.occ;
+        const nextDone = !occ.done;
+        try {
+          const updated = await setRecurringOccurrenceState({
+            ruleId: occ.ruleId,
+            occurrenceDate: occ.occurrenceDate,
+            done: nextDone,
+          });
+          setOccurrences((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+          showToast(
+            nextDone ? `已完成「${occ.title}」` : `已恢复「${occ.title}」`,
+            false,
+            async () => {
+              const reverted = await setRecurringOccurrenceState({
+                ruleId: occ.ruleId,
+                occurrenceDate: occ.occurrenceDate,
+                done: occ.done,
+              });
+              setOccurrences((prev) => prev.map((o) => (o.id === reverted.id ? reverted : o)));
+            },
+          );
+        } catch (err) {
+          showToast(`更新重复事项失败：${String(err)}`, true);
+        }
+      }
+    },
+    [showToast],
+  );
+
+  const handleToggleSubtask = useCallback(
+    async (task: Task, subtaskId: string) => {
+      const nextSubtasks = task.subtasks.map((s) => (s.id === subtaskId ? { ...s, done: !s.done } : s));
+      try {
+        const saved = await updateTask(task.id, { ...toTaskInput(task), subtasks: nextSubtasks });
+        setTasks((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
+      } catch (err) {
+        showToast(`更新子任务失败：${String(err)}`, true);
+      }
+    },
+    [showToast],
+  );
+
+  const handleDeferEntry = useCallback(
+    async (entry: DayEntry) => {
+      if (entry.mode !== "timeline" || entry.startMin === null) return;
+      const origStart = entry.startMin;
+      const nextStart = Math.min(24 * 60 - Math.max(15, entry.duration), origStart + 15);
+      if (nextStart === origStart) return;
+
+      if (entry.kind === "task" && entry.task) {
+        const task = entry.task;
+        try {
+          const saved = await updateTask(task.id, { ...toTaskInput(task), startMin: nextStart });
+          setTasks((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
+          showToast(`已顺延至 ${fmtMinutes(nextStart)}`, false, async () => {
+            const reverted = await updateTask(task.id, { ...toTaskInput(saved), startMin: origStart });
+            setTasks((prev) => prev.map((t) => (t.id === reverted.id ? reverted : t)));
+          });
+        } catch (err) {
+          showToast(`顺延失败：${String(err)}`, true);
+        }
+      } else if (entry.kind === "occurrence" && entry.occ) {
+        const occ = entry.occ;
+        try {
+          const res = await rescheduleRecurringOccurrence({
+            ruleId: occ.ruleId,
+            occurrenceDate: occ.occurrenceDate,
+            startMin: nextStart,
+            duration: occ.duration,
+            scope: "single",
+          });
+          setOccurrences((prev) => prev.map((o) => (o.id === res.occurrence.id ? res.occurrence : o)));
+          showToast(`本次已顺延至 ${fmtMinutes(nextStart)}`, false, async () => {
+            const reverted = await setRecurringOccurrenceState({
+              ruleId: occ.ruleId,
+              occurrenceDate: occ.occurrenceDate,
+              overrideStartMin: origStart,
+              overrideDuration: occ.duration,
+            });
+            setOccurrences((prev) => prev.map((o) => (o.id === reverted.id ? reverted : o)));
+          });
+        } catch (err) {
+          showToast(`顺延重复事项失败：${String(err)}`, true);
+        }
+      }
+    },
+    [showToast],
+  );
+
+  const handleSchedulePoolTask = useCallback(
+    async (task: Task, targetDate: string) => {
+      const targetEntries = getDayEntries(targetDate);
+      const existingBlocks = targetEntries
+        .filter((e) => !e.done && e.mode === "timeline" && e.startMin !== null)
+        .map((e) => ({ startMin: e.startMin as number, duration: e.duration }));
+      const preferredStartMin = targetDate === clock.date ? Math.max(clock.minutes, 9 * 60) : 9 * 60;
+      const slot = findAvailableSlot(
+        existingBlocks,
+        task.duration || settings.defaultDuration,
+        {
+          preferredStartMin,
+          snapStep: settings.snapStep,
+        },
+      );
+      try {
+        const saved = await updateTask(task.id, {
+          ...toTaskInput(task),
+          mode: "timeline",
+          date: targetDate,
+          startMin: slot,
+          dateStart: targetDate,
+          dateEnd: targetDate,
+        });
+        setTasks((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
+        const dateLabel =
+          targetDate === clock.date
+            ? "今日"
+            : `${parseDateParts(targetDate).month}/${parseDateParts(targetDate).day}`;
+        showToast(`已排入${dateLabel} ${fmtMinutes(slot)}`, false, async () => {
+          const reverted = await updateTask(task.id, toTaskInput(task));
+          setTasks((prev) => prev.map((t) => (t.id === reverted.id ? reverted : t)));
+        });
+      } catch (err) {
+        showToast(`排入失败：${String(err)}`, true);
+      }
+    },
+    [getDayEntries, settings.defaultDuration, settings.snapStep, clock.minutes, clock.date, showToast],
+  );
+
+  const handleTogglePoolDone = useCallback(
+    async (task: Task) => {
+      try {
+        const saved = await updateTask(task.id, { ...toTaskInput(task), done: true });
+        setTasks((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
+        showToast(`已完成「${task.title}」`, false, async () => {
+          const reverted = await updateTask(task.id, { ...toTaskInput(saved), done: false });
+          setTasks((prev) => prev.map((t) => (t.id === reverted.id ? reverted : t)));
+        });
+      } catch (err) {
+        showToast(`更新失败：${String(err)}`, true);
+      }
+    },
+    [showToast],
+  );
+
+  const parsedPreview = useMemo(() => {
+    const clean = quickText.trim();
+    if (!clean) return null;
+    const parsed = parseQuickCapture(clean, tags, settings.defaultDuration, settings.snapStep);
+    const forceDateFlex = flState.view === "month-compact" && selectedDate !== clock.date && parsed.mode === "pool";
+    return {
+      ...parsed,
+      mode: forceDateFlex ? ("flex" as const) : parsed.mode,
+    };
+  }, [quickText, tags, settings.defaultDuration, settings.snapStep, flState.view, selectedDate, clock.date]);
+
+  const handleSubmitQuick = useCallback(
+    async (e: FormEvent, fromCapsule: boolean) => {
+      e.preventDefault();
+      const raw = quickText.trim();
+      if (!raw || submitting) return;
+      setSubmitting(true);
+      try {
+        const parsed = parseQuickCapture(raw, tags, settings.defaultDuration, settings.snapStep);
+        const targetDate = fromCapsule ? clock.date : activeTargetDate;
+        const effectiveMode =
+          !fromCapsule && flState.view === "month-compact" && targetDate !== clock.date && parsed.mode === "pool"
+            ? "flex"
+            : parsed.mode;
+        const created = await createTask({
+          title: parsed.title,
+          note: "",
+          mode: effectiveMode,
+          tagId: parsed.tagId,
+          priority: parsed.priority,
+          done: false,
+          date: targetDate,
+          startMin: parsed.startMin,
+          duration: parsed.duration,
+          dateStart: targetDate,
+          dateEnd: targetDate,
+          subtasks: [],
+        });
+        setTasks((prev) => [created, ...prev]);
+        setQuickText("");
+        if (effectiveMode === "pool" && (flState.view === "today" || flState.view === "month-compact")) {
+          setFooterTab("pool");
+          setPoolOpen(true);
+        }
+        if (fromCapsule) {
+          await toggleCapsuleQuick(false);
+        } else {
+          showToast(`已录入「${created.title}」`);
+        }
+      } catch (err) {
+        showToast(`录入失败：${String(err)}`, true);
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [
+      quickText,
+      submitting,
+      tags,
+      settings.defaultDuration,
+      settings.snapStep,
+      clock.date,
+      activeTargetDate,
+      flState.view,
+      toggleCapsuleQuick,
+      showToast,
+    ],
+  );
+
+  // On desktop, native Windows SWCA Acrylic directly controls real frosted blur;
+  // layer a delicate frost veil that scales gently with opacity so dark wallpapers stay clean & crisp.
+  const rootStyle = useMemo(() => {
+    const desktop = isDesktopRuntime();
+    const base = desktop
+      ? 0.10 + (flState.opacity / 100) * 0.26
+      : Math.max(0.32, flState.opacity / 100 + 0.16);
+    const hover = desktop
+      ? Math.min(0.40, base + 0.14)
+      : Math.min(0.78, base + 0.16);
+    return {
+      "--fl-base-alpha": base.toFixed(2),
+      "--fl-hover-alpha": hover.toFixed(2),
+    } as CSSProperties;
+  }, [flState.opacity]);
+
+  // Compact month grid uses 5 rows if last row is entirely next month, else 6 rows
+  const displayMonthCells = useMemo(() => {
+    if (monthCells.length === 42 && monthCells.slice(35).every((c) => !c.inMonth)) {
+      return monthCells.slice(0, 35);
+    }
+    return monthCells;
+  }, [monthCells]);
+  const boardRowCount = displayMonthCells.length / 7;
+
+  // Compact month single-dot map (unified with main app mini-calendar)
+  const compactDotMap = useMemo(
+    () =>
+      buildMiniCalDotMap(
+        displayMonthCells.map((c) => c.date),
+        tasks,
+        occurrences,
+      ),
+    [displayMonthCells, tasks, occurrences],
+  );
+
+  // Multi-day flex tasks rendered as continuous horizontal span bars on Desktop Month Board
+  const multiDayFlexTasks = useMemo(
+    () => tasks.filter((t) => t.mode === "flex" && calcDaySpan(t.dateStart, t.dateEnd) > 1),
+    [tasks],
+  );
+
+  const singleDayFlexTasks = useMemo(
+    () => tasks.filter((t) => t.mode === "flex" && calcDaySpan(t.dateStart, t.dateEnd) <= 1),
+    [tasks],
+  );
+
+  const boardMaxSpanLanes = boardCellHeight < 71 ? 1 : 2;
+
+  const boardWeeks = useMemo(() => {
+    const rows = [];
+    for (let i = 0; i < displayMonthCells.length; i += 7) {
+      const weekCells = displayMonthCells.slice(i, i + 7);
+      const weekStart = weekCells[0].date;
+      const weekEnd = weekCells[6].date;
+      const spanLayout = layoutWeekMultiDayBars(multiDayFlexTasks, weekStart, weekEnd, boardMaxSpanLanes);
+      rows.push({
+        key: weekStart,
+        cells: weekCells,
+        spanLayout,
+      });
+    }
+    return rows;
+  }, [displayMonthCells, multiDayFlexTasks, boardMaxSpanLanes]);
+
+  const getBoardDailyEntries = useCallback(
+    (dateStr: string): DayEntry[] => {
+      const list: DayEntry[] = [];
+      for (const t of tasks) {
+        if (t.mode === "timeline" && t.date === dateStr) {
+          list.push({
+            kind: "task",
+            id: t.id,
+            title: t.title,
+            mode: "timeline",
+            startMin: t.startMin,
+            duration: t.duration,
+            priority: t.priority,
+            tagId: t.tagId,
+            done: t.done,
+            task: t,
+          });
+        }
+      }
+      for (const t of singleDayFlexTasks) {
+        if (isDateInRange(dateStr, t.dateStart, t.dateEnd)) {
+          list.push({
+            kind: "task",
+            id: t.id,
+            title: t.title,
+            mode: "flex",
+            startMin: null,
+            duration: t.duration,
+            priority: t.priority,
+            tagId: t.tagId,
+            done: t.done,
+            task: t,
+          });
+        }
+      }
+      for (const occ of occurrences) {
+        if (occ.occurrenceDate !== dateStr || occ.skipped) continue;
+        list.push({
+          kind: "occurrence",
+          id: occ.id,
+          title: occ.title,
+          mode: occ.mode,
+          startMin: occ.startMin,
+          duration: occ.duration,
+          priority: occ.priority,
+          tagId: occ.tagId,
+          done: occ.done,
+          occ,
+        });
+      }
+      list.sort((a, b) => {
+        if (a.done !== b.done) return a.done ? 1 : -1;
+        if (a.mode !== b.mode) return a.mode === "timeline" ? -1 : 1;
+        return (a.startMin ?? 0) - (b.startMin ?? 0);
+      });
+      return list;
+    },
+    [tasks, singleDayFlexTasks, occurrences],
+  );
+
+  // Track exact week-row cell height as user stretches Desktop Month Board
+  useEffect(() => {
+    if (flState.view !== "month-board") return;
+    const node = boardRef.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const updateHeight = () => {
+      const rows = Math.max(5, boardRowCount);
+      const totalGap = (rows - 1) * 4;
+      const cellH = (node.clientHeight - 8 - totalGap) / rows;
+      setBoardCellHeight(cellH);
+    };
+    updateHeight();
+    const obs = new ResizeObserver(updateHeight);
+    obs.observe(node);
+    return () => obs.disconnect();
+  }, [flState.view, boardRowCount]);
+
+  const isMonthView = flState.view === "month-compact" || flState.view === "month-board";
+  const todayDoneCount = useMemo(() => todayEntries.filter((e) => e.done).length, [todayEntries]);
+  const todayHeaderTitle = `${formatDateShortCn(clock.date)} ${WEEKDAY_TINY[weekdayIndexSun0(clock.date)]}`;
+
+  const renderEntryRow = (entry: DayEntry, allowNowStyle: boolean, contextDate: string) => {
+    const color = colorOf(entry.tagId);
+    const isNow =
+      allowNowStyle &&
+      !entry.done &&
+      entry.mode === "timeline" &&
+      entry.startMin !== null &&
+      clock.minutes >= entry.startMin &&
+      clock.minutes < entry.startMin + entry.duration;
+    const pct =
+      isNow && entry.startMin !== null
+        ? Math.min(100, Math.max(4, Math.round(((clock.minutes - entry.startMin) / entry.duration) * 100)))
+        : 0;
+    const remain = isNow && entry.startMin !== null ? Math.max(1, entry.startMin + entry.duration - clock.minutes) : 0;
+    const endTimeLabel =
+      isNow && entry.startMin !== null ? fmtMinutes(entry.startMin + entry.duration) : "";
+    const multiDayProgress =
+      entry.mode === "flex" && entry.task
+        ? calcDayProgressLabel(entry.task.dateStart, entry.task.dateEnd, contextDate)
+        : null;
+    const subs = entry.task?.subtasks ?? [];
+    const subOpen = Boolean(expandedSubs[entry.id]);
+
+    return (
+      <div
+        key={entry.id}
+        className={`dw-fl-row dw-fl-c-${color}${isNow ? " is-now" : ""}${entry.done ? " is-done" : ""}`}
+      >
+        <input
+          type="checkbox"
+          className="dw-fl-check"
+          checked={entry.done}
+          aria-label={`完成 ${entry.title}`}
+          onChange={() => void handleToggleEntryDone(entry)}
+        />
+        <span className="dw-fl-dot" aria-hidden="true" />
+        <div className="dw-fl-row-main">
+          <div className="dw-fl-row-top">
+            <span
+              className="dw-fl-row-title"
+              title="点击在今序日视图查看"
+              onClick={() =>
+                void openMainWindowFocus(
+                  entry.task?.mode === "flex"
+                    ? contextDate
+                    : entry.task?.date || entry.occ?.occurrenceDate || contextDate,
+                  entry.kind === "task" ? entry.id : undefined,
+                  "day",
+                )
+              }
+            >
+              {entry.title}
+            </span>
+            <span
+              className={`dw-fl-row-time${!entry.done && entry.mode === "timeline" ? " hide-on-hover" : ""}${
+                multiDayProgress ? " is-multiday" : ""
+              }`}
+              title={isNow ? `进行中 · 剩余 ${fmtRemain(remain)}，${endTimeLabel} 结束` : undefined}
+            >
+              {isNow
+                ? `至 ${endTimeLabel}`
+                : entry.mode === "timeline" && entry.startMin !== null
+                  ? fmtMinutes(entry.startMin)
+                  : multiDayProgress ?? "全天"}
+            </span>
+            {!entry.done && entry.mode === "timeline" && (
+              <div className="dw-fl-row-hover">
+                <button
+                  type="button"
+                  className="dw-fl-micro-btn font-mono"
+                  title="顺延 15 分钟"
+                  onClick={() => void handleDeferEntry(entry)}
+                >
+                  +15m
+                </button>
+              </div>
+            )}
+          </div>
+
+          {(isNow || entry.priority || entry.kind === "occurrence" || subs.length > 0) && (
+            <div className="dw-fl-row-meta">
+              {isNow && entry.startMin !== null && (
+                <>
+                  <span className="dw-fl-now-range font-mono">
+                    {fmtMinutes(entry.startMin)}–{endTimeLabel}
+                  </span>
+                  <span className="dw-fl-now-remain font-mono">剩 {fmtRemain(remain)}</span>
+                </>
+              )}
+              {entry.priority === "P1" && <span className="dw-fl-p1">P1</span>}
+              {entry.priority === "P2" && <span className="dw-fl-p2">P2</span>}
+              {entry.kind === "occurrence" && <span className="dw-fl-rec">重复</span>}
+              {subs.length > 0 && (
+                <button
+                  type="button"
+                  className={`dw-fl-sub-trigger${subOpen ? " is-open" : ""}`}
+                  aria-expanded={subOpen}
+                  onClick={() => setExpandedSubs((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))}
+                >
+                  <span>子任务 {subs.filter((s) => s.done).length}/{subs.length}</span>
+                  <svg className="dw-fl-mini-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="m4.5 6.25 3.5 3.5 3.5-3.5" />
+                  </svg>
+                </button>
+              )}
+            </div>
+          )}
+
+          {isNow && (
+            <div className="dw-fl-now-bar">
+              <span style={{ transform: `scaleX(${pct / 100})` }} />
+            </div>
+          )}
+
+          {subs.length > 0 && subOpen && entry.task && (
+            <div className="dw-fl-sub-list">
+              {subs.map((s) => (
+                <label key={s.id} className={`dw-fl-sub-item${s.done ? " is-done" : ""}`}>
+                  <input
+                    type="checkbox"
+                    className="dw-fl-check is-sm"
+                    checked={s.done}
+                    onChange={() => void handleToggleSubtask(entry.task!, s.id)}
+                  />
+                  <span>{s.text}</span>
+                </label>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  // =========================================================================
+  // CAPSULE MODE
+  // =========================================================================
+  if (flState.view === "capsule") {
+    const restoreTarget = flState.lastExpandedView;
+    const restoreLabel =
+      restoreTarget === "month-board"
+        ? "展开桌面大月历"
+        : restoreTarget === "month-compact"
+          ? "展开紧凑月历"
+          : "展开今日轻单";
+    const capColor = capsuleFocus.entry ? TAG_COLOR_HEX[colorOf(capsuleFocus.entry.tagId)] : "#10B981";
+    const capEndLabel =
+      capsuleFocus.isNow && capsuleFocus.entry?.startMin != null
+        ? fmtMinutes(capsuleFocus.entry.startMin + capsuleFocus.entry.duration)
+        : "";
+    const capMultiDay =
+      capsuleFocus.entry?.mode === "flex" && capsuleFocus.entry.task
+        ? calcDayProgressLabel(capsuleFocus.entry.task.dateStart, capsuleFocus.entry.task.dateEnd, clock.date)
+        : null;
+    const capTimeLabel = !capsuleFocus.entry
+      ? `✓ ${todayEntries.length}`
+      : capsuleFocus.isNow
+        ? `至 ${capEndLabel}`
+        : capsuleFocus.entry.mode === "timeline" && capsuleFocus.entry.startMin !== null
+          ? fmtMinutes(capsuleFocus.entry.startMin)
+          : capMultiDay ?? "全天";
+
+    return (
+      <div
+        className={`dw-fl-root${interacting ? " is-interacting" : ""}`}
+        style={rootStyle}
+        data-layer={flState.layer}
+        data-locked={String(flState.locked)}
+        data-hover-clarify={String(flState.hoverClarify)}
+      >
+        <div className="dw-fl-surface">
+          <div
+            className="dw-fl-capsule"
+            onPointerDown={handleDragPointerDown}
+            onDoubleClick={(e) => {
+              if ((e.target as HTMLElement).closest("button")) return;
+              void switchView(restoreTarget);
+            }}
+            title={`拖动移动，双击${restoreLabel}`}
+          >
+            <span className="dw-fl-cap-dot" style={{ background: capColor }} />
+            <span className="dw-fl-cap-title">
+              {capsuleFocus.entry ? capsuleFocus.entry.title : "今日安排已全部完成"}
+            </span>
+            <span className="dw-fl-cap-time">{capTimeLabel}</span>
+            <div className="dw-fl-cap-acts">
+              {capsuleFocus.entry && (
+                <button
+                  type="button"
+                  className="dw-fl-ico"
+                  aria-label="完成当前事项"
+                  title="完成当前事项"
+                  onClick={() => void handleToggleEntryDone(capsuleFocus.entry!)}
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
+                    <path d="M3.25 8.5 6.5 11.75 12.75 4.75" />
+                  </svg>
+                </button>
+              )}
+              <button
+                type="button"
+                className="dw-fl-ico"
+                aria-label="快速记录"
+                title="快速记录"
+                onClick={() => void toggleCapsuleQuick(!capsuleQuickOpen)}
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
+                  <path d="M8 3.25v9.5M3.25 8h9.5" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="dw-fl-ico"
+                aria-label={restoreLabel}
+                title={restoreLabel}
+                onClick={() => void switchView(restoreTarget)}
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
+                  <path d="M4.25 6.25 8 10l3.75-3.75" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          {capsuleQuickOpen && (
+            <div className="dw-fl-cap-quick">
+              <div className="dw-fl-cap-quick-hint">
+                <span>全局快录 · 回车入库后退回精简条</span>
+                <span className="dw-fl-quick-kbd">Esc</span>
+              </div>
+              <form className="dw-fl-quick-line is-solid" onSubmit={(e) => void handleSubmitQuick(e, true)}>
+                <svg className="dw-fl-quick-plus-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                  <path d="M8 3.25v9.5M3.25 8h9.5" />
+                </svg>
+                <input
+                  ref={capInputRef}
+                  type="text"
+                  className="dw-fl-quick-input"
+                  value={quickText}
+                  onChange={(e) => setQuickText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setQuickText("");
+                      void toggleCapsuleQuick(false);
+                    }
+                  }}
+                  placeholder="16:30 复盘 30m #P1"
+                />
+                {quickText.trim() && (
+                  <button type="submit" className="dw-fl-quick-go" disabled={submitting}>
+                    入库
+                  </button>
+                )}
+              </form>
+              {parsedPreview && (
+                <div className="dw-fl-parse-bar">
+                  <span className="dw-fl-chip is-accent font-mono">
+                    {parsedPreview.mode === "timeline"
+                      ? `今日 ${fmtMinutes(parsedPreview.startMin)} · ${parsedPreview.duration}m`
+                      : parsedPreview.mode === "flex"
+                        ? "今日全天"
+                        : "待安排池"}
+                  </span>
+                  {parsedPreview.priority === "P1" && <span className="dw-fl-chip is-p1">P1</span>}
+                  {parsedPreview.tagId && tagMap.get(parsedPreview.tagId) && (
+                    <span className="dw-fl-chip">#{tagMap.get(parsedPreview.tagId)!.name}</span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // MAIN GLASS SURFACE (Today / Month Compact / Month Board)
+  // =========================================================================
+  const openTimelineToday = todayEntries.filter((e) => !e.done && e.mode === "timeline");
+  const openFlexToday = todayEntries.filter((e) => !e.done && e.mode === "flex");
+  const doneToday = todayEntries.filter((e) => e.done);
+
+  const selectedDayEntries = flState.view === "month-compact" ? getDayEntries(selectedDate) : [];
+  const selectedTimelineEntries = selectedDayEntries.filter((e) => e.mode === "timeline");
+  const selectedFlexEntries = selectedDayEntries.filter((e) => e.mode === "flex");
+  const selectedParts = parseDateParts(selectedDate);
+  const selectedLunar = settings.showLunar ? getCellLunarBadge(selectedDate)?.text : null;
+
+  const renderToastBar = () => {
+    if (!toast) return null;
+    return (
+      <div className={`dw-fl-toast${toast.isError ? " is-error" : ""}`} role="status">
+        <span className="dw-fl-toast-msg">{toast.text}</span>
+        <div className="dw-fl-toast-acts">
+          {toast.undo && (
+            <button
+              type="button"
+              className="dw-fl-toast-undo"
+              onClick={() => {
+                const fn = toast.undo;
+                setToast(null);
+                void fn?.();
+              }}
+            >
+              撤销
+            </button>
+          )}
+          <button
+            type="button"
+            className="dw-fl-toast-close"
+            aria-label="关闭提示"
+            onClick={() => setToast(null)}
+          >
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+              <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderPoolFooter = (targetDate: string, compact: boolean) => {
+    const targetParts = parseDateParts(targetDate);
+    const scheduleHint =
+      targetDate === clock.date ? "排入今日时间线" : `排入 ${targetParts.month}/${targetParts.day} 时间线`;
+
+    const handleSelectFooterTab = (nextTab: "pool" | "upcoming") => {
+      if (poolOpen && footerTab === nextTab) {
+        setPoolOpen(false);
+        return;
+      }
+      setFooterTab(nextTab);
+      setPoolOpen(true);
+    };
+
+    return (
+      <div className={`dw-fl-pool${poolOpen ? " is-open" : ""}${compact ? " is-compact" : ""}`}>
+        <div className="dw-fl-pool-bar">
+          <div className="dw-fl-pool-tabs" role="tablist" aria-label="待安排与未来安排">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={poolOpen && footerTab === "pool"}
+              className={`dw-fl-pool-tab${poolOpen && footerTab === "pool" ? " is-active" : ""}`}
+              title={p1PoolCount > 0 ? `待安排（含 ${p1PoolCount} 项 P1）` : "待安排池"}
+              onClick={() => handleSelectFooterTab("pool")}
+            >
+              <span>待安排</span>
+              <span className="dw-fl-pool-tab-count font-mono">{poolTasks.length}</span>
+              {p1PoolCount > 0 && <span className="dw-fl-pool-p1-dot" aria-hidden="true" />}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={poolOpen && footerTab === "upcoming"}
+              className={`dw-fl-pool-tab${poolOpen && footerTab === "upcoming" ? " is-active" : ""}`}
+              title="今天之后已安排的事项（仅浏览）"
+              onClick={() => handleSelectFooterTab("upcoming")}
+            >
+              <span>未来安排</span>
+              <span className="dw-fl-pool-tab-count font-mono">{upcomingTasks.length}</span>
+            </button>
+          </div>
+          <button
+            type="button"
+            className="dw-fl-pool-chev-btn"
+            aria-expanded={poolOpen}
+            aria-label={poolOpen ? "收起底部列表" : "展开底部列表"}
+            title={poolOpen ? "收起" : "展开"}
+            onClick={() => setPoolOpen((v) => !v)}
+          >
+            <svg className="dw-fl-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="m18 15-6-6-6 6" />
+            </svg>
+          </button>
+        </div>
+
+        {poolOpen && footerTab === "pool" && (
+          <div className="dw-fl-pool-list win-scroll" role="tabpanel" aria-label="待安排列表">
+            {poolTasks.length === 0 ? (
+              <div className="dw-fl-empty dw-fl-pool-empty">待安排池已清空</div>
+            ) : (
+              poolTasks.map((t) => (
+                <div key={t.id} className="dw-fl-pool-row">
+                  <input
+                    type="checkbox"
+                    className="dw-fl-check is-sm"
+                    checked={false}
+                    aria-label={`完成 ${t.title}`}
+                    onChange={() => void handleTogglePoolDone(t)}
+                  />
+                  {t.priority === "P1" && <span className="dw-fl-p1">P1</span>}
+                  <span
+                    className="dw-fl-pool-title"
+                    title={t.title}
+                    onClick={() => void openMainWindowFocus(targetDate, t.id, "day")}
+                  >
+                    {t.title}
+                  </span>
+                  <button
+                    type="button"
+                    className="dw-fl-micro-btn is-accent"
+                    title={scheduleHint}
+                    onClick={() => void handleSchedulePoolTask(t, targetDate)}
+                  >
+                    排入
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {poolOpen && footerTab === "upcoming" && (
+          <div className="dw-fl-pool-list win-scroll" role="tabpanel" aria-label="未来安排列表（仅浏览）">
+            {upcomingTasks.length === 0 ? (
+              <div className="dw-fl-empty dw-fl-pool-empty">今天之后暂无已安排事项</div>
+            ) : (
+              upcomingTasks.map(({ task: t }) => (
+                <div
+                  key={t.id}
+                  className={`dw-fl-upcoming-row dw-fl-c-${colorOf(t.tagId)}`}
+                  title={formatUpcomingTooltip(t, clock.date)}
+                >
+                  <span className="dw-fl-upcoming-dot" aria-hidden="true" />
+                  {t.priority === "P1" && <span className="dw-fl-p1">P1</span>}
+                  {t.priority === "P2" && <span className="dw-fl-p2">P2</span>}
+                  <span className="dw-fl-upcoming-title">{t.title}</span>
+                  <span className="dw-fl-upcoming-when font-mono">{formatUpcomingWhen(t, clock.date)}</span>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div
+      className={`dw-fl-root${popoverOpen ? " is-popover-open" : ""}${interacting ? " is-interacting" : ""}`}
+      style={rootStyle}
+      data-layer={flState.layer}
+      data-locked={String(flState.locked)}
+      data-hover-clarify={String(flState.hoverClarify)}
+    >
+      <div className="dw-fl-surface">
+        {/* Crisp Header with Fixed-Position [今日 | 月历] Sliding Switcher */}
+        <header className="dw-fl-head" onPointerDown={handleDragPointerDown}>
+          <div className="dw-fl-head-left">
+            <div className="dw-fl-head-meta">
+              <span className="dw-fl-title">{isMonthView ? formatYearMonthCn(monthAnchor) : todayHeaderTitle}</span>
+              {!isMonthView && (
+                <span className="dw-fl-stat">
+                  {todayDoneCount}/{todayEntries.length}
+                </span>
+              )}
+            </div>
+            <div className="dw-fl-view-switch" role="tablist" aria-label="浮窗视图">
+              <span className={`dw-fl-view-thumb${isMonthView ? " is-month" : ""}`} aria-hidden="true" />
+              <button
+                type="button"
+                role="tab"
+                aria-selected={flState.view === "today"}
+                className={`dw-fl-view-btn${flState.view === "today" ? " is-active" : ""}`}
+                onClick={() => void switchView("today")}
+              >
+                今日
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isMonthView}
+                className={`dw-fl-view-btn${isMonthView ? " is-active" : ""}`}
+                onClick={() => void switchView(lastMonthStyle)}
+              >
+                月历
+              </button>
+            </div>
+          </div>
+
+          <div className="dw-fl-tools">
+            <button
+              type="button"
+              className="dw-fl-ico"
+              aria-label="收起为精简悬浮条"
+              title="收起为精简悬浮条"
+              onClick={() => void switchView("capsule")}
+            >
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
+                <rect x="2.25" y="3" width="11.5" height="3.5" rx="1.25" fill="currentColor" fillOpacity="0.14" />
+                <path d="M5.25 12 8 9.25 10.75 12" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className={`dw-fl-ico${flState.layer === "top" ? " is-active" : ""}`}
+              aria-label={flState.layer === "top" ? "置顶悬浮（点击切换贴靠桌面）" : "贴靠桌面（点击切换置顶）"}
+              title={flState.layer === "top" ? "当前：置顶悬浮（点击切换贴靠桌面）" : "当前：贴靠桌面（点击切换置顶）"}
+              onClick={() => void handleToggleLayer()}
+            >
+              {flState.layer === "top" ? (
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
+                  <path
+                    d="M9.5 2.5 13.5 6.5l-.7.7-3.2 1.6-.5 2.2-.8.8-4.1-4.1.8-.8 2.2-.5 1.6-3.2.7-.7Z"
+                    fill="currentColor"
+                    fillOpacity="0.18"
+                  />
+                  <path d="M6.25 9.75 2.5 13.5" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
+                  <rect x="2" y="2.75" width="12" height="8.5" rx="1.75" />
+                  <path d="M5.5 13.5h5M8 11.25v2.25" />
+                  <rect x="8.75" y="4.75" width="3.25" height="4.5" rx="0.8" fill="currentColor" fillOpacity="0.22" stroke="none" />
+                </svg>
+              )}
+            </button>
+            <button
+              type="button"
+              className={`dw-fl-ico${popoverOpen ? " is-active" : ""}`}
+              data-fl-popover-trigger="1"
+              aria-label="通透度与浮窗偏好"
+              title="通透度与浮窗偏好"
+              onClick={() => setPopoverOpen((v) => !v)}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="dw-fl-ico is-return"
+              aria-label="返回主窗口"
+              title="关闭浮窗并返回主窗口 (Ctrl+M)"
+              onClick={() => void handleCloseToMain()}
+            >
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
+                <path d="M8.5 2.75H4.25A1.75 1.75 0 0 0 2.5 4.5v7.25A1.75 1.75 0 0 0 4.25 13.5h7.25a1.75 1.75 0 0 0 1.75-1.75V7.5" />
+                <path d="M10 2.5h3.5V6" />
+                <path d="M7.5 8.5 13.5 2.5" />
+              </svg>
+            </button>
+          </div>
+        </header>
+
+        {/* Appearance Popover */}
+        {popoverOpen && (
+          <div ref={popoverRef} className="dw-fl-popover" role="dialog" aria-label="浮窗偏好设置">
+            <div>
+              <div className="dw-fl-pop-head">
+                <span>显示层级</span>
+              </div>
+              <div className="dw-fl-seg">
+                <button
+                  type="button"
+                  className={`dw-fl-seg-btn${flState.layer === "top" ? " is-active" : ""}`}
+                  onClick={() => void handleToggleLayer("top")}
+                >
+                  置顶悬浮
+                </button>
+                <button
+                  type="button"
+                  className={`dw-fl-seg-btn${flState.layer === "desktop" ? " is-active" : ""}`}
+                  onClick={() => void handleToggleLayer("desktop")}
+                >
+                  贴靠桌面
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <div className="dw-fl-pop-head">
+                <span>毛玻璃浓度</span>
+                <span className="font-mono">{flState.opacity}%</span>
+              </div>
+              <div className="dw-fl-seg cols-3">
+                {[
+                  { label: "极透", value: 6 },
+                  { label: "通透", value: 16 },
+                  { label: "柔和", value: 42 },
+                ].map((preset) => (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    className={`dw-fl-seg-btn${flState.opacity === preset.value ? " is-active" : ""}`}
+                    onClick={() => void handleUpdateAppearance(preset.value, flState.hoverClarify)}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="range"
+                className="dw-fl-range"
+                min={0}
+                max={75}
+                value={flState.opacity}
+                onChange={(e) => void handleUpdateAppearance(Number(e.target.value), flState.hoverClarify)}
+              />
+            </div>
+
+            <div className="dw-fl-switch-row">
+              <div>
+                <div className="dw-fl-switch-title">悬停温和清晰</div>
+                <div className="dw-fl-switch-desc">移开鼠标自动退回轻透</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={flState.hoverClarify}
+                className={`dw-fl-switch${flState.hoverClarify ? " is-on" : ""}`}
+                onClick={() => void handleUpdateAppearance(flState.opacity, !flState.hoverClarify)}
+              />
+            </div>
+
+            <div className="dw-fl-switch-row">
+              <div>
+                <div className="dw-fl-switch-title">锁定位置</div>
+                <div className="dw-fl-switch-desc">固定在桌面防止误拖</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={flState.locked}
+                className={`dw-fl-switch${flState.locked ? " is-on" : ""}`}
+                onClick={() => void handleToggleLocked()}
+              />
+            </div>
+
+            <div className="dw-fl-pop-footer">
+              <button
+                type="button"
+                className="dw-fl-link-btn"
+                title="快捷键 Ctrl+M 唤起主窗口"
+                onClick={() => void handleOpenMain()}
+              >
+                <span>打开今序主工作台</span>
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3.5 8h9M9 4.5 12.5 8 9 11.5" />
+                </svg>
+              </button>
+              <kbd className="dw-fl-quick-kbd" title="浮窗内按 Ctrl+M 唤起主窗口">
+                Ctrl+M
+              </kbd>
+            </div>
+          </div>
+        )}
+
+        {/* VIEW 1: TODAY LIGHT LIST */}
+        {flState.view === "today" && (
+          <>
+            <div className="dw-fl-body win-scroll">
+              {openTimelineToday.map((e) => renderEntryRow(e, true, clock.date))}
+
+              {openTimelineToday.length > 0 && openFlexToday.length > 0 && <div className="dw-fl-hairline" />}
+
+              {openFlexToday.length > 0 && (
+                <>
+                  <div className="dw-fl-group-label">
+                    <span>全天/多日</span>
+                    <span className="font-mono">{openFlexToday.length}</span>
+                  </div>
+                  {openFlexToday.map((e) => renderEntryRow(e, false, clock.date))}
+                </>
+              )}
+
+              {openTimelineToday.length === 0 && openFlexToday.length === 0 && (
+                <div className="dw-fl-empty">
+                  {doneToday.length > 0 ? `今日 ${doneToday.length} 项安排已全部完成` : "今日暂无安排，可在下方快速录入"}
+                </div>
+              )}
+
+              {doneToday.length > 0 && (
+                <>
+                  <div className="dw-fl-hairline" />
+                  <button
+                    type="button"
+                    className={`dw-fl-group-label is-btn${showDone ? " is-open" : ""}`}
+                    aria-expanded={showDone}
+                    onClick={() => setShowDone((v) => !v)}
+                  >
+                    <span>已完成 ({doneToday.length})</span>
+                    <span className="dw-fl-group-toggle-hint">
+                      <span>{showDone ? "收起" : "展开"}</span>
+                      <svg className="dw-fl-mini-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="m4.5 6.25 3.5 3.5 3.5-3.5" />
+                      </svg>
+                    </span>
+                  </button>
+                  {showDone && doneToday.map((e) => renderEntryRow(e, false, clock.date))}
+                </>
+              )}
+            </div>
+
+            {renderToastBar()}
+
+            <div className="dw-fl-quick-wrap">
+              <form className="dw-fl-quick-line" onSubmit={(e) => void handleSubmitQuick(e, false)}>
+                <svg className="dw-fl-quick-plus-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                  <path d="M8 3.25v9.5M3.25 8h9.5" />
+                </svg>
+                <input
+                  ref={quickInputRef}
+                  type="text"
+                  className="dw-fl-quick-input"
+                  value={quickText}
+                  onChange={(e) => setQuickText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setQuickText("");
+                      quickInputRef.current?.blur();
+                    }
+                  }}
+                  placeholder="记一条，如 15:30 评审 45m"
+                />
+                {quickText.trim() ? (
+                  <button type="submit" className="dw-fl-quick-go" disabled={submitting}>
+                    添加
+                  </button>
+                ) : (
+                  flState.shortcut && <span className="dw-fl-quick-kbd">{flState.shortcut}</span>
+                )}
+              </form>
+              {parsedPreview && (
+                <div className="dw-fl-parse-bar">
+                  <span className="dw-fl-chip is-accent font-mono">
+                    {parsedPreview.mode === "timeline"
+                      ? `${fmtMinutes(parsedPreview.startMin)} · ${parsedPreview.duration}m`
+                      : parsedPreview.mode === "flex"
+                        ? "今日全天"
+                        : "待安排池"}
+                  </span>
+                  {parsedPreview.priority === "P1" && <span className="dw-fl-chip is-p1">P1</span>}
+                  {parsedPreview.tagId && tagMap.get(parsedPreview.tagId) && (
+                    <span className="dw-fl-chip">#{tagMap.get(parsedPreview.tagId)!.name}</span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {renderPoolFooter(clock.date, false)}
+          </>
+        )}
+
+        {/* VIEW 2: COMPACT DESKTOP MONTH CALENDAR */}
+        {flState.view === "month-compact" && (
+          <>
+            <div className="dw-fl-month-nav">
+              <div className="dw-fl-nav-group" role="group" aria-label="月份导航">
+                <button
+                  type="button"
+                  className="dw-fl-nav-seg is-icon"
+                  aria-label="上个月"
+                  title="上个月"
+                  onClick={() => setMonthAnchor((d) => shiftMonth(d, -1))}
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M9.75 4 5.75 8l4 4" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  className="dw-fl-nav-seg"
+                  title="回到今天"
+                  onClick={() => {
+                    setMonthAnchor(clock.date);
+                    setSelectedDate(clock.date);
+                  }}
+                >
+                  今
+                </button>
+                <button
+                  type="button"
+                  className="dw-fl-nav-seg is-icon"
+                  aria-label="下个月"
+                  title="下个月"
+                  onClick={() => setMonthAnchor((d) => shiftMonth(d, 1))}
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M6.25 4 10.25 8l-4 4" />
+                  </svg>
+                </button>
+              </div>
+              <button
+                type="button"
+                className="dw-fl-nav-pill"
+                onClick={() => void switchView("month-board")}
+              >
+                <span>展开大月历</span>
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M9.5 3h3.5v3.5M6.5 13H3V9.5M13 3 8.75 7.25M3 13l4.25-4.25" />
+                </svg>
+              </button>
+            </div>
+
+            <div className="dw-fl-weekdays">
+              {WEEKDAY_SHORT_CN.map((w, idx) => (
+                <span key={w} className={idx >= 5 ? "is-weekend" : undefined}>
+                  {w}
+                </span>
+              ))}
+            </div>
+
+            <div className="dw-fl-cal-compact">
+              {displayMonthCells.map((cell) => {
+                const dotKind = compactDotMap.get(cell.date);
+                const workState = getCellWorkState(cell.date);
+                const lunar = settings.showLunar ? getCellLunarBadge(cell.date) : null;
+                return (
+                  <button
+                    key={cell.date}
+                    type="button"
+                    className={`dw-fl-cal-cell${!cell.inMonth ? " is-other" : ""}${cell.date === clock.date ? " is-today" : ""}${cell.date === selectedDate ? " is-selected" : ""}`}
+                    onClick={() => setSelectedDate(cell.date)}
+                  >
+                    {workState && (
+                      <span className={`dw-fl-hol ${workState === "rest" ? "is-rest" : "is-work"}`}>
+                        {workState === "rest" ? "休" : "班"}
+                      </span>
+                    )}
+                    <span className="dw-fl-cal-num">{cell.day}</span>
+                    {lunar && (
+                      <span className={`dw-fl-cal-lunar${lunar.highlight ? " is-accent" : ""}`}>{lunar.text}</span>
+                    )}
+                    <span className="dw-fl-cal-dots" aria-hidden="true">
+                      {dotKind && (
+                        <span className={`dw-fl-cal-dot${dotKind === "flex" ? " is-flex" : ""}`} />
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="dw-fl-day-agenda win-scroll">
+              <div className="dw-fl-day-agenda-head">
+                <span className="dw-fl-day-agenda-title">
+                  {selectedParts.month}月{selectedParts.day}日
+                  {selectedLunar ? <span className="dw-fl-day-agenda-lunar">· {selectedLunar}</span> : null}
+                </span>
+                <span className="dw-fl-day-agenda-count font-mono">
+                  {selectedDayEntries.length} 项
+                </span>
+              </div>
+              {selectedDayEntries.length > 0 ? (
+                <>
+                  {selectedTimelineEntries.map((e) => renderEntryRow(e, selectedDate === clock.date, selectedDate))}
+                  {selectedTimelineEntries.length > 0 && selectedFlexEntries.length > 0 && (
+                    <div className="dw-fl-hairline" />
+                  )}
+                  {selectedFlexEntries.length > 0 && (
+                    <>
+                      <div className="dw-fl-group-label">
+                        <span>全天/多日</span>
+                        <span className="font-mono">{selectedFlexEntries.length}</span>
+                      </div>
+                      {selectedFlexEntries.map((e) => renderEntryRow(e, false, selectedDate))}
+                    </>
+                  )}
+                </>
+              ) : (
+                <div className="dw-fl-empty">这一天暂无安排</div>
+              )}
+            </div>
+
+            {renderToastBar()}
+
+            <div className="dw-fl-quick-wrap">
+              <form className="dw-fl-quick-line" onSubmit={(e) => void handleSubmitQuick(e, false)}>
+                <svg className="dw-fl-quick-plus-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                  <path d="M8 3.25v9.5M3.25 8h9.5" />
+                </svg>
+                <input
+                  ref={quickInputRef}
+                  type="text"
+                  className="dw-fl-quick-input"
+                  value={quickText}
+                  onChange={(e) => setQuickText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setQuickText("");
+                      quickInputRef.current?.blur();
+                    }
+                  }}
+                  placeholder={`给 ${selectedParts.month}/${selectedParts.day} 记一条（如 14:00 会议）`}
+                />
+                {quickText.trim() && (
+                  <button type="submit" className="dw-fl-quick-go" disabled={submitting}>
+                    添加
+                  </button>
+                )}
+              </form>
+              {parsedPreview && (
+                <div className="dw-fl-parse-bar">
+                  <span className="dw-fl-chip is-accent font-mono">
+                    {parsedPreview.mode === "timeline"
+                      ? `${selectedParts.month}/${selectedParts.day} ${fmtMinutes(parsedPreview.startMin)}`
+                      : parsedPreview.mode === "pool"
+                        ? "待安排池"
+                        : `${selectedParts.month}/${selectedParts.day} 全天`}
+                  </span>
+                  {parsedPreview.priority === "P1" && <span className="dw-fl-chip is-p1">P1</span>}
+                  {parsedPreview.tagId && tagMap.get(parsedPreview.tagId) && (
+                    <span className="dw-fl-chip">#{tagMap.get(parsedPreview.tagId)!.name}</span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {renderPoolFooter(selectedDate, true)}
+          </>
+        )}
+
+        {/* VIEW 3: FULL DESKTOP MONTH BOARD */}
+        {flState.view === "month-board" && (
+          <>
+            <div className="dw-fl-month-nav">
+              <div className="dw-fl-nav-group" role="group" aria-label="月份导航">
+                <button
+                  type="button"
+                  className="dw-fl-nav-seg"
+                  onClick={() => setMonthAnchor((d) => shiftMonth(d, -1))}
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M9.75 4 5.75 8l4 4" />
+                  </svg>
+                  <span>上月</span>
+                </button>
+                <button
+                  type="button"
+                  className="dw-fl-nav-seg"
+                  onClick={() => {
+                    setMonthAnchor(clock.date);
+                    setSelectedDate(clock.date);
+                  }}
+                >
+                  回到今天
+                </button>
+                <button
+                  type="button"
+                  className="dw-fl-nav-seg"
+                  onClick={() => setMonthAnchor((d) => shiftMonth(d, 1))}
+                >
+                  <span>下月</span>
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M6.25 4 10.25 8l-4 4" />
+                  </svg>
+                </button>
+              </div>
+              <button
+                type="button"
+                className="dw-fl-nav-pill"
+                onClick={() => void switchView("month-compact")}
+              >
+                <span>收为紧凑月历</span>
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M13 3 9 7m0-3v3h3M3 13l4-4m0 3V9H4" />
+                </svg>
+              </button>
+            </div>
+
+            <div className="dw-fl-weekdays">
+              {WEEKDAY_SHORT_CN.map((w, idx) => (
+                <span key={w} className={idx >= 5 ? "is-weekend" : undefined}>
+                  周{w}
+                </span>
+              ))}
+            </div>
+
+            <div ref={boardRef} className="dw-fl-board">
+              {boardWeeks.map((week) => {
+                const { visibleSegments, hiddenCountByCol } = week.spanLayout;
+                return (
+                  <div key={week.key} className="dw-fl-board-week">
+                    {/* Layer 1: 7 Day Cells with Per-Column Multi-Day Span Reservation */}
+                    <div className="dw-fl-board-week-cells">
+                      {week.cells.map((cell, colIdx) => {
+                        const dailyItems = getBoardDailyEntries(cell.date);
+                        let colLanes = 0;
+                        for (const seg of visibleSegments) {
+                          const col1 = colIdx + 1;
+                          if (col1 >= seg.startCol && col1 < seg.startCol + seg.spanCols) {
+                            colLanes = Math.max(colLanes, seg.lane + 1);
+                          }
+                        }
+                        const spanReservePx =
+                          colLanes > 0
+                            ? colLanes * BOARD_SPAN_HEIGHT + (colLanes - 1) * BOARD_SPAN_GAP
+                            : 0;
+                        const hiddenMulti = hiddenCountByCol[colIdx];
+                        const maxExact = Math.max(0, Math.min(6, Math.floor((boardCellHeight - 25 - spanReservePx) / 21)));
+                        const maxWithMore = Math.max(0, Math.min(6, Math.floor((boardCellHeight - 39 - spanReservePx) / 21)));
+                        const maxShow =
+                          hiddenMulti > 0
+                            ? maxWithMore
+                            : dailyItems.length <= maxExact
+                              ? maxExact
+                              : maxWithMore;
+                        const shown = dailyItems.slice(0, maxShow);
+                        const extra = Math.max(0, dailyItems.length - shown.length) + hiddenMulti;
+                        const workState = getCellWorkState(cell.date);
+                        const lunar = settings.showLunar ? getCellLunarBadge(cell.date) : null;
+
+                        return (
+                          <div
+                            key={cell.date}
+                            className={`dw-fl-board-cell${!cell.inMonth ? " is-other" : ""}${cell.date === clock.date ? " is-today" : ""}${cell.date === selectedDate ? " is-selected" : ""}`}
+                            onClick={() => {
+                              setSelectedDate(cell.date);
+                              void openMainWindowFocus(cell.date, undefined, "month");
+                            }}
+                            title="点击跳转到今序月视图对应一天"
+                          >
+                            <div className="dw-fl-board-head">
+                              <div className="dw-fl-board-num-wrap">
+                                <span className="dw-fl-board-num">{cell.day}</span>
+                                {workState && (
+                                  <span
+                                    className={`dw-fl-hol ${workState === "rest" ? "is-rest" : "is-work"}`}
+                                    style={{ position: "static" }}
+                                  >
+                                    {workState === "rest" ? "休" : "班"}
+                                  </span>
+                                )}
+                              </div>
+                              {lunar && (
+                                <span className={`dw-fl-board-lunar${lunar.highlight ? " is-accent" : ""}`}>{lunar.text}</span>
+                              )}
+                            </div>
+
+                            {spanReservePx > 0 && (
+                              <div style={{ height: `${spanReservePx}px`, flexShrink: 0 }} aria-hidden="true" />
+                            )}
+
+                            {shown.map((ev) => (
+                              <div
+                                key={ev.id}
+                                className={`dw-fl-board-ev dw-fl-c-${colorOf(ev.tagId)}${ev.done ? " is-done" : ""}`}
+                                title={ev.title}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedDate(cell.date);
+                                  void openMainWindowFocus(cell.date, ev.kind === "task" ? ev.id : undefined, "month");
+                                }}
+                              >
+                                <span className="dw-fl-board-ev-dot" />
+                                <span className="dw-fl-board-ev-text">
+                                  {ev.mode === "timeline" && ev.startMin !== null ? `${fmtMinutes(ev.startMin)} ` : ""}
+                                  {ev.title}
+                                </span>
+                              </div>
+                            ))}
+                            {extra > 0 && <div className="dw-fl-board-more">+{extra} 项</div>}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Layer 2: Continuous Multi-Day Spanning Task Bars (unified with main MonthView) */}
+                    {visibleSegments.length > 0 && (
+                      <div className="dw-fl-board-span-layer" aria-label="跨多日任务条">
+                        {visibleSegments.map((seg) => {
+                          const color = colorOf(seg.task.tagId);
+                          const isHov = hoveredSpanTaskId === seg.task.id;
+                          return (
+                            <button
+                              key={`${seg.task.id}-${week.key}`}
+                              type="button"
+                              onMouseEnter={() => setHoveredSpanTaskId(seg.task.id)}
+                              onMouseLeave={() => setHoveredSpanTaskId((prev) => (prev === seg.task.id ? null : prev))}
+                              onFocus={() => setHoveredSpanTaskId(seg.task.id)}
+                              onBlur={() => setHoveredSpanTaskId((prev) => (prev === seg.task.id ? null : prev))}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedDate(seg.task.dateStart);
+                                void openMainWindowFocus(seg.task.dateStart, seg.task.id, "month");
+                              }}
+                              title={`${seg.task.title} · ${seg.task.dateStart} 至 ${seg.task.dateEnd}（共 ${seg.totalDays} 天）`}
+                              className={`dw-fl-board-span-bar dw-fl-c-${color}${seg.task.done ? " is-done" : ""}${
+                                seg.continuesLeft ? " is-cont-left" : ""
+                              }${seg.continuesRight ? " is-cont-right" : ""}${isHov ? " is-hovered" : ""}`}
+                              style={{
+                                gridColumn: `${seg.startCol} / span ${seg.spanCols}`,
+                                gridRow: seg.lane + 1,
+                              }}
+                            >
+                              <span className="dw-fl-board-span-title">
+                                {seg.continuesLeft ? "续 · " : ""}
+                                {seg.task.priority === "P1" && <span className="dw-fl-board-span-p1">P1</span>}
+                                {seg.task.title}
+                              </span>
+                              <span className="dw-fl-board-span-days font-mono tabular-nums">
+                                {seg.continuesRight ? "续下周 →" : `${seg.totalDays}天`}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        {/* Full 8-way Edge & Corner Resize Zones for Desktop Month Board */}
+        {flState.view === "month-board" && (
+          <>
+            <div className="dw-fl-edge dw-fl-edge-l" onPointerDown={handleResizePointerDown("left")} />
+            <div className="dw-fl-edge dw-fl-edge-r" onPointerDown={handleResizePointerDown("right")} />
+            <div className="dw-fl-edge dw-fl-edge-t" onPointerDown={handleResizePointerDown("top")} />
+            <div className="dw-fl-edge dw-fl-edge-tl" onPointerDown={handleResizePointerDown("top-left")} />
+            <div className="dw-fl-edge dw-fl-edge-tr" onPointerDown={handleResizePointerDown("top-right")} />
+            <div className="dw-fl-edge dw-fl-edge-bl" onPointerDown={handleResizePointerDown("bottom-left")} />
+            <div className="dw-fl-edge dw-fl-edge-br" onPointerDown={handleResizePointerDown("bottom-right")} />
+          </>
+        )}
+
+        {/* In-flow Toast for Desktop Month Board */}
+        {flState.view === "month-board" && renderToastBar()}
+
+        {/* Bottom Vertical Resize Grip */}
+        <div
+          className="dw-fl-resize-handle"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="拖动调整浮窗高度"
+          title={flState.view === "month-board" ? "拖动四边或四角可自由调整大月历大小" : "按住下拉可加长列表高度"}
+          onPointerDown={handleResizePointerDown("bottom")}
+        />
+      </div>
+    </div>
+  );
+}

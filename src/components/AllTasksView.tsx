@@ -4,6 +4,7 @@ import type { Priority, Tag, Task } from "../types/dayweave";
 import { fmtDuration, fmtMinutes, formatDateShortCn } from "../utils/dateUtils";
 import { FluentSelect } from "./FluentSelect";
 import { tip } from "./TooltipHost";
+import { AllTaskSubtasks } from "./AllTaskSubtasks";
 
 interface AllTasksViewProps {
   tasks: Task[];
@@ -14,9 +15,10 @@ interface AllTasksViewProps {
   onOpenCreateModal: () => void;
   onOpenInspector: (taskId: string) => void;
   onToggleTaskDone: (task: Task) => void;
+  onToggleSubtaskDone: (task: Task, subtaskId: string) => void;
+  onReorderSubtasks: (task: Task, subtasks: Task["subtasks"]) => Promise<void>;
   onQuickWeaveTask: (task: Task) => void;
 }
-
 type StatusTab = "all" | "active" | "pool" | "overdue" | "done";
 
 const MODE_LABELS = {
@@ -35,6 +37,8 @@ export function AllTasksView({
   onOpenInspector,
   onToggleTaskDone,
   onQuickWeaveTask,
+  onToggleSubtaskDone,
+  onReorderSubtasks,
 }: AllTasksViewProps) {
   const [tab, setTab] = useState<StatusTab>("all");
   const [search, setSearch] = useState("");
@@ -251,6 +255,9 @@ export function AllTasksView({
                           <span className="font-mono tabular-nums">预计 {fmtDuration(t.duration)}</span>
                         )}
                       </div>
+                      {t.mode === "flex" && (
+                        <AllTaskSubtasks task={t} onToggleSubtaskDone={onToggleSubtaskDone} onReorderSubtasks={onReorderSubtasks} />
+                      )}
                     </div>
                   </div>
 

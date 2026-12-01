@@ -179,6 +179,83 @@
   color: var(--w-text-3);
 }
 
+.dw-all-task-subtasks {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  gap: 4px;
+  margin-top: 4px;
+}
+.dw-flex-card:has(> .dw-all-task-subtasks) {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+.dw-flex-card > .dw-all-task-subtasks {
+  flex-basis: 100%;
+  padding-inline-start: 20px;
+}
+.dw-all-task-subtasks-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--w-text-2);
+  font-family: var(--w-font-mono);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease);
+}
+.dw-all-task-subtasks-toggle:hover {
+  background: var(--w-panel);
+  color: var(--w-accent);
+}
+.dw-all-task-subtasks-toggle.is-complete {
+  color: var(--w-emerald-text);
+}
+.dw-all-task-subtasks-toggle[aria-expanded="true"] {
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+}
+.dw-all-task-subtasks-chev {
+  flex-shrink: 0;
+  opacity: 0.72;
+  transition: transform var(--w-dur-fast) var(--w-ease);
+}
+.dw-all-task-subtasks-toggle[aria-expanded="true"] .dw-all-task-subtasks-chev {
+  transform: rotate(180deg);
+}
+.dw-all-task-subtasks-list {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  gap: 4px;
+  padding: 2px 4px;
+}
+.dw-all-task-subtask {
+  display: inline-flex;
+  align-items: center;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  color: var(--w-text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.dw-all-task-subtask span {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.dw-all-task-subtask span.is-done {
+  color: var(--w-text-3);
+  text-decoration: line-through;
+}
 /* Recurring Cards Grid */
 .dw-recurring-grid {
   max-width: 1000px;

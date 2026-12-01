@@ -68,6 +68,7 @@ import { parseQuickCapture } from "../utils/quickCapture";
 import { findAvailableSlot } from "../utils/timelineLayout";
 import { formatUpcomingTooltip, formatUpcomingWhen, selectUpcomingTasks } from "../utils/floatingUpcoming";
 import { buildFloatingOccurrenceRanges, mergeFloatingOccurrences } from "../utils/floatingOccurrenceRanges";
+import { SortableSubtasks } from "./SortableSubtasks";
 
 const WEEKDAY_TINY = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 const BOARD_SPAN_HEIGHT = 16;
@@ -130,6 +131,7 @@ export function FloatingApp() {
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [capsuleQuickOpen, setCapsuleQuickOpen] = useState(false);
   const [expandedSubs, setExpandedSubs] = useState<Record<string, boolean>>({});
+  const [savingSubtasks, setSavingSubtasks] = useState(false);
   const [quickText, setQuickText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [interacting, setInteracting] = useState(false);
@@ -711,14 +713,16 @@ export function FloatingApp() {
     [showToast],
   );
 
-  const handleToggleSubtask = useCallback(
-    async (task: Task, subtaskId: string) => {
-      const nextSubtasks = task.subtasks.map((s) => (s.id === subtaskId ? { ...s, done: !s.done } : s));
+  const saveSubtasks = useCallback(
+    async (task: Task, nextSubtasks: Task["subtasks"]) => {
+      setSavingSubtasks(true);
       try {
         const saved = await updateTask(task.id, { ...toTaskInput(task), subtasks: nextSubtasks });
         setTasks((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
       } catch (err) {
         showToast(`更新子任务失败：${String(err)}`, true);
+      } finally {
+        setSavingSubtasks(false);
       }
     },
     [showToast],
@@ -1123,6 +1127,7 @@ export function FloatingApp() {
           type="checkbox"
           className="dw-fl-check"
           checked={entry.done}
+          disabled={savingSubtasks}
           aria-label={`完成 ${entry.title}`}
           onChange={() => void handleToggleEntryDone(entry)}
         />
@@ -1162,6 +1167,7 @@ export function FloatingApp() {
                   type="button"
                   className="dw-fl-micro-btn font-mono"
                   title="顺延 15 分钟"
+                  disabled={savingSubtasks}
                   onClick={() => void handleDeferEntry(entry)}
                 >
                   +15m
@@ -1206,19 +1212,17 @@ export function FloatingApp() {
           )}
 
           {subs.length > 0 && subOpen && entry.task && (
-            <div className="dw-fl-sub-list">
-              {subs.map((s) => (
-                <label key={s.id} className={`dw-fl-sub-item${s.done ? " is-done" : ""}`}>
-                  <input
-                    type="checkbox"
-                    className="dw-fl-check is-sm"
-                    checked={s.done}
-                    onChange={() => void handleToggleSubtask(entry.task!, s.id)}
-                  />
+            <SortableSubtasks className="dw-fl-sub-list" subtasks={subs} disabled={savingSubtasks}
+              rowClassName={(s) => `dw-fl-sub-item${s.done ? " is-done" : ""}`}
+              onReorder={(next) => void saveSubtasks(entry.task!, next)}>
+              {(s) => (
+                <label>
+                  <input type="checkbox" className="dw-fl-check is-sm" checked={s.done} disabled={savingSubtasks}
+                    onChange={() => void saveSubtasks(entry.task!, subs.map((sub) => sub.id === s.id ? { ...sub, done: !sub.done } : sub))} />
                   <span>{s.text}</span>
                 </label>
-              ))}
-            </div>
+              )}
+            </SortableSubtasks>
           )}
         </div>
       </div>

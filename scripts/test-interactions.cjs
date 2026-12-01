@@ -5,7 +5,7 @@ const {spawn} = require('node:child_process');
 const pause = ms => new Promise(r => setTimeout(r, ms));
 const dir = path.resolve('Temp/cache/dayweave-interactions');
 const mode = process.argv[2] || 'core';
-assert.ok(['core', 'calendar', 'trash', 'consistency'].includes(mode), `Unknown suite: ${mode}`);
+assert.ok(['core', 'calendar', 'trash', 'consistency', 'subtasks'].includes(mode), `Unknown suite: ${mode}`);
 fs.mkdirSync(dir, {recursive:true});
 const profile = fs.mkdtempSync(path.join(dir, `profile-${mode}-`));
 const browser = process.env.DAYWEAVE_TEST_CHROME || [process.env.ProgramFiles, process.env['ProgramFiles(x86)']]
@@ -25,6 +25,12 @@ function fixture(mode) {
   const task = {id:'audit-task',title:'Audit initial',note:'',mode:'timeline',tagId:'',priority:'',done:false,date:day,startMin:607,duration:61,dateStart:day,dateEnd:day,subtasks:[],deletedAt:null,createdAt:day,updatedAt:day};
   const state = {snap:{tasks:[task],drafts:[],recurringRules:[],archivedRecurringRules:[],trash:[],tags:[],settings:{'ui.show_lunar':'true','ui.auto_draft':'true'}}, fail:new Set(), defer:new Set(), pending:[], calls, ls, occurrences:[]};
   window.audit = state;
+  if (mode === 'subtasks' && location.search === '?all-day') task.mode = 'flex';
+  if (mode === 'subtasks') {
+    task.subtasks = JSON.parse(sessionStorage.getItem('test-subtasks')) ?? ['A','B','C'].map(id => ({id, text:id, done:id === 'B'}));
+    if (task.mode === 'flex') task.subtasks.find(s => s.id === 'C').text = 'VeryLongSubtaskName'.repeat(12);
+    if (location.search === '?long-subtasks') task.subtasks.push(...Array.from({length: 14}, (_,i) => ({id:`extra-${i}`, text:`Extra ${i}`, done:false})));
+  }
   if (mode === 'trash') state.snap.trash=[{...task,id:'trash-a',deletedAt:day},{...task,id:'trash-b',deletedAt:day}];
   if (mode === 'consistency') {
     state.snap.tags = [{id:'work',name:'work',color:'blue'}, {id:'shop',name:'workshop',color:'rose'}];
@@ -40,6 +46,7 @@ function fixture(mode) {
     if(state.defer.has(cmd)) await new Promise(resolve=>state.pending.push({cmd,args,resolve}));
     switch(cmd) {
       case 'get_workspace_snapshot': return structuredClone(state.snap);
+      case 'get_floating_state': return mode === 'subtasks' ? {theme:'dark', view:'today'} : null;
       case 'list_recurring_occurrences_range': return state.occurrences.filter(o=>o.occurrenceDate>=args.fromDate && o.occurrenceDate<=args.toDate);
       case 'set_ui_setting': state.snap.settings[args.key] = args.value; return null;
       case 'delete_tag': {
@@ -545,7 +552,219 @@ async function run() {
       assert.equal(await writes('update_task'),6);
       assert.equal(JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json','utf8')).app.windows[0].dragDropEnabled,false,
         'Windows Tauri drag-drop interception must be disabled');
-      log('POOL_DRAG',{timeline:true,miniCalendar:true,monthCalendar:true,cancelWrites:0,pointerDrag:true});
+      // Verify main window "未来安排" tab to the right of "待安排" follows floating rules
+      assert.equal(await js(() => {
+        const tabs = [...document.querySelectorAll('.dw-pool-tabs [role=tab]')];
+        return tabs.length === 2 && tabs[0].textContent.includes('待安排') && tabs[1].textContent.includes('未来安排')
+          && tabs[1].getBoundingClientRect().left > tabs[0].getBoundingClientRect().left;
+      }), true, '未来安排 tab must appear to the right of 待安排');
+      await click('.dw-pool-tabs [role=tab]:nth-child(2)');
+      await wait('document.querySelectorAll(".dw-upcoming-row").length === 2');
+      assert.equal(await count('.dw-pool-toolbar'), 0);
+      assert.deepEqual(await js(() => [...document.querySelectorAll('.dw-upcoming-title')].map(e => e.textContent)), ['Mini calendar drop', 'Month drop']);
+      assert.deepEqual(await js(() => [...document.querySelectorAll('.dw-upcoming-when')].map(e => e.textContent)), ['明天 09:30', '后天 09:30']);
+      await click('.dw-upcoming-row');
+      assert.equal(await count('.dw-drawer-right'), 0);
+      assert.equal(await writes('update_task'), 6);
+      await click('.dw-pool-tabs [role=tab]:nth-child(1)');
+      await wait('document.querySelector(".dw-pool-toolbar")');
+      log('POOL_DRAG',{timeline:true,miniCalendar:true,monthCalendar:true,upcomingTab:true,cancelWrites:0,pointerDrag:true});
+    }
+    if (mode === 'subtasks') {
+      const openDrawer = async () => {
+        await wait('document.querySelector(".dw-event-title")');
+        await pointerByText('.dw-event-title','Audit initial');
+        await wait('document.querySelector(".dw-subtask-list")');
+      };
+      const order = selector => js(s => [...document.querySelectorAll(s)].map(el => el.textContent), selector);
+      const switchWindow = async query => {
+        await evaluate('sessionStorage.setItem("test-subtasks",JSON.stringify(audit.snap.tasks[0].subtasks))');
+        await rpc('Page.navigate',{url:`http://127.0.0.1:${port}/${query}`});
+      };
+      const grip = text => `[aria-label="拖动排序：${text}"]`;
+      const mouse = (type, point, buttons) => rpc('Input.dispatchMouseEvent',{type,...point,button:buttons || type==='mouseReleased'?'left':'none',buttons,clickCount:1});
+      const dragSubtask = async (from, to, ratio, cancel = false) => {
+        const [start, end] = await js((a,b,ratio) => {
+          const source = document.querySelector(a);
+          const target = document.querySelector(b).closest('.dw-sortable-subtask-row');
+          source.scrollIntoView({block:'center'});
+          const gripRect = source.getBoundingClientRect(), row = target.getBoundingClientRect();
+          const x = gripRect.left + gripRect.width / 2;
+          const y = gripRect.top + gripRect.height / 2;
+          const hit = document.elementFromPoint(x,y);
+          if (!source.contains(hit)) throw Error(`Invalid grip hit: ${x},${y} ${hit?.className?.baseVal ?? hit?.className}`);
+          const clip = source.closest('.win-scroll')?.getBoundingClientRect();
+          if (clip && (row.top + row.height*ratio < clip.top || row.top + row.height*ratio > clip.bottom)) throw Error(`Drop target outside viewport: ${row.top},${row.bottom}; clip ${clip.top},${clip.bottom}`);
+          return [{x,y}, {x,y:row.top + row.height*ratio}];
+        },grip(from),grip(to),ratio);
+        const before = await writes('update_task');
+        await mouse('mouseMoved',start,0);
+        await mouse('mousePressed',start,1);
+        await wait('document.querySelector(".dw-sortable-subtask-row[data-dragging]")');
+        await mouse('mouseMoved',end,1);
+        await wait('document.querySelector(".dw-sortable-subtask-row[data-insert]")');
+        assert.equal(await js(() => {
+          const active = document.querySelector('.dw-sortable-subtask-row[data-dragging][data-moved="true"]');
+          if (!active) return false;
+          const nonZero = t => Boolean(t && t !== 'none' && t !== 'translateY(0px)');
+          const shiftedSibling = [...active.parentElement.children].some(el => el !== active && nonZero(el.style.transform));
+          const noTooltip = !document.querySelector('.dw-tooltip');
+          return nonZero(active.style.transform) && shiftedSibling && noTooltip;
+        }), true, 'dragged subtask bar and displaced siblings must visually move during drag without showing tooltip');
+        assert.equal(await writes('update_task'), before, 'dragging must not save before pointerup');
+        if (cancel === 'escape') await press('Escape');
+        if (cancel === 'return') await mouse('mouseMoved',start,1);
+        await mouse('mouseReleased',cancel === 'return' ? start : end,0);
+        await wait('!document.querySelector(".dw-sortable-subtask-row[data-dragging], .dw-sortable-subtask-row[data-insert]")');
+      };
+      const savedOrder = () => evaluate('audit.snap.tasks[0].subtasks.map(s=>s.id).join("")');
+      assert.equal(await js(() => {
+        const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+        document.body.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      }), true, 'main window must prevent default contextmenu');
+      await openDrawer();
+      await dragSubtask('A','C',0.8,'escape');
+      await dragSubtask('A','C',0.8,'return');
+      assert.deepEqual(await order('.dw-subtask-text'), ['A','B','C']);
+      // Verify dragging directly from the subtask row bar with horizontal drift + vertical overshoot
+      {
+        const [bodyStart, bodyEnd] = await js(() => {
+          const texts = [...document.querySelectorAll('.dw-subtask-text')];
+          const a = texts.find(el => el.textContent === 'A').getBoundingClientRect();
+          const c = texts.find(el => el.textContent === 'C').getBoundingClientRect();
+          return [{ x: a.left + 8, y: a.top + a.height / 2 }, { x: a.left - 48, y: c.bottom + 24 }];
+        });
+        await mouse('mouseMoved', bodyStart, 0);
+        await mouse('mousePressed', bodyStart, 1);
+        await mouse('mouseMoved', bodyEnd, 1);
+        await wait('document.querySelector(".dw-sortable-subtask-row[data-dragging][data-moved=true]")');
+        await mouse('mouseReleased', bodyEnd, 0);
+        await wait('!document.querySelector(".dw-sortable-subtask-row[data-dragging]")');
+        assert.deepEqual(await order('.dw-subtask-text'), ['B','C','A']);
+        assert.equal(await js(() => document.querySelectorAll('.dw-subtask-item input:checked').length), 1, 'row drag must not toggle checkbox');
+      }
+      await dragSubtask('A','B',0.2);
+      assert.deepEqual(await order('.dw-subtask-text'), ['A','B','C']);
+      await dragSubtask('A','C',0.8);
+      assert.deepEqual(await order('.dw-subtask-text'), ['B','C','A']);
+      assert.equal(await writes('update_task'), 0);
+      await byText('.dw-drawer-right button','保存');
+      await wait('!document.querySelector(".dw-drawer-right")');
+      await switchWindow('?window=floating');
+      await wait('document.querySelector(".dw-fl-root[data-theme=dark] .dw-fl-sub-trigger")');
+      assert.equal(await js(() => {
+        const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+        document.body.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      }), true, 'floating window must prevent default contextmenu');
+      await click('.dw-fl-sub-trigger');
+      assert.deepEqual(await order('.dw-fl-sub-item label span'), ['B','C','A']);
+      const checked = '.dw-fl-sub-item input:checked';
+      const checkImage = () => js(s => getComputedStyle(document.querySelector(s)).backgroundImage, checked);
+      assert.match(await checkImage(), /svg\+xml/);
+      const point = await js(s => {const r = document.querySelector(s).getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2};}, checked);
+      await rpc('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+      await wait('document.querySelector(".dw-fl-sub-item input:checked:hover")');
+      assert.match(await checkImage(), /svg\+xml/);
+      await fault('update_task',true);
+      await dragSubtask('A','B',0.2);
+      await wait('document.querySelector(".dw-fl-toast.is-error")');
+      assert.deepEqual(await order('.dw-fl-sub-item label span'), ['B','C','A']);
+      await fault('update_task',false);
+      await dragSubtask('A','B',0.2);
+      await wait('audit.snap.tasks[0].subtasks[0].id === "A"');
+      assert.deepEqual(await evaluate('audit.snap.tasks[0].subtasks.map(s => [s.id,s.done])'), [['A',false],['B',true],['C',false]]);
+      await switchWindow('');
+      await openDrawer();
+      assert.deepEqual(await order('.dw-subtask-text'), ['A','B','C']);
+      await byText('.dw-drawer-right button','关闭');
+      await click('.dw-sub-popover-trigger');
+      await wait('document.querySelector(".dw-sub-popover")?.style.visibility === "visible"');
+      await dragSubtask('A','B',0.8,'escape');
+      assert.equal(await count('.dw-sub-popover'), 1);
+      assert.equal(await writes('update_task'), 0);
+      await defer('update_task');
+      await dragSubtask('A','B',0.8);
+      await wait('audit.pending.some(p=>p.cmd==="update_task")');
+      assert.deepEqual(await order('.dw-sub-pop-text'), ['A','B','C']);
+      await js(s => document.querySelector(s).focus(), grip('A'));
+      await press('ArrowDown');
+      assert.equal(await writes('update_task'), 1);
+      await release('update_task');
+      await wait('!document.querySelector(".dw-sub-pop-list .dw-subtask-grip[aria-disabled]")');
+      assert.equal(await savedOrder(), 'BAC');
+      assert.deepEqual(await order('.dw-sub-pop-text'), ['B','A','C']);
+      assert.equal(await evaluate('audit.snap.tasks[0].startMin'),607);
+      log('SUBTASK_ORDER',{drawerDrag:true,floatingDrag:true,timelinePopoverDrag:true,cancel:true,reopen:true,failedWritePreserved:true});
+      await switchWindow('?all-day');
+      const toggleAllDaySubtask = async (done, keyboard = false) => {
+        const trigger = '.dw-all-task-subtasks :is(summary,button)';
+        const box = '.dw-all-task-subtasks input[type=checkbox]';
+        await wait(`document.querySelector('${trigger}')`);
+        assert.equal(await js((s) => {
+          const btn = document.querySelector(s);
+          const text = btn.textContent.trim();
+          return btn.querySelectorAll('svg').length >= 1 && !text.includes('查看子任务') && !text.includes('收起子任务');
+        }, trigger), true, 'all-day subtask toggle should show icon without verbose text');
+        const before = await writes('update_task');
+        await click(trigger);
+        await wait(`document.querySelector('${box}')?.getBoundingClientRect().width > 0`);
+        assert.equal(await writes('update_task'), before);
+        assert.equal(await js(() => {
+          const list = document.querySelector('.dw-all-task-subtasks-list');
+          const card = list.closest('[role=button]').getBoundingClientRect();
+          return list.scrollWidth <= list.clientWidth + 1 && list.getBoundingClientRect().right <= card.right;
+        }), true, 'expanded subtask names must fit the card');
+        if (keyboard) {
+          await js(s => document.querySelector(s).focus(), box);
+          for (const type of ['keyDown','keyUp']) await rpc('Input.dispatchKeyEvent',{type,key:' ',code:'Space',windowsVirtualKeyCode:32});
+        } else await click(box);
+        await wait(`audit.snap.tasks[0].subtasks[0].done === ${done}`);
+        const beforeReorder = await savedOrder();
+        assert.equal(beforeReorder, 'BAC');
+        await dragSubtask('A','B',0.2);
+        assert.equal(await savedOrder(), 'ABC');
+        assert.equal(await writes('update_task'), before + 2);
+        await js(s => document.querySelector(s).focus(), grip('A'));
+        await press('ArrowDown');
+        await wait('!document.querySelector(".dw-all-task-subtasks-list .dw-subtask-grip[aria-disabled]")');
+        assert.equal(await savedOrder(), beforeReorder);
+        assert.equal(await writes('update_task'), before + 3);
+        assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), '拖动排序：A');
+        assert.equal(await evaluate('audit.snap.tasks[0].done'), false);
+        assert.equal(await count('.dw-drawer-right'), 0);
+      };
+      await toggleAllDaySubtask(false);
+      await byText('.dw-view-switch button','月');
+      await toggleAllDaySubtask(true);
+      await click('[aria-label="全部任务管理"]');
+      await toggleAllDaySubtask(false, true);
+      log('ALL_DAY_SUBTASKS',{day:true,month:true,allTasks:true,keyboard:true,parentUnchanged:true});
+      await switchWindow('?long-subtasks');
+      await wait('document.querySelector(".dw-sub-more-btn")');
+      assert.equal(await js(() => {
+        const btn = document.querySelector('.dw-sub-more-btn');
+        return Boolean(btn && btn.querySelector('svg') && btn.textContent.trim() === '');
+      }), true, 'timeline subtask expand button must be icon-only');
+      await click('.dw-sub-more-btn');
+      await wait('document.querySelector(".dw-sub-popover")?.style.visibility === "visible"');
+      const [start, edge] = await js(s => {
+        const grip = document.querySelector(s).getBoundingClientRect();
+        const box = document.querySelector('.dw-sub-pop-list').getBoundingClientRect();
+        const x = grip.left + grip.width / 2;
+        return [{x,y:grip.top + grip.height / 2},{x,y:box.bottom - 4}];
+      },grip('B'));
+      await mouse('mouseMoved',start,0);
+      await mouse('mousePressed',start,1);
+      await mouse('mouseMoved',edge,1);
+      await wait('document.querySelector(".dw-sub-pop-list [data-insert=after]")');
+      assert.ok(await evaluate('document.querySelector(".dw-sub-pop-list").scrollTop') > 0);
+      assert.equal(await writes('update_task'),0);
+      await mouse('mouseReleased',edge,0);
+      await wait('audit.snap.tasks[0].subtasks.at(-1).id === "B"');
+      assert.equal(await writes('update_task'),1);
+      log('SUBTASK_SCROLL',{autoScroll:true,moveToLast:true});
     }
     assert.deepEqual(errors.map(e=>e.exception?.description||e.text),[]);
   } finally {if(ws)ws.close();if(chrome)chrome.kill();await vite.close();}

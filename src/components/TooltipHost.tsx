@@ -137,6 +137,7 @@ export function TooltipHost() {
     };
 
     const onPointerOver = (e: PointerEvent) => {
+      if (e.buttons !== 0) return;
       const el = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-dw-tip]");
       if (!el) return;
       if (el === pendingTargetRef.current) return;

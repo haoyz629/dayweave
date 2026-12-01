@@ -21,6 +21,8 @@
   border-right: 1px solid rgba(148, 163, 184, 0.22);
   box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.65);
   overflow: hidden;
+  contain: layout paint;
+  isolation: isolate;
 }
 
 /* (A) Sculpted Floating White Mini-Calendar Card (Day View) */
@@ -607,6 +609,109 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-shrink: 0;
+}
+.dw-pool-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.dw-pool-tab {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--w-text-2);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease), box-shadow var(--w-dur-fast) var(--w-ease);
+}
+.dw-pool-tab:hover:not(.is-active) {
+  background: rgba(255, 255, 255, 0.56);
+  color: var(--w-text);
+}
+.dw-pool-tab.is-active {
+  background: var(--w-card);
+  border-color: rgba(37, 99, 235, 0.18);
+  color: var(--w-accent-ink);
+  font-weight: 600;
+  box-shadow: var(--w-shadow-xs);
+}
+.dw-pool-tab-count {
+  font-family: var(--w-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 5.5px;
+  height: 17px;
+  line-height: 17px;
+  border-radius: var(--w-radius-pill);
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--w-text-2);
+}
+.dw-pool-tab.is-active .dw-pool-tab-count {
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+}
+.dw-pool-p1-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: var(--w-radius-pill);
+  background: var(--w-rose-text);
+  flex-shrink: 0;
+}
+.dw-pool-empty {
+  text-align: center;
+  padding: 24px 8px;
+  font-size: 12px;
+  color: var(--w-text-3);
+}
+.dw-upcoming-list {
+  gap: 5px;
+}
+.dw-upcoming-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.20);
+  background: rgba(255, 255, 255, 0.72);
+  font-size: 12.5px;
+  color: var(--w-text);
+  cursor: default;
+  transition: background-color var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease);
+}
+.dw-upcoming-row:hover {
+  background: var(--w-card);
+  border-color: rgba(148, 163, 184, 0.34);
+}
+.dw-upcoming-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--w-radius-pill);
+  flex-shrink: 0;
+}
+.dw-upcoming-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+.dw-upcoming-when {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--w-text-3);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .dw-pool-toolbar {
   padding: 0 14px 6px;
@@ -862,6 +967,8 @@
   flex-direction: column;
   position: relative;
   overflow: hidden;
+  contain: layout paint;
+  isolation: isolate;
 }
 
 .dw-occurrence-status {
@@ -1537,19 +1644,20 @@
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  justify-content: center;
+  width: 18px;
   height: 15px;
-  padding: 0 5px;
+  padding: 0;
   border-radius: var(--w-radius-sm);
   background: rgba(255, 255, 255, 0.86);
   border: 1px solid rgba(15, 23, 42, 0.11);
   color: var(--w-text-2);
-  font-family: var(--w-font-mono);
-  font-size: 11px;
-  font-weight: 600;
   line-height: 1;
   cursor: pointer;
   transition: border-color var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease), background var(--w-dur-fast) var(--w-ease);
+}
+.dw-sub-more-btn svg {
+  transition: transform var(--w-dur-fast) var(--w-ease);
 }
 .dw-sub-more-btn:hover {
   background: #FFFFFF;
@@ -1565,15 +1673,8 @@
   border-color: var(--w-accent);
   color: #FFFFFF;
 }
-.dw-sub-more-btn.is-open .dw-sub-more-dot {
-  background: #FFFFFF;
-}
-.dw-sub-more-dot {
-  width: 4.5px;
-  height: 4.5px;
-  border-radius: var(--w-radius-pill);
-  background: var(--ev-bar, var(--w-accent));
-  flex-shrink: 0;
+.dw-sub-more-btn.is-open svg {
+  transform: rotate(180deg);
 }
 
 .dw-event-sub-inline-row {

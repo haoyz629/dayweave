@@ -1136,6 +1136,7 @@ pub fn ensure_floating_window(app: &AppHandle) -> Result<WebviewWindow, String> 
     .resizable(false)
     .inner_size(w, h)
     .visible(false)
+    .initialization_script(crate::DISABLE_CONTEXT_MENU_SCRIPT)
     .build()
     .map_err(|e| format!("创建桌面浮窗失败：{e}"))?;
 

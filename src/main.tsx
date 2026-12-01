@@ -28,6 +28,14 @@ function detectFloatingWindow(): boolean {
 
 const isFloatingWindow = detectFloatingWindow();
 
+window.addEventListener(
+  "contextmenu",
+  (event) => {
+    event.preventDefault();
+  },
+  true,
+);
+
 if (isFloatingWindow) {
   document.documentElement.classList.add("dw-floating-doc");
   document.body.classList.add("dw-floating-doc");

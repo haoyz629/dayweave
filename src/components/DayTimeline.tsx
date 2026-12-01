@@ -18,6 +18,7 @@ import type { IndexedSubtask, SubtaskWindowResult } from "../utils/timelineSubta
 import { useSaveAttempt } from "../utils/useSaveAttempt";
 import { FluentSelect } from "./FluentSelect";
 import { tip } from "./TooltipHost";
+import { SortableSubtasks } from "./SortableSubtasks";
 
 const TOTAL_MINS = 24 * 60; // 1440px (1px = 1 minute)
 
@@ -46,6 +47,7 @@ interface DayTimelineProps {
   onInspectRecurringRule?: (ruleId: string) => void;
   onToggleTaskDone: (task: Task) => void;
   onToggleSubtaskDone: (task: Task, subtaskId: string) => void;
+  onReorderSubtasks: (task: Task, subtasks: Task["subtasks"]) => Promise<void>;
   onToggleOccurrenceDone: (occ: RecurringOccurrence) => void;
   onSkipOccurrence: (occ: RecurringOccurrence) => void;
   onReturnToPool: (task: Task) => void;
@@ -160,6 +162,7 @@ export function DayTimeline({
   onInspectRecurringRule,
   onToggleTaskDone,
   onToggleSubtaskDone,
+  onReorderSubtasks,
   onToggleOccurrenceDone,
   onSkipOccurrence,
   onReturnToPool,
@@ -218,6 +221,7 @@ export function DayTimeline({
     }
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
+        if (subPopoverRef.current?.querySelector(".dw-sortable-subtask-row[data-dragging]")) return;
         e.preventDefault();
         e.stopPropagation();
         setSubPopover(null);
@@ -930,7 +934,6 @@ export function DayTimeline({
                 const renderMoreBtn = () => {
                   if (subWin.hiddenTotal <= 0) return null;
                   const hasUndone = subWin.hiddenUndone > 0;
-                  const label = hasUndone ? `+${subWin.hiddenUndone} 未完` : `全${ev.subtasks.length}步`;
                   return (
                     <button
                       type="button"
@@ -946,8 +949,6 @@ export function DayTimeline({
                       }}
                       {...subTipAttrs}
                     >
-                      {hasUndone && <span className="dw-sub-more-dot" aria-hidden="true" />}
-                      <span>{label}</span>
                       <ChevronDownIcon />
                     </button>
                   );
@@ -1702,12 +1703,13 @@ export function DayTimeline({
                 </button>
               </div>
             </div>
-            <div className="dw-sub-pop-list win-scroll">
-              {popTask.subtasks.map((s, idx) => (
+            <SortableSubtasks key={popTask.id} className="dw-sub-pop-list win-scroll" subtasks={popTask.subtasks}
+              onReorder={(subtasks) => onReorderSubtasks(popTask, subtasks)}>
+              {(s, idx) => (
                 <button
-                  key={s.id}
                   type="button"
                   className={`dw-sub-pop-item${s.done ? " is-done" : ""}`}
+                  aria-pressed={s.done}
                   onClick={() => onToggleSubtaskDone(popTask, s.id)}
                 >
                   <span
@@ -1720,8 +1722,8 @@ export function DayTimeline({
                   <span className="dw-sub-pop-num tabular-nums">{idx + 1}.</span>
                   <span className="dw-sub-pop-text">{s.text}</span>
                 </button>
-              ))}
-            </div>
+              )}
+            </SortableSubtasks>
           </div>,
           document.body,
         );

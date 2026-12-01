@@ -134,6 +134,7 @@ export default function App() {
   const [floatingState, setFloatingState] = useState<FloatingState>(DEFAULT_FLOATING_STATE);
   const [savingSettings, setSavingSettings] = useState(false);
   const settingWritePending = useRef(false);
+  const subtaskOrderPending = useRef(new Set<string>());
   const settingsVersion = useRef(0);
   const [loaded, setLoaded] = useState(false);
 
@@ -458,6 +459,7 @@ export default function App() {
 
   const handleToggleSubtaskDone = useCallback(
     (task: Task, subtaskId: string) => {
+      if (subtaskOrderPending.current.has(task.id)) return;
       const realTask = tasks.find((t) => t.id === task.id) ?? task;
       const nextSubtasks = realTask.subtasks.map((s) =>
         s.id === subtaskId ? { ...s, done: !s.done } : s,
@@ -475,6 +477,23 @@ export default function App() {
       );
     },
     [tasks, handleUpdateTask],
+  );
+
+  const handleReorderSubtasks = useCallback(
+    async (task: Task, subtasks: Task["subtasks"]) => {
+      const savedTask = tasks.find((item) => item.id === task.id);
+      if (!savedTask || subtaskOrderPending.current.has(task.id) || savedTask.subtasks.length !== subtasks.length) return;
+      const byId = new Map(savedTask.subtasks.map((subtask) => [subtask.id, subtask]));
+      const next = subtasks.map(({ id }) => byId.get(id));
+      if (next.some((subtask) => !subtask)) return;
+      subtaskOrderPending.current.add(task.id);
+      try {
+        await persistTask({ ...savedTask, subtasks: next.filter((subtask) => subtask !== undefined) });
+      } finally {
+        subtaskOrderPending.current.delete(task.id);
+      }
+    },
+    [tasks, persistTask],
   );
 
   const handleReturnToPool = useCallback(
@@ -1231,6 +1250,8 @@ export default function App() {
               onOpenInspector={(id) => requestInspectorLeave({ kind: "switchTask", taskId: id })}
               onInspectRecurringRule={handleInspectRecurringRule}
               onToggleTaskDone={handleToggleTaskDone}
+              onToggleSubtaskDone={handleToggleSubtaskDone}
+              onReorderSubtasks={handleReorderSubtasks}
               onToggleOccurrenceDone={(occ) => void handleToggleOccurrenceDone(occ)}
               onSkipOccurrence={(occ) => void handleSkipOccurrence(occ)}
               onReturnToPool={handleReturnToPool}
@@ -1280,6 +1301,7 @@ export default function App() {
                     onInspectRecurringRule={handleInspectRecurringRule}
                     onToggleTaskDone={handleToggleTaskDone}
                     onToggleSubtaskDone={handleToggleSubtaskDone}
+                    onReorderSubtasks={handleReorderSubtasks}
                     onToggleOccurrenceDone={(occ) => void handleToggleOccurrenceDone(occ)}
                     onSkipOccurrence={(occ) => void handleSkipOccurrence(occ)}
                     onReturnToPool={handleReturnToPool}
@@ -1331,6 +1353,8 @@ export default function App() {
             onOpenInspector={(id) => requestInspectorLeave({ kind: "switchTask", taskId: id })}
             onToggleTaskDone={handleToggleTaskDone}
             onQuickWeaveTask={(task) => handleQuickWeaveTask(task)}
+            onToggleSubtaskDone={handleToggleSubtaskDone}
+            onReorderSubtasks={handleReorderSubtasks}
           />
         )}
 

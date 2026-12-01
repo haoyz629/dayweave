@@ -12,6 +12,7 @@ import {
 import { useSaveAttempt } from "../utils/useSaveAttempt";
 import { FluentDatePicker } from "./FluentDatePicker";
 import { FluentTimeField } from "./FluentTimeField";
+import { SortableSubtasks } from "./SortableSubtasks";
 import { tip } from "./TooltipHost";
 
 interface InspectorDrawerProps {
@@ -538,9 +539,9 @@ export function InspectorDrawer({
               </span>
             </div>
             {draft.subtasks.length > 0 && (
-              <div className="dw-subtask-list">
-                {draft.subtasks.map((s) => (
-                  <div key={s.id} className="dw-subtask-item">
+              <SortableSubtasks className="dw-subtask-list" subtasks={draft.subtasks} disabled={saving}
+                rowClassName={() => "dw-subtask-item"} onReorder={(subtasks) => applyPatch({ subtasks })}>
+                {(s) => <>
                     <label className="dw-subtask-label">
                       <input
                         type="checkbox"
@@ -562,9 +563,8 @@ export function InspectorDrawer({
                     >
                       <CloseIcon size={13} />
                     </button>
-                  </div>
-                ))}
-              </div>
+                </>}
+              </SortableSubtasks>
             )}
             <form onSubmit={handleAddSubtask} style={{ display: "flex", gap: 6 }}>
               <input

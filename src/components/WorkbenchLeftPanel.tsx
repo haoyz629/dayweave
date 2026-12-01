@@ -18,8 +18,10 @@ import {
 import { filterPoolTasks, SHORT_TASK_MAX_MINUTES } from "../utils/poolFilter";
 import type { PoolFilter } from "../utils/poolFilter";
 import { buildMiniCalDotMap } from "../utils/miniCalDots";
+import { formatUpcomingTooltip, formatUpcomingWhen, selectUpcomingTasks } from "../utils/floatingUpcoming";
 import { FluentSelect } from "./FluentSelect";
 import { tip } from "./TooltipHost";
+import { AllTaskSubtasks } from "./AllTaskSubtasks";
 
 interface WorkbenchLeftPanelProps {
   calendarView: CalendarView;
@@ -36,6 +38,8 @@ interface WorkbenchLeftPanelProps {
   onInspectRecurringRule?: (ruleId: string) => void;
   onToggleTaskDone: (task: Task) => void;
   onToggleOccurrenceDone: (occ: RecurringOccurrence) => void;
+  onToggleSubtaskDone: (task: Task, subtaskId: string) => void;
+  onReorderSubtasks: (task: Task, subtasks: Task["subtasks"]) => Promise<void>;
   onSkipOccurrence: (occ: RecurringOccurrence) => void;
   onReturnToPool: (task: Task) => void;
   onQuickWeaveTask: (task: Task, targetDate?: string) => void;
@@ -70,13 +74,14 @@ const ClockIcon = () => (
     <path strokeLinecap="round" d="M12 7v5l3 2" />
   </svg>
 );
-
 const SubtaskMiniIcon = () => (
   <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
     <rect x="3" y="3" width="18" height="18" rx="3" />
     <path strokeLinecap="round" strokeLinejoin="round" d="M8 12l2.5 2.5L16 9" />
   </svg>
 );
+
+
 
 function formatCompactRange(start: string, end: string): string {
   const s = start.slice(5).replace("-", "/");
@@ -99,6 +104,8 @@ export function WorkbenchLeftPanel({
   onInspectRecurringRule,
   onToggleTaskDone,
   onToggleOccurrenceDone,
+  onToggleSubtaskDone,
+  onReorderSubtasks,
   onSkipOccurrence,
   onReturnToPool,
   onQuickWeaveTask,
@@ -110,6 +117,7 @@ export function WorkbenchLeftPanel({
 }: WorkbenchLeftPanelProps) {
   const [miniExpanded, setMiniExpanded] = useState(false);
   const [flexCollapsed, setFlexCollapsed] = useState(false);
+  const [bottomTab, setBottomTab] = useState<"pool" | "upcoming">("pool");
   const [poolFilter, setPoolFilter] = useState<PoolFilter>("all");
   const [poolTagFilter, setPoolTagFilter] = useState<string>("all");
   const [durPopoverId, setDurPopoverId] = useState<string | null>(null);
@@ -195,10 +203,18 @@ export function WorkbenchLeftPanel({
     flexTasks.filter((t) => t.done).length +
     flexOccurrences.filter((o) => o.done).length;
 
-  // Scrollable Ready-to-Weave Pool
+  // Scrollable Ready-to-Weave Pool & Read-Only Upcoming Schedule
   const poolItems = useMemo(
     () => filterPoolTasks(tasks, poolFilter, poolTagFilter),
     [tasks, poolFilter, poolTagFilter],
+  );
+  const p1PoolCount = useMemo(
+    () => tasks.filter((t) => t.mode === "pool" && !t.done && t.priority === "P1").length,
+    [tasks],
+  );
+  const upcomingItems = useMemo(
+    () => selectUpcomingTasks(tasks, todayDate),
+    [tasks, todayDate],
   );
 
   function handleStepCalendar(dir: -1 | 1) {
@@ -388,7 +404,6 @@ export function WorkbenchLeftPanel({
                   const spanBadge = calcDayProgressLabel(t.dateStart, t.dateEnd, selectedDate);
                   const compactSpanProgress = spanBadge ? spanBadge.replace(/^第\s*|\s+/g, "") : null;
                   const tg = getTag(t.tagId);
-                  const subDone = t.subtasks.filter((s) => s.done).length;
                   const noteText = t.note.trim();
                   return (
                     <div
@@ -435,19 +450,12 @@ export function WorkbenchLeftPanel({
                                 {tg.name}
                               </span>
                             )}
-                            {t.subtasks.length > 0 && (
-                              <span
-                                className={`dw-event-micro-chip is-mono${subDone === t.subtasks.length ? " is-complete" : ""}`}
-                              >
-                                <SubtaskMiniIcon />
-                                {subDone}/{t.subtasks.length}
-                              </span>
-                            )}
                             {compactSpanProgress && (
                               <span className="dw-event-micro-chip is-mono">{compactSpanProgress}</span>
                             )}
                           </div>
                           {noteText && <div className="dw-woven-item-note">{noteText}</div>}
+                          <AllTaskSubtasks task={t} onToggleSubtaskDone={onToggleSubtaskDone} onReorderSubtasks={onReorderSubtasks} />
                         </div>
                       </div>
                     </div>
@@ -718,7 +726,6 @@ export function WorkbenchLeftPanel({
                 <>
                   {flexTasks.map((t) => {
                     const spanBadge = calcDayProgressLabel(t.dateStart, t.dateEnd, selectedDate);
-                    const subDone = t.subtasks.filter((s) => s.done).length;
                     const rangeLabel = formatCompactRange(t.dateStart, t.dateEnd);
                     const flexTip = [
                       t.title,
@@ -754,15 +761,11 @@ export function WorkbenchLeftPanel({
                           <span className={`dw-flex-card-title${t.done ? " is-done" : ""}`}>{t.title}</span>
                         </div>
                         <div className="dw-flex-card-right">
-                          {t.subtasks.length > 0 && (
-                            <span className={`dw-event-sub-chip${subDone === t.subtasks.length ? " is-complete" : ""}`}>
-                              {subDone}/{t.subtasks.length}
-                            </span>
-                          )}
                           {t.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
                           {t.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
                           <span className="dw-meta-inline tabular-nums">{spanBadge ?? "全天"}</span>
                         </div>
+                        <AllTaskSubtasks task={t} onToggleSubtaskDone={onToggleSubtaskDone} onReorderSubtasks={onReorderSubtasks} />
                       </div>
                     );
                   })}
@@ -820,162 +823,214 @@ export function WorkbenchLeftPanel({
         </div>
       )}
 
-      {/* BOTTOM SCROLLABLE: Unscheduled Task Pool ("待安排") */}
+      {/* BOTTOM SCROLLABLE: Unscheduled Task Pool ("待安排") & Read-Only Upcoming ("未来安排") */}
       <div className="dw-pool-section">
         <div className="dw-pool-head">
-          <div className="dw-section-title-group">
-            <span className="dw-section-title">待安排</span>
-            <span className="dw-section-count tabular-nums">{poolItems.length}</span>
-          </div>
-        </div>
-
-        <div className="dw-pool-toolbar">
-          <div className="dw-pool-seg" role="group" aria-label="待安排筛选">
-            <span
-              className="dw-pool-seg-thumb"
-              style={{
-                transform: `translateX(${poolFilter === "all" ? 0 : poolFilter === "P1" ? 100 : 200}%)`,
+          <div className="dw-pool-tabs" role="tablist" aria-label="待安排与未来安排">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={bottomTab === "pool"}
+              className={`dw-pool-tab${bottomTab === "pool" ? " is-active" : ""}`}
+              onClick={() => setBottomTab("pool")}
+              {...tip(p1PoolCount > 0 ? `待安排（含 ${p1PoolCount} 项 P1）` : "待安排池", { side: "top" })}
+            >
+              <span>待安排</span>
+              <span className="dw-pool-tab-count tabular-nums">{poolItems.length}</span>
+              {p1PoolCount > 0 && <span className="dw-pool-p1-dot" aria-hidden="true" />}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={bottomTab === "upcoming"}
+              className={`dw-pool-tab${bottomTab === "upcoming" ? " is-active" : ""}`}
+              onClick={() => {
+                setDurPopoverId(null);
+                setBottomTab("upcoming");
               }}
-              aria-hidden="true"
-            />
-            {(
-              [
-                ["all", "全部"],
-                ["P1", "P1"],
-                ["short", "短时"],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                aria-pressed={poolFilter === k}
-                onClick={() => setPoolFilter(k)}
-                className={`dw-pool-seg-btn${poolFilter === k ? " is-active" : ""}`}
-                {...(k === "short" ? tip(`预计耗时 ≤ ${SHORT_TASK_MAX_MINUTES} 分钟`, { side: "top" }) : {})}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <div className="dw-pool-tag-select">
-            <FluentSelect
-              compact
-              ariaLabel="按标签筛选待安排"
-              value={poolTagFilter}
-              options={tagFilterOptions}
-              onChange={setPoolTagFilter}
-            />
+              {...tip("今天之后已安排的事项（仅浏览）", { side: "top" })}
+            >
+              <span>未来安排</span>
+              <span className="dw-pool-tab-count tabular-nums">{upcomingItems.length}</span>
+            </button>
           </div>
         </div>
 
-        <div className="dw-pool-list win-scroll">
-          {poolItems.length === 0 ? (
-            <div style={{ textAlign: "center", padding: "24px 8px", fontSize: 12, color: "var(--w-text-3)" }}>
-              当前筛选下暂无待安排任务
+        {bottomTab === "pool" ? (
+          <>
+            <div className="dw-pool-toolbar">
+              <div className="dw-pool-seg" role="group" aria-label="待安排筛选">
+                <span
+                  className="dw-pool-seg-thumb"
+                  style={{
+                    transform: `translateX(${poolFilter === "all" ? 0 : poolFilter === "P1" ? 100 : 200}%)`,
+                  }}
+                  aria-hidden="true"
+                />
+                {(
+                  [
+                    ["all", "全部"],
+                    ["P1", "P1"],
+                    ["short", "短时"],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    aria-pressed={poolFilter === k}
+                    onClick={() => setPoolFilter(k)}
+                    className={`dw-pool-seg-btn${poolFilter === k ? " is-active" : ""}`}
+                    {...(k === "short" ? tip(`预计耗时 ≤ ${SHORT_TASK_MAX_MINUTES} 分钟`, { side: "top" }) : {})}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="dw-pool-tag-select">
+                <FluentSelect
+                  compact
+                  ariaLabel="按标签筛选待安排"
+                  value={poolTagFilter}
+                  options={tagFilterOptions}
+                  onChange={setPoolTagFilter}
+                />
+              </div>
             </div>
-          ) : (
-            poolItems.map((t) => {
-              const showPop = durPopoverId === t.id;
-              const tg = getTag(t.tagId);
-              const subDone = t.subtasks.filter((s) => s.done).length;
-              const noteText = t.note.trim();
-              return (
+
+            <div className="dw-pool-list win-scroll" role="tabpanel" aria-label="待安排列表">
+              {poolItems.length === 0 ? (
+                <div className="dw-pool-empty">当前筛选下暂无待安排任务</div>
+              ) : (
+                poolItems.map((t) => {
+                  const showPop = durPopoverId === t.id;
+                  const tg = getTag(t.tagId);
+                  const subDone = t.subtasks.filter((s) => s.done).length;
+                  const noteText = t.note.trim();
+                  return (
+                    <div
+                      key={t.id}
+                      role="button"
+                      tabIndex={0}
+                      onMouseDown={(e) => {
+                        if (e.button !== 0) return;
+                        if ((e.target as HTMLElement).closest("button, input, .dw-dur-popover")) return;
+                        onPoolPointerDown(t, e.clientX, e.clientY);
+                      }}
+                      onClick={() => {
+                        if (shouldSuppressPoolClick()) return;
+                        onOpenInspector(t.id);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onOpenInspector(t.id);
+                        }
+                      }}
+                      className={`dw-pool-card${selectedTaskId === t.id ? " is-selected" : ""}${
+                        draggingPoolTaskId === t.id ? " is-dragging" : ""
+                      }`}
+                    >
+                      <div className="dw-pool-card-top">
+                        <div className="dw-pool-card-title">{t.title}</div>
+                        <button
+                          type="button"
+                          className="dw-weave-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onQuickWeaveTask(t);
+                          }}
+                          {...tip(`排入 ${formatDateShortCn(selectedDate)} 空闲时段`, { side: "left" })}
+                        >
+                          排入
+                        </button>
+                      </div>
+
+                      {noteText && <div className="dw-pool-card-note">{noteText}</div>}
+
+                      <div className="dw-pool-card-meta">
+                        {tg && (
+                          <span className="dw-pool-tag-inline">
+                            <span
+                              className="dw-section-dot"
+                              style={{ background: TAG_COLOR_HEX[tg.color] ?? TAG_COLOR_HEX.blue }}
+                              aria-hidden="true"
+                            />
+                            {tg.name}
+                          </span>
+                        )}
+                        {t.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
+                        {t.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
+                        {t.subtasks.length > 0 && (
+                          <span className={`dw-event-sub-chip${subDone === t.subtasks.length ? " is-complete" : ""}`}>
+                            <SubtaskMiniIcon />
+                            {subDone}/{t.subtasks.length}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          className="dw-dur-chip"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDurPopoverId((prev) => (prev === t.id ? null : t.id));
+                          }}
+                          {...tip("修改预计耗时", { side: "top" })}
+                        >
+                          <ClockIcon />
+                          <span className="tabular-nums">{fmtDuration(t.duration)}</span>
+                        </button>
+                      </div>
+
+                      {showPop && (
+                        <div className="dw-dur-popover" onClick={(e) => e.stopPropagation()}>
+                          {[15, 30, 45, 60, 90, 120].map((mins) => (
+                            <button
+                              key={mins}
+                              type="button"
+                              onClick={() => {
+                                onUpdatePoolDuration(t, mins);
+                                setDurPopoverId(null);
+                              }}
+                              className={`dw-dur-opt${t.duration === mins ? " is-active" : ""}`}
+                            >
+                              {fmtDuration(mins)}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </>
+        ) : (
+          <div className="dw-pool-list dw-upcoming-list win-scroll" role="tabpanel" aria-label="未来安排列表（仅浏览）">
+            {upcomingItems.length === 0 ? (
+              <div className="dw-pool-empty">今天之后暂无已安排事项</div>
+            ) : (
+              upcomingItems.map(({ task: t }) => (
                 <div
                   key={t.id}
-                  role="button"
-                  tabIndex={0}
-                  onMouseDown={(e) => {
-                    if (e.button !== 0) return;
-                    if ((e.target as HTMLElement).closest("button, input, .dw-dur-popover")) return;
-                    onPoolPointerDown(t, e.clientX, e.clientY);
-                  }}
-                  onClick={() => {
-                    if (shouldSuppressPoolClick()) return;
-                    onOpenInspector(t.id);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      onOpenInspector(t.id);
-                    }
-                  }}
-                  className={`dw-pool-card${selectedTaskId === t.id ? " is-selected" : ""}${
-                    draggingPoolTaskId === t.id ? " is-dragging" : ""
-                  }`}
+                  className="dw-upcoming-row"
+                  {...tip(formatUpcomingTooltip(t, todayDate), { side: "right" })}
                 >
-                  <div className="dw-pool-card-top">
-                    <div className="dw-pool-card-title">{t.title}</div>
-                    <button
-                      type="button"
-                      className="dw-weave-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onQuickWeaveTask(t);
-                      }}
-                      {...tip(`排入 ${formatDateShortCn(selectedDate)} 空闲时段`, { side: "left" })}
-                    >
-                      排入
-                    </button>
-                  </div>
-
-                  {noteText && <div className="dw-pool-card-note">{noteText}</div>}
-
-                  <div className="dw-pool-card-meta">
-                    {tg && (
-                      <span className="dw-pool-tag-inline">
-                        <span
-                          className="dw-section-dot"
-                          style={{ background: TAG_COLOR_HEX[tg.color] ?? TAG_COLOR_HEX.blue }}
-                          aria-hidden="true"
-                        />
-                        {tg.name}
-                      </span>
-                    )}
-                    {t.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
-                    {t.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
-                    {t.subtasks.length > 0 && (
-                      <span className={`dw-event-sub-chip${subDone === t.subtasks.length ? " is-complete" : ""}`}>
-                        <SubtaskMiniIcon />
-                        {subDone}/{t.subtasks.length}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      className="dw-dur-chip"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setDurPopoverId((prev) => (prev === t.id ? null : t.id));
-                      }}
-                      {...tip("修改预计耗时", { side: "top" })}
-                    >
-                      <ClockIcon />
-                      <span className="tabular-nums">{fmtDuration(t.duration)}</span>
-                    </button>
-                  </div>
-
-                  {showPop && (
-                    <div className="dw-dur-popover" onClick={(e) => e.stopPropagation()}>
-                      {[15, 30, 45, 60, 90, 120].map((mins) => (
-                        <button
-                          key={mins}
-                          type="button"
-                          onClick={() => {
-                            onUpdatePoolDuration(t, mins);
-                            setDurPopoverId(null);
-                          }}
-                          className={`dw-dur-opt${t.duration === mins ? " is-active" : ""}`}
-                        >
-                          {fmtDuration(mins)}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  <span
+                    className="dw-upcoming-dot"
+                    style={{ background: getTaskDotHex(t.tagId) }}
+                    aria-hidden="true"
+                  />
+                  {t.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
+                  {t.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
+                  <span className="dw-upcoming-title">{t.title}</span>
+                  <span className="dw-upcoming-when font-mono tabular-nums">
+                    {formatUpcomingWhen(t, todayDate)}
+                  </span>
                 </div>
-              );
-            })
-          )}
-        </div>
+              ))
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

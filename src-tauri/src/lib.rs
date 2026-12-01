@@ -30,6 +30,9 @@ use tauri::{
 };
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
 
+pub(crate) const DISABLE_CONTEXT_MENU_SCRIPT: &str =
+    "window.addEventListener('contextmenu', function (e) { e.preventDefault(); }, true);";
+
 pub(crate) struct AppState {
     pub(crate) database: Mutex<Database>,
 }
@@ -496,6 +499,18 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+fn toggle_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let visible = window.is_visible().unwrap_or(false);
+        let minimized = window.is_minimized().unwrap_or(false);
+        if visible && !minimized {
+            let _ = window.hide();
+        } else {
+            show_main_window(app);
+        }
+    }
+}
+
 fn app_logo(mode: &str) -> Result<tauri::image::Image<'static>, String> {
     if !matches!(mode, "light" | "dark") {
         return Err("不支持的明暗模式".into());
@@ -535,80 +550,26 @@ fn initialize_app_logo(app: AppHandle) -> Result<(), String> {
 }
 
 fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "显示今序 · Dayweave", true, None::<&str>)?;
-    let sep1 = PredefinedMenuItem::separator(app)?;
+    let toggle_main = MenuItem::with_id(app, "main_toggle", "显示 / 隐藏主窗口", true, None::<&str>)?;
     let toggle_floating = MenuItem::with_id(app, "floating_toggle", "显示 / 隐藏桌面浮窗", true, None::<&str>)?;
-    let floating_today = MenuItem::with_id(app, "floating_today", "浮窗：今日轻单", true, None::<&str>)?;
-    let floating_month_compact = MenuItem::with_id(app, "floating_month_compact", "浮窗：紧凑月历", true, None::<&str>)?;
-    let floating_month_board = MenuItem::with_id(app, "floating_month_board", "浮窗：桌面大月历", true, None::<&str>)?;
-    let floating_capsule = MenuItem::with_id(app, "floating_capsule", "浮窗：悬浮胶囊", true, None::<&str>)?;
-    let floating_layer = MenuItem::with_id(app, "floating_layer", "切换置顶 / 贴靠桌面", true, None::<&str>)?;
-    let floating_quick = MenuItem::with_id(app, "floating_quick", "全局快录", true, None::<&str>)?;
-    let floating_reset = MenuItem::with_id(app, "floating_reset", "重置浮窗位置", true, None::<&str>)?;
-    let sep2 = PredefinedMenuItem::separator(app)?;
+    let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            &show,
-            &sep1,
-            &toggle_floating,
-            &floating_today,
-            &floating_month_compact,
-            &floating_month_board,
-            &floating_capsule,
-            &floating_layer,
-            &floating_quick,
-            &floating_reset,
-            &sep2,
-            &quit,
-        ],
-    )?;
+    let menu = Menu::with_items(app, &[&toggle_main, &toggle_floating, &sep, &quit])?;
     let builder = TrayIconBuilder::with_id("main-tray")
         .icon(tray_logo())
         .menu(&menu)
         .tooltip("今序 · Dayweave")
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| {
-            let id = event.id.as_ref().to_string();
-            match id.as_str() {
-                "show" => show_main_window(app),
-                "quit" => app.exit(0),
-                _ => {
-                    let app_clone = app.clone();
-                    tauri::async_runtime::spawn_blocking(move || match id.as_str() {
-                        "floating_toggle" => {
-                            let _ = floating_window::toggle_visible(&app_clone);
-                        }
-                        "floating_today" => {
-                            let _ = floating_window::set_view(&app_clone, "today");
-                            let _ = floating_window::set_visible(&app_clone, true);
-                        }
-                        "floating_month_compact" => {
-                            let _ = floating_window::set_view(&app_clone, "month-compact");
-                            let _ = floating_window::set_visible(&app_clone, true);
-                        }
-                        "floating_month_board" => {
-                            let _ = floating_window::set_view(&app_clone, "month-board");
-                            let _ = floating_window::set_visible(&app_clone, true);
-                        }
-                        "floating_capsule" => {
-                            let _ = floating_window::set_view(&app_clone, "capsule");
-                            let _ = floating_window::set_visible(&app_clone, true);
-                        }
-                        "floating_layer" => {
-                            let current = floating_window::read_state(&app_clone);
-                            let next = if current.layer == "desktop" { "top" } else { "desktop" };
-                            let _ = floating_window::set_layer(&app_clone, next);
-                        }
-                        "floating_quick" => floating_window::trigger_quick_capture(&app_clone),
-                        "floating_reset" => {
-                            let _ = floating_window::reset_position(&app_clone);
-                        }
-                        _ => {}
-                    });
-                }
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "main_toggle" => toggle_main_window(app),
+            "floating_toggle" => {
+                let app_clone = app.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _ = floating_window::toggle_visible(&app_clone);
+                });
             }
+            "quit" => app.exit(0),
+            _ => {}
         })
         .on_tray_icon_event(|tray, event| {
             if let tauri::tray::TrayIconEvent::Click {
@@ -759,6 +720,7 @@ pub fn run() {
                 application,
                 &application.config().app.windows[0],
             )?
+            .initialization_script(DISABLE_CONTEXT_MENU_SCRIPT)
             .build()?;
             #[cfg(windows)]
             application.manage(taskbar_icon::TaskbarIcons::new().map_err(std::io::Error::other)?);

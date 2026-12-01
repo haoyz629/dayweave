@@ -1809,6 +1809,20 @@ mod tests {
     }
 
     #[test]
+    fn subtask_order_survives_workspace_reload() {
+        let mut db = Database::in_memory().unwrap();
+        let mut input = sample_task_input("子任务排序", "flex");
+        let created = db.create_task(input.clone(), None).unwrap();
+        let mut expected = created.subtasks;
+        expected.reverse();
+        input.subtasks = expected.iter().map(|s| SubtaskInput {
+            id: Some(s.id.clone()), text: s.text.clone(), done: s.done,
+        }).collect();
+        db.update_task(&created.id, input).unwrap();
+        assert_eq!(db.get_workspace_snapshot().unwrap().tasks[0].subtasks, expected);
+    }
+
+    #[test]
     fn task_subtasks_soft_delete_restore_and_purge_flow() {
         let mut db = Database::in_memory().unwrap();
         let created = db.create_task(sample_task_input("编写重构代码", "timeline"), None).unwrap();

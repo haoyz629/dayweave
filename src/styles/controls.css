@@ -319,3 +319,84 @@
 .dw-date-pop-action.is-muted {
   color: var(--w-text-2);
 }
+
+.dw-sortable-subtask-list {
+  position: relative;
+}
+.dw-sortable-subtask-list[data-sorting="true"],
+.dw-sortable-subtask-list[data-sorting="true"] * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+.dw-sortable-subtask-list[data-sorting="true"] > .dw-sortable-subtask-row:not([data-dragging]) {
+  transition: transform 160ms var(--w-ease);
+}
+.dw-sortable-subtask-list[data-sorting="true"] > .dw-sortable-subtask-row:not([data-dragging]) .dw-sub-pop-item:hover {
+  background: transparent;
+}
+.dw-sortable-subtask-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: var(--w-radius-sm);
+}
+.dw-sortable-subtask-row[data-dragging] {
+  z-index: 3;
+  background: var(--w-surface);
+  box-shadow: var(--w-shadow-xs), inset 0 0 0 1px var(--w-accent-border);
+}
+.dw-sortable-subtask-row[data-dragging][data-moved="true"] {
+  z-index: 5;
+  background: var(--w-surface-float);
+  box-shadow: var(--w-shadow-sm), inset 0 0 0 1.5px var(--w-accent-border);
+}
+.dw-sortable-subtask-row.dw-subtask-item[data-dragging] {
+  border-color: var(--w-accent-border);
+  box-shadow: var(--w-shadow-xs);
+}
+.dw-sortable-subtask-row.dw-subtask-item[data-dragging][data-moved="true"] {
+  border-color: var(--w-accent);
+  box-shadow: var(--w-shadow-sm);
+}
+.dw-sortable-subtask-row[data-dragging] .dw-subtask-grip {
+  color: var(--w-accent-ink);
+}
+.dw-sortable-subtask-row[data-insert]::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  inset-inline: 2px;
+  height: 2px;
+  border-radius: var(--w-radius-pill);
+  background: var(--w-accent);
+  pointer-events: none;
+}
+.dw-sortable-subtask-row[data-insert="before"]::after { top: 0; }
+.dw-sortable-subtask-row[data-insert="after"]::after { bottom: 0; }
+
+.dw-subtask-grip {
+  display: grid;
+  place-items: center;
+  flex: 0 0 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--w-radius-sm);
+  background: transparent;
+  color: var(--w-text-3);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.dw-subtask-grip:hover:not([aria-disabled]) {
+  background: var(--w-hover);
+  color: var(--w-accent-ink);
+}
+.dw-subtask-grip:active:not([aria-disabled]) { cursor: grabbing; }
+.dw-subtask-grip[aria-disabled] {
+  opacity: 0.4;
+  cursor: default;
+}
+.dw-subtask-item .dw-subtask-label { flex: 1; }
+.dw-sub-pop-item { min-width: 0; }

@@ -5,8 +5,10 @@ import type {
   CalendarView,
   Draft,
   DraftInput,
+  FloatingDockEdge,
   FloatingLayer,
   FloatingState,
+  FloatingTheme,
   FloatingView,
   RecurringOccurrence,
   RecurringOccurrenceStateInput,
@@ -895,6 +897,10 @@ function writeDevFloatingState(next: FloatingState): FloatingState {
   return next;
 }
 
+function normalizeDockEdge(raw: unknown): FloatingDockEdge {
+  return raw === "left" || raw === "right" || raw === "top" ? raw : "none";
+}
+
 function normalizeFloatingState(raw: unknown): FloatingState {
   if (!raw || typeof raw !== "object") return { ...DEFAULT_FLOATING_STATE };
   const partial = raw as Partial<FloatingState>;
@@ -908,17 +914,25 @@ function normalizeFloatingState(raw: unknown): FloatingState {
       : view === "month-compact" || view === "month-board"
         ? view
         : "today";
+  const edgeSnap = partial.edgeSnap !== false;
+  const dockedEdge = edgeSnap ? normalizeDockEdge(partial.dockedEdge) : "none";
+  const layer: FloatingLayer = partial.layer === "desktop" ? "desktop" : "top";
+  const theme: FloatingTheme = partial.theme === "dark" ? "dark" : "light";
   return {
     visible: Boolean(partial.visible),
     view,
     lastExpandedView,
-    layer: partial.layer === "desktop" ? "desktop" : "top",
+    layer,
+    theme,
     opacity:
       typeof partial.opacity === "number" && Number.isFinite(partial.opacity)
         ? Math.max(0, Math.min(75, Math.round(partial.opacity)))
         : DEFAULT_FLOATING_STATE.opacity,
     hoverClarify: partial.hoverClarify !== false,
     locked: Boolean(partial.locked),
+    edgeSnap,
+    dockedEdge,
+    dockCollapsed: Boolean(partial.dockCollapsed) && edgeSnap && dockedEdge !== "none",
     shortcut: typeof partial.shortcut === "string" ? partial.shortcut : DEFAULT_FLOATING_STATE.shortcut,
     launchOnStart: Boolean(partial.launchOnStart),
   };
@@ -974,6 +988,32 @@ export async function setFloatingLocked(locked: boolean): Promise<FloatingState>
   return writeDevFloatingState({ ...readDevFloatingState(), locked });
 }
 
+export async function setFloatingEdgeSnap(enabled: boolean): Promise<FloatingState> {
+  if (isDesktopRuntime()) {
+    return normalizeFloatingState(await invokeDesktop<FloatingState>("set_floating_edge_snap", { enabled }));
+  }
+  const cur = readDevFloatingState();
+  return writeDevFloatingState({
+    ...cur,
+    edgeSnap: enabled,
+    dockedEdge: enabled ? cur.dockedEdge : "none",
+    dockCollapsed: enabled ? cur.dockCollapsed : false,
+  });
+}
+
+export async function setFloatingDockHold(hold: boolean, seq?: number): Promise<void> {
+  if (isDesktopRuntime()) {
+    return invokeDesktop<void>("set_floating_dock_hold", { hold, seq: seq ?? null });
+  }
+}
+
+export async function expandFloatingDock(): Promise<FloatingState> {
+  if (isDesktopRuntime()) {
+    return normalizeFloatingState(await invokeDesktop<FloatingState>("expand_floating_dock"));
+  }
+  return writeDevFloatingState({ ...readDevFloatingState(), dockCollapsed: false });
+}
+
 export async function setFloatingAppearance(opacity: number, hoverClarify: boolean): Promise<FloatingState> {
   const clamped = Math.max(0, Math.min(75, Math.round(opacity)));
   if (isDesktopRuntime()) {
@@ -988,6 +1028,19 @@ export async function setFloatingAppearance(opacity: number, hoverClarify: boole
     ...readDevFloatingState(),
     opacity: clamped,
     hoverClarify,
+  });
+}
+
+export async function setFloatingTheme(theme: FloatingTheme): Promise<FloatingState> {
+  const normalized: FloatingTheme = theme === "dark" ? "dark" : "light";
+  if (isDesktopRuntime()) {
+    return normalizeFloatingState(
+      await invokeDesktop<FloatingState>("set_floating_theme", { theme: normalized }),
+    );
+  }
+  return writeDevFloatingState({
+    ...readDevFloatingState(),
+    theme: normalized,
   });
 }
 
@@ -1007,7 +1060,12 @@ export async function setFloatingShortcut(shortcut: string): Promise<FloatingSta
 
 export async function resetFloatingPosition(): Promise<FloatingState> {
   if (isDesktopRuntime()) return normalizeFloatingState(await invokeDesktop<FloatingState>("reset_floating_position"));
-  return writeDevFloatingState({ ...readDevFloatingState(), visible: true });
+  return writeDevFloatingState({
+    ...readDevFloatingState(),
+    visible: true,
+    dockedEdge: "none",
+    dockCollapsed: false,
+  });
 }
 
 export async function openMainWindowFocus(
@@ -1028,8 +1086,11 @@ export async function beginFloatingDrag(): Promise<void> {
   if (isDesktopRuntime()) return invokeDesktop<void>("begin_floating_drag");
 }
 
-export async function updateFloatingDrag(): Promise<void> {
-  if (isDesktopRuntime()) return invokeDesktop<void>("update_floating_drag");
+export async function updateFloatingDrag(): Promise<FloatingDockEdge> {
+  if (isDesktopRuntime()) {
+    return normalizeDockEdge(await invokeDesktop<string>("update_floating_drag"));
+  }
+  return "none";
 }
 
 export async function endFloatingDrag(): Promise<void> {

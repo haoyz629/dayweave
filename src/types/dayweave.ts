@@ -7,15 +7,21 @@ export type CalendarView = "day" | "month";
 export type FloatingExpandedView = "today" | "month-compact" | "month-board";
 export type FloatingView = FloatingExpandedView | "capsule";
 export type FloatingLayer = "top" | "desktop";
+export type FloatingTheme = "light" | "dark";
+export type FloatingDockEdge = "none" | "left" | "right" | "top";
 
 export interface FloatingState {
   visible: boolean;
   view: FloatingView;
   lastExpandedView: FloatingExpandedView;
   layer: FloatingLayer;
+  theme: FloatingTheme;
   opacity: number;
   hoverClarify: boolean;
   locked: boolean;
+  edgeSnap: boolean;
+  dockedEdge: FloatingDockEdge;
+  dockCollapsed: boolean;
   shortcut: string;
   launchOnStart: boolean;
 }
@@ -25,9 +31,13 @@ export const DEFAULT_FLOATING_STATE: FloatingState = {
   view: "today",
   lastExpandedView: "today",
   layer: "top",
+  theme: "light",
   opacity: 16,
   hoverClarify: true,
   locked: false,
+  edgeSnap: true,
+  dockedEdge: "none",
+  dockCollapsed: false,
   shortcut: "Alt+Shift+Space",
   launchOnStart: false,
 };

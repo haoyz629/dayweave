@@ -6,6 +6,7 @@ import {
   createTask,
   endFloatingDrag,
   endFloatingResize,
+  expandFloatingDock,
   getFloatingState,
   getWorkspaceSnapshot,
   isDesktopRuntime,
@@ -17,8 +18,11 @@ import {
   rescheduleRecurringOccurrence,
   setFloatingAppearance,
   setFloatingCapsuleQuickOpen,
+  setFloatingDockHold,
+  setFloatingEdgeSnap,
   setFloatingLayer,
   setFloatingLocked,
+  setFloatingTheme,
   setFloatingView,
   setFloatingVisible,
   setRecurringOccurrenceState,
@@ -30,8 +34,10 @@ import type { FloatingResizeEdge } from "../tauri";
 import { DEFAULT_FLOATING_STATE, DEFAULT_SETTINGS, parseSettingsMap, TAG_COLOR_HEX } from "../types/dayweave";
 import type {
   AppSettings,
+  FloatingDockEdge,
   FloatingLayer,
   FloatingState,
+  FloatingTheme,
   FloatingView,
   Priority,
   RecurringOccurrence,
@@ -61,6 +67,7 @@ import { layoutWeekMultiDayBars } from "../utils/monthSpanLayout";
 import { parseQuickCapture } from "../utils/quickCapture";
 import { findAvailableSlot } from "../utils/timelineLayout";
 import { formatUpcomingTooltip, formatUpcomingWhen, selectUpcomingTasks } from "../utils/floatingUpcoming";
+import { buildFloatingOccurrenceRanges, mergeFloatingOccurrences } from "../utils/floatingOccurrenceRanges";
 
 const WEEKDAY_TINY = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 const BOARD_SPAN_HEIGHT = 16;
@@ -126,11 +133,15 @@ export function FloatingApp() {
   const [quickText, setQuickText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [interacting, setInteracting] = useState(false);
+  const [snapPreview, setSnapPreview] = useState<FloatingDockEdge>("none");
+  const [inputFocused, setInputFocused] = useState(false);
   const [boardCellHeight, setBoardCellHeight] = useState(82);
   const [hoveredSpanTaskId, setHoveredSpanTaskId] = useState<string | null>(null);
 
   const [toast, setToast] = useState<{ text: string; isError?: boolean; undo?: () => void | Promise<void> } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const refreshSeqRef = useRef(0);
+  const dockHoldSeqRef = useRef(0);
   const quickInputRef = useRef<HTMLInputElement>(null);
   const capInputRef = useRef<HTMLInputElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -142,31 +153,36 @@ export function FloatingApp() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), undo ? 6500 : 2000);
   }, []);
 
-  // Build 42-day grid covering monthAnchor (also covers today when in today view)
+  // Build 42-day grid covering monthAnchor; keep today / out-of-grid selectedDate as
+  // separate single-day queries so browsing far months never exceeds the 93-day backend cap.
   const monthCells = useMemo(() => buildMonthGrid(monthAnchor), [monthAnchor]);
-  const occRange = useMemo(() => {
-    const from = monthCells[0]?.date ?? clock.date;
-    const to = monthCells[monthCells.length - 1]?.date ?? clock.date;
-    return {
-      from: clock.date < from ? clock.date : from,
-      to: clock.date > to ? clock.date : to,
-    };
-  }, [monthCells, clock.date]);
+  const gridFrom = monthCells[0]?.date ?? clock.date;
+  const gridTo = monthCells[monthCells.length - 1]?.date ?? clock.date;
+  const extraTodayDate = clock.date < gridFrom || clock.date > gridTo ? clock.date : "";
+  const extraSelectedDate =
+    selectedDate !== clock.date && (selectedDate < gridFrom || selectedDate > gridTo) ? selectedDate : "";
+  const occRanges = useMemo(
+    () => buildFloatingOccurrenceRanges(gridFrom, gridTo, [extraTodayDate, extraSelectedDate]),
+    [gridFrom, gridTo, extraTodayDate, extraSelectedDate],
+  );
 
   const refreshData = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
     try {
-      const [snap, occs] = await Promise.all([
+      const [snap, occBatches] = await Promise.all([
         getWorkspaceSnapshot(),
-        listRecurringOccurrencesRange(occRange.from, occRange.to),
+        Promise.all(occRanges.map((r) => listRecurringOccurrencesRange(r.from, r.to))),
       ]);
+      if (seq !== refreshSeqRef.current) return;
       setTags(snap.tags);
       setTasks(snap.tasks);
       setSettings(parseSettingsMap(snap.settings));
-      setOccurrences(occs.filter((o) => !o.skipped));
+      setOccurrences(mergeFloatingOccurrences(occBatches));
     } catch (err) {
+      if (seq !== refreshSeqRef.current) return;
       showToast(`同步失败：${String(err)}`, true);
     }
-  }, [occRange.from, occRange.to, showToast]);
+  }, [occRanges, showToast]);
 
   // Initial load & clock tick
   useEffect(() => {
@@ -239,7 +255,7 @@ export function FloatingApp() {
     };
   }, [refreshData]);
 
-  // Close appearance popover on outside pointerdown
+  // Close appearance popover on outside pointerdown, Escape key, or when the floating window loses focus
   useEffect(() => {
     if (!popoverOpen) return;
     const onDown = (e: PointerEvent) => {
@@ -247,9 +263,48 @@ export function FloatingApp() {
       if (popoverRef.current?.contains(target) || target.closest("[data-fl-popover-trigger]")) return;
       setPopoverOpen(false);
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setPopoverOpen(false);
+      }
+    };
+    const onWinBlur = () => setPopoverOpen(false);
     document.addEventListener("pointerdown", onDown);
-    return () => document.removeEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onWinBlur);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onWinBlur);
+    };
   }, [popoverOpen]);
+
+  // Clear stale input focus when switching views or losing window focus (unmounted inputs skip onBlur)
+  useEffect(() => {
+    setInputFocused(false);
+    setPopoverOpen(false);
+  }, [flState.view]);
+
+  useEffect(() => {
+    const onWinBlur = () => setInputFocused(false);
+    window.addEventListener("blur", onWinBlur);
+    return () => window.removeEventListener("blur", onWinBlur);
+  }, []);
+
+  // Hold side-docked window open while user has popover/capsule quick-capture open or input focused
+  // (drag/resize sessions are tracked directly in Rust, avoiding pointer-release IPC races)
+  useEffect(() => {
+    const hold = popoverOpen || capsuleQuickOpen || inputFocused;
+    const seq = ++dockHoldSeqRef.current;
+    void setFloatingDockHold(hold, seq).catch(() => {});
+  }, [popoverOpen, capsuleQuickOpen, inputFocused]);
+
+  useEffect(() => {
+    if (flState.dockCollapsed && popoverOpen) {
+      setPopoverOpen(false);
+    }
+  }, [flState.dockCollapsed, popoverOpen]);
 
   const tagMap = useMemo(() => {
     const m = new Map<string, Tag>();
@@ -372,7 +427,9 @@ export function FloatingApp() {
         pendingUpdate = true;
         rafId = window.requestAnimationFrame(() => {
           pendingUpdate = false;
-          void updateFloatingDrag().catch(() => {});
+          void updateFloatingDrag()
+            .then((edge) => setSnapPreview(edge))
+            .catch(() => {});
         });
       };
 
@@ -397,6 +454,7 @@ export function FloatingApp() {
         } catch {
           // ignore
         }
+        setSnapPreview("none");
         if (started) {
           started = false;
           setInteracting(false);
@@ -523,6 +581,20 @@ export function FloatingApp() {
     [showToast],
   );
 
+  const handleUpdateTheme = useCallback(
+    async (theme: FloatingTheme) => {
+      if (theme === flState.theme) return;
+      setFlState((prev) => ({ ...prev, theme }));
+      try {
+        const updated = await setFloatingTheme(theme);
+        setFlState(updated);
+      } catch (err) {
+        showToast(`切换外观模式失败：${String(err)}`, true);
+      }
+    },
+    [flState.theme, showToast],
+  );
+
   const handleToggleLocked = useCallback(async () => {
     try {
       const updated = await setFloatingLocked(!flState.locked);
@@ -531,6 +603,24 @@ export function FloatingApp() {
       showToast(`更新锁定状态失败：${String(err)}`, true);
     }
   }, [flState.locked, showToast]);
+
+  const handleToggleEdgeSnap = useCallback(async () => {
+    try {
+      const updated = await setFloatingEdgeSnap(!flState.edgeSnap);
+      setFlState(updated);
+    } catch (err) {
+      showToast(`更新边缘吸附失败：${String(err)}`, true);
+    }
+  }, [flState.edgeSnap, showToast]);
+
+  const handleExpandDock = useCallback(async () => {
+    try {
+      const updated = await expandFloatingDock();
+      setFlState(updated);
+    } catch {
+      // ignore expand error
+    }
+  }, []);
 
   const activeTargetDate = flState.view === "month-compact" ? selectedDate : clock.date;
 
@@ -807,20 +897,29 @@ export function FloatingApp() {
   );
 
   // On desktop, native Windows SWCA Acrylic directly controls real frosted blur;
-  // layer a delicate frost veil that scales gently with opacity so dark wallpapers stay clean & crisp.
+  // layer a delicate veil that scales with opacity so both light and dark modes stay crisp over any wallpaper.
   const rootStyle = useMemo(() => {
     const desktop = isDesktopRuntime();
-    const base = desktop
-      ? 0.10 + (flState.opacity / 100) * 0.26
-      : Math.max(0.32, flState.opacity / 100 + 0.16);
-    const hover = desktop
-      ? Math.min(0.40, base + 0.14)
-      : Math.min(0.78, base + 0.16);
+    const isDark = flState.theme === "dark";
+    const base = isDark
+      ? desktop
+        ? 0.34 + (flState.opacity / 75) * 0.34
+        : Math.min(0.96, 0.78 + (flState.opacity / 75) * 0.16)
+      : desktop
+        ? 0.10 + (flState.opacity / 100) * 0.26
+        : Math.max(0.32, flState.opacity / 100 + 0.16);
+    const hover = isDark
+      ? desktop
+        ? Math.min(0.78, base + 0.12)
+        : Math.min(0.98, base + 0.06)
+      : desktop
+        ? Math.min(0.40, base + 0.14)
+        : Math.min(0.78, base + 0.16);
     return {
       "--fl-base-alpha": base.toFixed(2),
       "--fl-hover-alpha": hover.toFixed(2),
     } as CSSProperties;
-  }, [flState.opacity]);
+  }, [flState.opacity, flState.theme]);
 
   // Compact month grid uses 5 rows if last row is entirely next month, else 6 rows
   const displayMonthCells = useMemo(() => {
@@ -949,8 +1048,48 @@ export function FloatingApp() {
   }, [flState.view, boardRowCount]);
 
   const isMonthView = flState.view === "month-compact" || flState.view === "month-board";
-  const todayDoneCount = useMemo(() => todayEntries.filter((e) => e.done).length, [todayEntries]);
   const todayHeaderTitle = `${formatDateShortCn(clock.date)} ${WEEKDAY_TINY[weekdayIndexSun0(clock.date)]}`;
+  const activeAccentHex = activeNowEntry ? TAG_COLOR_HEX[colorOf(activeNowEntry.tagId)] : undefined;
+
+  const renderDockOverlays = (isCapsule: boolean, pillAccent?: string) => (
+    <>
+      {snapPreview !== "none" && (
+        <div
+          className={`dw-fl-snap-guide ${
+            snapPreview === "left" ? "is-left" : snapPreview === "right" ? "is-right" : "is-top"
+          }`}
+          aria-hidden="true"
+        />
+      )}
+      {flState.dockCollapsed && flState.dockedEdge !== "none" && (
+        <button
+          type="button"
+          className={`dw-fl-dock-handle ${
+            flState.dockedEdge === "left"
+              ? "is-side-right"
+              : flState.dockedEdge === "right"
+                ? "is-side-left"
+                : "is-side-bottom"
+          }${isCapsule ? " is-capsule" : ""}`}
+          aria-label="展开桌面浮窗"
+          title="移入或点击展开桌面浮窗"
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            void handleExpandDock();
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            void handleExpandDock();
+          }}
+        >
+          <span
+            className="dw-fl-dock-pill"
+            style={pillAccent ? { background: pillAccent } : undefined}
+          />
+        </button>
+      )}
+    </>
+  );
 
   const renderEntryRow = (entry: DayEntry, allowNowStyle: boolean, contextDate: string) => {
     const color = colorOf(entry.tagId);
@@ -1118,9 +1257,13 @@ export function FloatingApp() {
       <div
         className={`dw-fl-root${interacting ? " is-interacting" : ""}`}
         style={rootStyle}
+        data-theme={flState.theme}
         data-layer={flState.layer}
         data-locked={String(flState.locked)}
         data-hover-clarify={String(flState.hoverClarify)}
+        data-docked={flState.dockedEdge}
+        data-dock-collapsed={String(flState.dockCollapsed)}
+        data-snap-preview={snapPreview}
       >
         <div className="dw-fl-surface">
           <div
@@ -1169,7 +1312,15 @@ export function FloatingApp() {
                 title={restoreLabel}
                 onClick={() => void switchView(restoreTarget)}
               >
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.45"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
                   <path d="M4.25 6.25 8 10l3.75-3.75" />
                 </svg>
               </button>
@@ -1192,6 +1343,8 @@ export function FloatingApp() {
                   className="dw-fl-quick-input"
                   value={quickText}
                   onChange={(e) => setQuickText(e.target.value)}
+                  onFocus={() => setInputFocused(true)}
+                  onBlur={() => setInputFocused(false)}
                   onKeyDown={(e) => {
                     if (e.key === "Escape") {
                       e.preventDefault();
@@ -1224,6 +1377,8 @@ export function FloatingApp() {
               )}
             </div>
           )}
+
+          {renderDockOverlays(true, capColor)}
         </div>
       </div>
     );
@@ -1397,43 +1552,41 @@ export function FloatingApp() {
     <div
       className={`dw-fl-root${popoverOpen ? " is-popover-open" : ""}${interacting ? " is-interacting" : ""}`}
       style={rootStyle}
+      data-theme={flState.theme}
       data-layer={flState.layer}
       data-locked={String(flState.locked)}
       data-hover-clarify={String(flState.hoverClarify)}
+      data-docked={flState.dockedEdge}
+      data-dock-collapsed={String(flState.dockCollapsed)}
+      data-snap-preview={snapPreview}
     >
       <div className="dw-fl-surface">
-        {/* Crisp Header with Fixed-Position [今日 | 月历] Sliding Switcher */}
+        {/* Crisp 3-Column Header: [今日 | 月历] stays strictly centered across all widths */}
         <header className="dw-fl-head" onPointerDown={handleDragPointerDown}>
-          <div className="dw-fl-head-left">
-            <div className="dw-fl-head-meta">
-              <span className="dw-fl-title">{isMonthView ? formatYearMonthCn(monthAnchor) : todayHeaderTitle}</span>
-              {!isMonthView && (
-                <span className="dw-fl-stat">
-                  {todayDoneCount}/{todayEntries.length}
-                </span>
-              )}
-            </div>
-            <div className="dw-fl-view-switch" role="tablist" aria-label="浮窗视图">
-              <span className={`dw-fl-view-thumb${isMonthView ? " is-month" : ""}`} aria-hidden="true" />
-              <button
-                type="button"
-                role="tab"
-                aria-selected={flState.view === "today"}
-                className={`dw-fl-view-btn${flState.view === "today" ? " is-active" : ""}`}
-                onClick={() => void switchView("today")}
-              >
-                今日
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={isMonthView}
-                className={`dw-fl-view-btn${isMonthView ? " is-active" : ""}`}
-                onClick={() => void switchView(lastMonthStyle)}
-              >
-                月历
-              </button>
-            </div>
+          <div className="dw-fl-head-meta">
+            <span className="dw-fl-title">{isMonthView ? formatYearMonthCn(monthAnchor) : todayHeaderTitle}</span>
+          </div>
+
+          <div className="dw-fl-view-switch" role="tablist" aria-label="浮窗视图">
+            <span className={`dw-fl-view-thumb${isMonthView ? " is-month" : ""}`} aria-hidden="true" />
+            <button
+              type="button"
+              role="tab"
+              aria-selected={flState.view === "today"}
+              className={`dw-fl-view-btn${flState.view === "today" ? " is-active" : ""}`}
+              onClick={() => void switchView("today")}
+            >
+              今日
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isMonthView}
+              className={`dw-fl-view-btn${isMonthView ? " is-active" : ""}`}
+              onClick={() => void switchView(lastMonthStyle)}
+            >
+              月历
+            </button>
           </div>
 
           <div className="dw-fl-tools">
@@ -1444,9 +1597,18 @@ export function FloatingApp() {
               title="收起为精简悬浮条"
               onClick={() => void switchView("capsule")}
             >
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
-                <rect x="2.25" y="3" width="11.5" height="3.5" rx="1.25" fill="currentColor" fillOpacity="0.14" />
-                <path d="M5.25 12 8 9.25 10.75 12" />
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.45"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M3 3.75h10" strokeWidth="1.6" />
+                <path d="M8 12.75V6.75" />
+                <path d="M5 9.75 8 6.75l3 3" />
               </svg>
             </button>
             <button
@@ -1504,86 +1666,167 @@ export function FloatingApp() {
 
         {/* Appearance Popover */}
         {popoverOpen && (
-          <div ref={popoverRef} className="dw-fl-popover" role="dialog" aria-label="浮窗偏好设置">
-            <div>
-              <div className="dw-fl-pop-head">
-                <span>显示层级</span>
-              </div>
-              <div className="dw-fl-seg">
-                <button
-                  type="button"
-                  className={`dw-fl-seg-btn${flState.layer === "top" ? " is-active" : ""}`}
-                  onClick={() => void handleToggleLayer("top")}
+          <div ref={popoverRef} className="dw-fl-popover win-scroll" role="dialog" aria-label="浮窗设置">
+            <div className="dw-fl-pop-topbar">
+              <span className="dw-fl-pop-title">浮窗设置</span>
+              <button
+                type="button"
+                className="dw-fl-pop-close"
+                aria-label="关闭设置面板"
+                onClick={() => setPopoverOpen(false)}
+              >
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.65"
+                  strokeLinecap="round"
+                  aria-hidden="true"
                 >
-                  置顶悬浮
-                </button>
-                <button
-                  type="button"
-                  className={`dw-fl-seg-btn${flState.layer === "desktop" ? " is-active" : ""}`}
-                  onClick={() => void handleToggleLayer("desktop")}
-                >
-                  贴靠桌面
-                </button>
-              </div>
+                  <path d="M4.25 4.25 11.75 11.75M11.75 4.25 4.25 11.75" />
+                </svg>
+              </button>
             </div>
 
-            <div>
-              <div className="dw-fl-pop-head">
-                <span>毛玻璃浓度</span>
-                <span className="font-mono">{flState.opacity}%</span>
-              </div>
-              <div className="dw-fl-seg cols-3">
-                {[
-                  { label: "极透", value: 6 },
-                  { label: "通透", value: 16 },
-                  { label: "柔和", value: 42 },
-                ].map((preset) => (
+            <div className="dw-fl-pop-section">
+              <div>
+                <div className="dw-fl-pop-head">
+                  <span>外观模式</span>
+                </div>
+                <div className="dw-fl-seg">
                   <button
-                    key={preset.value}
                     type="button"
-                    className={`dw-fl-seg-btn${flState.opacity === preset.value ? " is-active" : ""}`}
-                    onClick={() => void handleUpdateAppearance(preset.value, flState.hoverClarify)}
+                    className={`dw-fl-seg-btn${flState.theme === "light" ? " is-active" : ""}`}
+                    onClick={() => void handleUpdateTheme("light")}
                   >
-                    {preset.label}
+                    浅色
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    className={`dw-fl-seg-btn${flState.theme === "dark" ? " is-active" : ""}`}
+                    onClick={() => void handleUpdateTheme("dark")}
+                  >
+                    黑色
+                  </button>
+                </div>
               </div>
-              <input
-                type="range"
-                className="dw-fl-range"
-                min={0}
-                max={75}
-                value={flState.opacity}
-                onChange={(e) => void handleUpdateAppearance(Number(e.target.value), flState.hoverClarify)}
-              />
+
+              <div>
+                <div className="dw-fl-pop-head">
+                  <span>显示层级</span>
+                </div>
+                <div className="dw-fl-seg">
+                  <button
+                    type="button"
+                    className={`dw-fl-seg-btn${flState.layer === "top" ? " is-active" : ""}`}
+                    onClick={() => void handleToggleLayer("top")}
+                  >
+                    置顶悬浮
+                  </button>
+                  <button
+                    type="button"
+                    className={`dw-fl-seg-btn${flState.layer === "desktop" ? " is-active" : ""}`}
+                    onClick={() => void handleToggleLayer("desktop")}
+                  >
+                    贴靠桌面
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div className="dw-fl-pop-head">
+                  <span>毛玻璃浓度</span>
+                  <span className="dw-fl-pop-val font-mono">{flState.opacity}%</span>
+                </div>
+                <div className="dw-fl-seg cols-3">
+                  {[
+                    { label: "极透", value: 6 },
+                    { label: "通透", value: 16 },
+                    { label: "柔和", value: 42 },
+                  ].map((preset) => (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      className={`dw-fl-seg-btn${flState.opacity === preset.value ? " is-active" : ""}`}
+                      onClick={() => void handleUpdateAppearance(preset.value, flState.hoverClarify)}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="range"
+                  aria-label="毛玻璃浓度"
+                  className="dw-fl-range"
+                  style={{ "--slider-pct": `${(flState.opacity / 75) * 100}%` } as CSSProperties}
+                  min={0}
+                  max={75}
+                  value={flState.opacity}
+                  onChange={(e) => void handleUpdateAppearance(Number(e.target.value), flState.hoverClarify)}
+                />
+              </div>
             </div>
 
-            <div className="dw-fl-switch-row">
-              <div>
-                <div className="dw-fl-switch-title">悬停温和清晰</div>
-                <div className="dw-fl-switch-desc">移开鼠标自动退回轻透</div>
+            <div className="dw-fl-pop-section">
+              <div className="dw-fl-switch-row">
+                <div>
+                  <div className="dw-fl-switch-title">悬停温和清晰</div>
+                  <div className="dw-fl-switch-desc">移开鼠标自动退回轻透</div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="悬停温和清晰"
+                  aria-checked={flState.hoverClarify}
+                  className={`dw-fl-switch${flState.hoverClarify ? " is-on" : ""}`}
+                  onClick={() => void handleUpdateAppearance(flState.opacity, !flState.hoverClarify)}
+                />
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={flState.hoverClarify}
-                className={`dw-fl-switch${flState.hoverClarify ? " is-on" : ""}`}
-                onClick={() => void handleUpdateAppearance(flState.opacity, !flState.hoverClarify)}
-              />
-            </div>
 
-            <div className="dw-fl-switch-row">
-              <div>
-                <div className="dw-fl-switch-title">锁定位置</div>
-                <div className="dw-fl-switch-desc">固定在桌面防止误拖</div>
+              <div className="dw-fl-switch-row">
+                <div>
+                  <div className="dw-fl-switch-title">
+                    <span>边缘吸附与收起</span>
+                    {flState.edgeSnap && flState.dockedEdge !== "none" && (
+                      <span className="dw-fl-pop-status">
+                        {flState.dockedEdge === "left"
+                          ? "已贴左"
+                          : flState.dockedEdge === "right"
+                            ? "已贴右"
+                            : "已贴顶"}
+                      </span>
+                    )}
+                  </div>
+                  <div className="dw-fl-switch-desc">
+                    {flState.edgeSnap
+                      ? "拖至左、右或顶部外边缘贴靠，移开自动收起"
+                      : "开启后支持拖至左、右、顶部边缘吸附收起"}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="边缘吸附与收起"
+                  aria-checked={flState.edgeSnap}
+                  className={`dw-fl-switch${flState.edgeSnap ? " is-on" : ""}`}
+                  onClick={() => void handleToggleEdgeSnap()}
+                />
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={flState.locked}
-                className={`dw-fl-switch${flState.locked ? " is-on" : ""}`}
-                onClick={() => void handleToggleLocked()}
-              />
+
+              <div className="dw-fl-switch-row">
+                <div>
+                  <div className="dw-fl-switch-title">锁定位置</div>
+                  <div className="dw-fl-switch-desc">固定当前位置，防止误拖移动</div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="锁定位置"
+                  aria-checked={flState.locked}
+                  className={`dw-fl-switch${flState.locked ? " is-on" : ""}`}
+                  onClick={() => void handleToggleLocked()}
+                />
+              </div>
             </div>
 
             <div className="dw-fl-pop-footer">
@@ -1664,6 +1907,8 @@ export function FloatingApp() {
                   className="dw-fl-quick-input"
                   value={quickText}
                   onChange={(e) => setQuickText(e.target.value)}
+                  onFocus={() => setInputFocused(true)}
+                  onBlur={() => setInputFocused(false)}
                   onKeyDown={(e) => {
                     if (e.key === "Escape") {
                       setQuickText("");
@@ -1835,6 +2080,8 @@ export function FloatingApp() {
                   className="dw-fl-quick-input"
                   value={quickText}
                   onChange={(e) => setQuickText(e.target.value)}
+                  onFocus={() => setInputFocused(true)}
+                  onBlur={() => setInputFocused(false)}
                   onKeyDown={(e) => {
                     if (e.key === "Escape") {
                       setQuickText("");
@@ -2088,6 +2335,8 @@ export function FloatingApp() {
           title={flState.view === "month-board" ? "拖动四边或四角可自由调整大月历大小" : "按住下拉可加长列表高度"}
           onPointerDown={handleResizePointerDown("bottom")}
         />
+
+        {renderDockOverlays(false, activeAccentHex)}
       </div>
     </div>
   );

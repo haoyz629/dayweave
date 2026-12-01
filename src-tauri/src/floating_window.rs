@@ -2,7 +2,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Mutex,
 };
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -18,9 +18,12 @@ pub const KEY_VISIBLE: &str = "ui.floating.visible";
 pub const KEY_VIEW: &str = "ui.floating.view";
 pub const KEY_LAST_EXPANDED_VIEW: &str = "ui.floating.last_expanded_view";
 pub const KEY_LAYER: &str = "ui.floating.layer";
+pub const KEY_THEME: &str = "ui.floating.theme";
 pub const KEY_OPACITY: &str = "ui.floating.opacity_v4";
 pub const KEY_HOVER_CLARIFY: &str = "ui.floating.hover_clarify";
 pub const KEY_LOCKED: &str = "ui.floating.locked";
+pub const KEY_EDGE_SNAP: &str = "ui.floating.edge_snap";
+pub const KEY_DOCKED_EDGE: &str = "ui.floating.docked_edge";
 pub const KEY_SHORTCUT: &str = "ui.floating.shortcut";
 pub const KEY_LAUNCH_ON_START: &str = "ui.floating.launch_on_start";
 pub const KEY_POS_X: &str = "ui.floating.pos_x";
@@ -30,6 +33,15 @@ pub const KEY_HEIGHT_MONTH_COMPACT: &str = "ui.floating.height_month_compact";
 pub const KEY_HEIGHT_MONTH_BOARD: &str = "ui.floating.height_month_board";
 pub const KEY_WIDTH_MONTH_BOARD: &str = "ui.floating.width_month_board";
 
+const DOCK_SNAP_THRESHOLD_LOGICAL: f64 = 24.0;
+const DOCK_PEEK_WIDTH_LOGICAL: f64 = 10.0;
+const DOCK_ANIM_DURATION_MS: u64 = 180;
+const DOCK_ANIM_FRAME_MS: u64 = 12;
+const DOCK_HOVER_EXPAND_MS: u64 = 90;
+const DOCK_LEAVE_COLLAPSE_MS: u64 = 420;
+const DOCK_WATCH_TICK_MS: u64 = 45;
+const DOCK_IDLE_TICK_MS: u64 = 240;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FloatingStateDto {
@@ -37,9 +49,13 @@ pub struct FloatingStateDto {
     pub view: String,
     pub last_expanded_view: String,
     pub layer: String,
+    pub theme: String,
     pub opacity: u8,
     pub hover_clarify: bool,
     pub locked: bool,
+    pub edge_snap: bool,
+    pub docked_edge: String,
+    pub dock_collapsed: bool,
     pub shortcut: String,
     pub launch_on_start: bool,
 }
@@ -58,6 +74,10 @@ struct DragSession {
     start_cursor_y: i32,
     start_win_x: i32,
     start_win_y: i32,
+    win_w_phys: i32,
+    win_h_phys: i32,
+    scale: f64,
+    edge_snap: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +123,22 @@ struct ResizeSession {
     work_bottom: i32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewHorizontalAnchor {
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewResizeAnchor {
+    pub horizontal: ViewHorizontalAnchor,
+    /// Left edge X (when `Left`) or right edge X (when `Right`) in physical pixels.
+    pub anchor_edge_x: i32,
+    /// Pre-clamp top Y in physical pixels so expanding near the bottom edge and
+    /// collapsing back restores the original vertical position.
+    pub origin_y: i32,
+}
+
 pub struct FloatingRuntime {
     hotkey_manager: Mutex<Option<HotkeyController>>,
     window_create_lock: Mutex<()>,
@@ -110,6 +146,14 @@ pub struct FloatingRuntime {
     pos_save_gen: AtomicU64,
     drag_session: Mutex<Option<DragSession>>,
     resize_session: Mutex<Option<ResizeSession>>,
+    view_anchor: Mutex<Option<ViewResizeAnchor>>,
+    dock_collapsed: AtomicBool,
+    dock_hold: AtomicBool,
+    dock_hold_seq: AtomicU64,
+    dock_anim_gen: AtomicU64,
+    dock_animating: AtomicBool,
+    dock_grace_until_ms: AtomicU64,
+    dock_watcher_started: AtomicBool,
 }
 
 impl FloatingRuntime {
@@ -121,8 +165,393 @@ impl FloatingRuntime {
             pos_save_gen: AtomicU64::new(0),
             drag_session: Mutex::new(None),
             resize_session: Mutex::new(None),
+            view_anchor: Mutex::new(None),
+            dock_collapsed: AtomicBool::new(false),
+            dock_hold: AtomicBool::new(false),
+            dock_hold_seq: AtomicU64::new(0),
+            dock_anim_gen: AtomicU64::new(0),
+            dock_animating: AtomicBool::new(false),
+            dock_grace_until_ms: AtomicU64::new(0),
+            dock_watcher_started: AtomicBool::new(false),
         }
     }
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn set_dock_grace(app: &AppHandle, duration_ms: u64) {
+    if let Some(rt) = app.try_state::<FloatingRuntime>() {
+        rt.dock_grace_until_ms
+            .store(now_epoch_ms().saturating_add(duration_ms), Ordering::Relaxed);
+    }
+}
+
+fn cancel_dock_animation(app: &AppHandle) -> u64 {
+    if let Some(rt) = app.try_state::<FloatingRuntime>() {
+        rt.dock_animating.store(false, Ordering::Relaxed);
+        rt.dock_anim_gen.fetch_add(1, Ordering::SeqCst) + 1
+    } else {
+        0
+    }
+}
+
+pub fn normalize_docked_edge(raw: &str) -> &'static str {
+    match raw {
+        "left" => "left",
+        "right" => "right",
+        "top" => "top",
+        _ => "none",
+    }
+}
+
+pub fn should_auto_hide_dock(edge_snap: bool, docked_edge: &str, _layer: &str) -> bool {
+    edge_snap && normalize_docked_edge(docked_edge) != "none"
+}
+
+pub fn detect_snap_edge(
+    x: i32,
+    y: i32,
+    w: i32,
+    work_rect: (i32, i32, i32, i32),
+    can_snap: (bool, bool, bool),
+    threshold: i32,
+) -> &'static str {
+    let (work_left, work_top, work_right, _) = work_rect;
+    let (can_left, can_right, can_top) = can_snap;
+    let candidates = [
+        ("left", can_left, x - work_left),
+        ("right", can_right, work_right - (x + w)),
+        ("top", can_top, y - work_top),
+    ];
+    let mut best: Option<(&'static str, i32)> = None;
+    for (edge, allowed, dist) in candidates {
+        if allowed && dist <= threshold {
+            if best.map(|(_, d)| dist < d).unwrap_or(true) {
+                best = Some((edge, dist));
+            }
+        }
+    }
+    best.map(|(edge, _)| edge).unwrap_or("none")
+}
+
+pub fn docked_expanded_pos(
+    edge: &str,
+    cur_x: i32,
+    cur_y: i32,
+    w: i32,
+    h: i32,
+    work_rect: (i32, i32, i32, i32),
+) -> Option<(i32, i32)> {
+    let (work_left, work_top, work_right, work_bottom) = work_rect;
+    let max_x = (work_right - w - 4).max(work_left + 4);
+    let max_y = (work_bottom - h - 4).max(work_top + 4);
+    match normalize_docked_edge(edge) {
+        "left" => Some((work_left, cur_y.clamp(work_top + 4, max_y))),
+        "right" => Some(((work_right - w).max(work_left), cur_y.clamp(work_top + 4, max_y))),
+        "top" => Some((cur_x.clamp(work_left + 4, max_x), work_top)),
+        _ => None,
+    }
+}
+
+pub fn docked_collapsed_pos(
+    edge: &str,
+    cur_x: i32,
+    cur_y: i32,
+    w: i32,
+    h: i32,
+    work_rect: (i32, i32, i32, i32),
+    peek_px: i32,
+) -> Option<(i32, i32)> {
+    let (work_left, work_top, work_right, work_bottom) = work_rect;
+    let max_x = (work_right - w - 4).max(work_left + 4);
+    let max_y = (work_bottom - h - 4).max(work_top + 4);
+    let peek_h = peek_px.clamp(4, w.max(4));
+    let peek_v = peek_px.clamp(4, h.max(4));
+    match normalize_docked_edge(edge) {
+        "left" => Some((work_left - w + peek_h, cur_y.clamp(work_top + 4, max_y))),
+        "right" => Some((work_right - peek_h, cur_y.clamp(work_top + 4, max_y))),
+        "top" => Some((cur_x.clamp(work_left + 4, max_x), work_top - h + peek_v)),
+        _ => None,
+    }
+}
+
+/// Choose or preserve the horizontal anchor edge and pre-clamp Y across view switches so
+/// switching between narrow (`today` / `month-compact` / `capsule`) and wide (`month-board`)
+/// views keeps the widget pinned to whichever screen side it occupies without drifting.
+pub fn resolve_view_anchor(
+    existing: Option<ViewResizeAnchor>,
+    cur_rect: (i32, i32, i32, i32),
+    work_rect: (i32, i32, i32, i32),
+    edge_snap: bool,
+    docked_edge: &str,
+) -> ViewResizeAnchor {
+    let (cur_x, cur_y, cur_w, _) = cur_rect;
+    let (work_left, work_top, work_right, _) = work_rect;
+    let edge = if edge_snap {
+        normalize_docked_edge(docked_edge)
+    } else {
+        "none"
+    };
+
+    match edge {
+        "left" => ViewResizeAnchor {
+            horizontal: ViewHorizontalAnchor::Left,
+            anchor_edge_x: work_left,
+            origin_y: existing.map(|a| a.origin_y).unwrap_or(cur_y),
+        },
+        "right" => ViewResizeAnchor {
+            horizontal: ViewHorizontalAnchor::Right,
+            anchor_edge_x: work_right,
+            origin_y: existing.map(|a| a.origin_y).unwrap_or(cur_y),
+        },
+        "top" => {
+            if let Some(prev) = existing {
+                ViewResizeAnchor {
+                    horizontal: prev.horizontal,
+                    anchor_edge_x: prev.anchor_edge_x,
+                    origin_y: work_top,
+                }
+            } else {
+                let win_center_2 = cur_x.saturating_mul(2).saturating_add(cur_w);
+                let work_mid_2 = work_left.saturating_add(work_right);
+                if win_center_2 >= work_mid_2 {
+                    ViewResizeAnchor {
+                        horizontal: ViewHorizontalAnchor::Right,
+                        anchor_edge_x: cur_x + cur_w,
+                        origin_y: work_top,
+                    }
+                } else {
+                    ViewResizeAnchor {
+                        horizontal: ViewHorizontalAnchor::Left,
+                        anchor_edge_x: cur_x,
+                        origin_y: work_top,
+                    }
+                }
+            }
+        }
+        _ => {
+            if let Some(prev) = existing {
+                prev
+            } else {
+                let win_center_2 = cur_x.saturating_mul(2).saturating_add(cur_w);
+                let work_mid_2 = work_left.saturating_add(work_right);
+                if win_center_2 >= work_mid_2 {
+                    ViewResizeAnchor {
+                        horizontal: ViewHorizontalAnchor::Right,
+                        anchor_edge_x: cur_x + cur_w,
+                        origin_y: cur_y,
+                    }
+                } else {
+                    ViewResizeAnchor {
+                        horizontal: ViewHorizontalAnchor::Left,
+                        anchor_edge_x: cur_x,
+                        origin_y: cur_y,
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Compute the target physical `(x, y)` for a view of size `(next_w, next_h)` given `anchor`,
+/// clamped strictly within `work_rect` so expanding never pushes the window onto a neighbor monitor.
+pub fn compute_view_resize_pos(
+    anchor: ViewResizeAnchor,
+    next_w: i32,
+    next_h: i32,
+    work_rect: (i32, i32, i32, i32),
+    edge_snap: bool,
+    docked_edge: &str,
+) -> (i32, i32) {
+    let (work_left, work_top, work_right, work_bottom) = work_rect;
+    let edge = if edge_snap {
+        normalize_docked_edge(docked_edge)
+    } else {
+        "none"
+    };
+    let desired_x = match anchor.horizontal {
+        ViewHorizontalAnchor::Left => anchor.anchor_edge_x,
+        ViewHorizontalAnchor::Right => anchor.anchor_edge_x - next_w,
+    };
+    match edge {
+        "left" => {
+            let max_y = (work_bottom - next_h - 4).max(work_top + 4);
+            (work_left, anchor.origin_y.clamp(work_top + 4, max_y))
+        }
+        "right" => {
+            let max_y = (work_bottom - next_h - 4).max(work_top + 4);
+            (
+                (work_right - next_w).max(work_left),
+                anchor.origin_y.clamp(work_top + 4, max_y),
+            )
+        }
+        "top" => {
+            let min_x = work_left + 4;
+            let max_x = (work_right - next_w - 4).max(min_x);
+            (desired_x.clamp(min_x, max_x), work_top)
+        }
+        _ => {
+            let min_x = work_left + 4;
+            let max_x = (work_right - next_w - 4).max(min_x);
+            let min_y = work_top + 4;
+            let max_y = (work_bottom - next_h - 4).max(min_y);
+            (desired_x.clamp(min_x, max_x), anchor.origin_y.clamp(min_y, max_y))
+        }
+    }
+}
+
+fn clear_view_anchor(app: &AppHandle) {
+    if let Some(rt) = app.try_state::<FloatingRuntime>() {
+        if let Ok(mut guard) = rt.view_anchor.lock() {
+            *guard = None;
+        }
+    }
+}
+
+pub fn cursor_in_dock_trigger(
+    edge: &str,
+    cx: i32,
+    cy: i32,
+    win_rect: (i32, i32, i32, i32),
+    work_rect: (i32, i32, i32, i32),
+) -> bool {
+    let (win_left, win_top, win_right, win_bottom) = win_rect;
+    let (work_left, work_top, work_right, _) = work_rect;
+    match normalize_docked_edge(edge) {
+        "left" => cy >= win_top - 4 && cy <= win_bottom + 4 && cx >= work_left - 2 && cx <= win_right + 2,
+        "right" => cy >= win_top - 4 && cy <= win_bottom + 4 && cx >= win_left - 2 && cx <= work_right + 2,
+        "top" => cx >= win_left - 4 && cx <= win_right + 4 && cy >= work_top - 2 && cy <= win_bottom + 2,
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockWatchAction {
+    None,
+    Collapse,
+    Expand,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DockWatchTimers {
+    pub hover_ms: u64,
+    pub leave_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DockWatchInput {
+    pub animating: bool,
+    pub collapsed: bool,
+    pub held: bool,
+    pub in_grace: bool,
+    pub in_safe_zone: bool,
+    pub in_trigger: bool,
+}
+
+/// Pure decision step for the side-dock watcher. Returns the action to perform and a short
+/// reason tag (used for diagnostics so "why it did not collapse" is always explainable).
+pub fn dock_watch_step(
+    input: DockWatchInput,
+    timers: &mut DockWatchTimers,
+    tick_ms: u64,
+) -> (DockWatchAction, &'static str) {
+    if input.animating {
+        timers.hover_ms = 0;
+        timers.leave_ms = 0;
+        return (DockWatchAction::None, "animating");
+    }
+
+    if input.collapsed {
+        timers.leave_ms = 0;
+        if input.in_trigger {
+            timers.hover_ms = timers.hover_ms.saturating_add(tick_ms);
+            if timers.hover_ms >= DOCK_HOVER_EXPAND_MS {
+                timers.hover_ms = 0;
+                return (DockWatchAction::Expand, "hover-expand");
+            }
+            return (DockWatchAction::None, "hovering-edge");
+        }
+        timers.hover_ms = 0;
+        return (DockWatchAction::None, "collapsed-idle");
+    }
+
+    timers.hover_ms = 0;
+    if input.held {
+        timers.leave_ms = 0;
+        return (DockWatchAction::None, "held-open");
+    }
+    if input.in_grace {
+        timers.leave_ms = 0;
+        return (DockWatchAction::None, "grace-period");
+    }
+    if input.in_safe_zone {
+        timers.leave_ms = 0;
+        return (DockWatchAction::None, "cursor-inside");
+    }
+    timers.leave_ms = timers.leave_ms.saturating_add(tick_ms);
+    if timers.leave_ms >= DOCK_LEAVE_COLLAPSE_MS {
+        timers.leave_ms = 0;
+        return (DockWatchAction::Collapse, "leave-collapse");
+    }
+    (DockWatchAction::None, "leaving")
+}
+
+/// Apply an async `dock_hold` update only if `seq` is at least as new as the last applied seq.
+pub fn update_dock_hold_sequenced(rt: &FloatingRuntime, hold: bool, seq: u64) -> bool {
+    let mut prev = rt.dock_hold_seq.load(Ordering::SeqCst);
+    loop {
+        if seq != 0 && seq < prev {
+            return false;
+        }
+        match rt.dock_hold_seq.compare_exchange_weak(
+            prev,
+            seq.max(prev),
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            Ok(_) => {
+                rt.dock_hold.store(hold, Ordering::SeqCst);
+                return true;
+            }
+            Err(actual) => prev = actual,
+        }
+    }
+}
+
+/// Append a diagnostic line to `<app_local_data>/floating-dock.log` (size capped, best effort).
+fn dock_debug_log(app: &AppHandle, msg: &str) {
+    use std::io::Write;
+    let Ok(dir) = app.path().app_local_data_dir() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("floating-dock.log");
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.len() > 200_000 {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(file, "{} {}", now_epoch_ms(), msg);
+    }
+}
+
+pub fn cursor_in_expanded_safe_zone(
+    cx: i32,
+    cy: i32,
+    win_rect: (i32, i32, i32, i32),
+    pad: i32,
+) -> bool {
+    let (win_left, win_top, win_right, win_bottom) = win_rect;
+    cx >= win_left - pad
+        && cx <= win_right + pad
+        && cy >= win_top - pad
+        && cy <= win_bottom + pad
 }
 
 pub fn normalize_view(raw: &str) -> &'static str {
@@ -149,8 +578,30 @@ pub fn normalize_layer(raw: &str) -> &'static str {
     }
 }
 
+pub fn normalize_theme(raw: &str) -> &'static str {
+    match raw {
+        "dark" => "dark",
+        _ => "light",
+    }
+}
+
 pub fn clamp_opacity(val: i32) -> u8 {
     val.clamp(0, 75) as u8
+}
+
+pub fn acrylic_tint_and_alpha(opacity: u8, theme: &str) -> (u8, u8, u8, u8) {
+    let clamped = clamp_opacity(i32::from(opacity));
+    if normalize_theme(theme) == "dark" {
+        let alpha = (72.0 + (f32::from(clamped) / 75.0) * 148.0)
+            .round()
+            .clamp(72.0, 220.0) as u8;
+        (15, 20, 28, alpha)
+    } else {
+        let alpha = ((f32::from(clamped) / 100.0) * 255.0)
+            .round()
+            .clamp(1.0, 200.0) as u8;
+        (248, 251, 255, alpha)
+    }
 }
 
 pub fn height_bounds_for_view(view: &str) -> (f64, f64, f64) {
@@ -240,9 +691,12 @@ pub fn read_state(app: &AppHandle) -> FloatingStateDto {
     let mut view = "today".to_string();
     let mut last_expanded_view = "today".to_string();
     let mut layer = "top".to_string();
+    let mut theme = "light".to_string();
     let mut opacity: u8 = 16;
     let mut hover_clarify = true;
     let mut locked = false;
+    let mut edge_snap = true;
+    let mut docked_edge = "none".to_string();
     let mut shortcut = DEFAULT_SHORTCUT.to_string();
     let mut launch_on_start = false;
 
@@ -262,6 +716,9 @@ pub fn read_state(app: &AppHandle) -> FloatingStateDto {
             if let Ok(Some(v)) = db.get_ui_setting(KEY_LAYER) {
                 layer = normalize_layer(&v).to_string();
             }
+            if let Ok(Some(v)) = db.get_ui_setting(KEY_THEME) {
+                theme = normalize_theme(&v).to_string();
+            }
             if let Ok(Some(v)) = db.get_ui_setting(KEY_OPACITY) {
                 if let Ok(n) = v.parse::<i32>() {
                     opacity = clamp_opacity(n);
@@ -273,6 +730,12 @@ pub fn read_state(app: &AppHandle) -> FloatingStateDto {
             if let Ok(Some(v)) = db.get_ui_setting(KEY_LOCKED) {
                 locked = v == "true";
             }
+            if let Ok(Some(v)) = db.get_ui_setting(KEY_EDGE_SNAP) {
+                edge_snap = v != "false";
+            }
+            if let Ok(Some(v)) = db.get_ui_setting(KEY_DOCKED_EDGE) {
+                docked_edge = normalize_docked_edge(&v).to_string();
+            }
             if let Ok(Some(v)) = db.get_ui_setting(KEY_SHORTCUT) {
                 shortcut = v;
             }
@@ -282,20 +745,36 @@ pub fn read_state(app: &AppHandle) -> FloatingStateDto {
         }
     }
 
+    if !edge_snap {
+        docked_edge = "none".to_string();
+    }
+
     if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
         if let Ok(is_vis) = win.is_visible() {
             visible = is_vis;
         }
     }
 
+    let dock_collapsed = if should_auto_hide_dock(edge_snap, &docked_edge, &layer) && visible {
+        app.try_state::<FloatingRuntime>()
+            .map(|rt| rt.dock_collapsed.load(Ordering::Relaxed))
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
     FloatingStateDto {
         visible,
         view,
         last_expanded_view,
         layer,
+        theme,
         opacity,
         hover_clarify,
         locked,
+        edge_snap,
+        docked_edge,
+        dock_collapsed,
         shortcut,
         launch_on_start,
     }
@@ -325,6 +804,9 @@ pub fn save_window_position(app: &AppHandle, x: i32, y: i32) {
     if x < -10000 || y < -10000 {
         return;
     }
+    if let Some(runtime) = app.try_state::<FloatingRuntime>() {
+        runtime.pos_save_gen.fetch_add(1, Ordering::SeqCst);
+    }
     let _ = write_setting(app, KEY_POS_X, &x.to_string());
     let _ = write_setting(app, KEY_POS_Y, &y.to_string());
 }
@@ -336,12 +818,22 @@ pub fn save_window_position_debounced(app: &AppHandle, x: i32, y: i32) {
     let Some(runtime) = app.try_state::<FloatingRuntime>() else {
         return;
     };
+    if runtime.dock_collapsed.load(Ordering::Relaxed)
+        || runtime.dock_animating.load(Ordering::Relaxed)
+        || runtime.drag_session.lock().ok().map(|g| g.is_some()).unwrap_or(false)
+        || runtime.resize_session.lock().ok().map(|g| g.is_some()).unwrap_or(false)
+    {
+        return;
+    }
     let next_gen = runtime.pos_save_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         std::thread::sleep(Duration::from_millis(280));
         if let Some(rt) = app_clone.try_state::<FloatingRuntime>() {
-            if rt.pos_save_gen.load(Ordering::SeqCst) == next_gen {
+            if rt.pos_save_gen.load(Ordering::SeqCst) == next_gen
+                && !rt.dock_collapsed.load(Ordering::Relaxed)
+                && !rt.dock_animating.load(Ordering::Relaxed)
+            {
                 save_window_position(&app_clone, x, y);
             }
         }
@@ -351,6 +843,267 @@ pub fn save_window_position_debounced(app: &AppHandle, x: i32, y: i32) {
 pub fn emit_floating_state(app: &AppHandle) {
     let snapshot = read_state(app);
     let _ = app.emit("floating-state-updated", &snapshot);
+}
+
+fn monitor_work_rect_for_window(win: &WebviewWindow, docked_edge: &str) -> Option<(i32, i32, i32, i32)> {
+    let (left, top, right, bottom) = get_window_rect(win).or_else(|| {
+        let pos = win.outer_position().ok()?;
+        let size = win.outer_size().ok()?;
+        Some((pos.x, pos.y, pos.x + size.width as i32, pos.y + size.height as i32))
+    })?;
+    let w = (right - left).max(1);
+    let h = (bottom - top).max(1);
+    let (probe_x, probe_y) = match normalize_docked_edge(docked_edge) {
+        "left" => (right - 2, top + (h / 2).max(16)),
+        "right" => (left + 2, top + (h / 2).max(16)),
+        "top" => (left + w / 2, bottom - 2),
+        _ => (left + w / 2, top + (h / 2).max(16)),
+    };
+    Some(monitor_work_rect(probe_x, probe_y))
+}
+
+struct DockAnimGuard {
+    app: AppHandle,
+    my_gen: u64,
+}
+
+impl Drop for DockAnimGuard {
+    fn drop(&mut self) {
+        if let Some(rt) = self.app.try_state::<FloatingRuntime>() {
+            if rt.dock_anim_gen.load(Ordering::SeqCst) == self.my_gen {
+                rt.dock_animating.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+fn animate_window_pos_to(
+    app: &AppHandle,
+    win: &WebviewWindow,
+    target_x: i32,
+    target_y: i32,
+    next_collapsed: bool,
+    duration_ms: u64,
+) {
+    let Some(runtime) = app.try_state::<FloatingRuntime>() else {
+        return;
+    };
+    let my_gen = cancel_dock_animation(app);
+    runtime.dock_collapsed.store(next_collapsed, Ordering::SeqCst);
+    emit_floating_state(app);
+
+    let start_pos = get_window_rect(win)
+        .map(|(l, t, _, _)| (l, t))
+        .or_else(|| win.outer_position().ok().map(|p| (p.x, p.y)));
+    let Some((start_x, start_y)) = start_pos else {
+        move_window_direct(win, target_x, target_y);
+        return;
+    };
+    if (start_x - target_x).abs() <= 1 && (start_y - target_y).abs() <= 1 {
+        move_window_direct(win, target_x, target_y);
+        return;
+    }
+
+    let Some(hwnd_raw) = window_hwnd_raw(win) else {
+        move_window_direct(win, target_x, target_y);
+        return;
+    };
+
+    runtime.dock_animating.store(true, Ordering::SeqCst);
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = DockAnimGuard {
+            app: app_clone.clone(),
+            my_gen,
+        };
+        let steps = (duration_ms / DOCK_ANIM_FRAME_MS).max(1);
+        for step in 1..=steps {
+            std::thread::sleep(Duration::from_millis(DOCK_ANIM_FRAME_MS));
+            let Some(rt) = app_clone.try_state::<FloatingRuntime>() else {
+                return;
+            };
+            if rt.dock_anim_gen.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
+            let t = (step as f64 / steps as f64).clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - t).powi(3);
+            let cur_x = start_x + ((target_x - start_x) as f64 * eased).round() as i32;
+            let cur_y = start_y + ((target_y - start_y) as f64 * eased).round() as i32;
+            move_window_hwnd_async(hwnd_raw, cur_x, cur_y);
+        }
+        if let Some(rt) = app_clone.try_state::<FloatingRuntime>() {
+            if rt.dock_anim_gen.load(Ordering::SeqCst) == my_gen {
+                move_window_hwnd_async(hwnd_raw, target_x, target_y);
+                if !next_collapsed {
+                    set_dock_grace(&app_clone, 360);
+                }
+            }
+        }
+    });
+}
+
+fn trigger_dock_collapse(app: &AppHandle, collapse: bool, duration_ms: u64) {
+    let state = read_state(app);
+    if !state.visible {
+        return;
+    }
+    let Some(win) = app.get_webview_window(FLOATING_LABEL) else {
+        return;
+    };
+    let edge = normalize_docked_edge(&state.docked_edge);
+    if collapse && !should_auto_hide_dock(state.edge_snap, edge, &state.layer) {
+        return;
+    }
+    let Some((win_left, win_top, win_right, win_bottom)) = get_window_rect(&win).or_else(|| {
+        let p = win.outer_position().ok()?;
+        let s = win.outer_size().ok()?;
+        Some((p.x, p.y, p.x + s.width as i32, p.y + s.height as i32))
+    }) else {
+        return;
+    };
+    let Some(work_rect) = monitor_work_rect_for_window(&win, edge) else {
+        return;
+    };
+    let w = (win_right - win_left).max(1);
+    let h = (win_bottom - win_top).max(1);
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let peek_px = (DOCK_PEEK_WIDTH_LOGICAL * scale).round() as i32;
+
+    let (target_x, target_y) = if collapse {
+        let Some(pos) = docked_collapsed_pos(edge, win_left, win_top, w, h, work_rect, peek_px) else {
+            return;
+        };
+        pos
+    } else if let Some(pos) = docked_expanded_pos(edge, win_left, win_top, w, h, work_rect) {
+        save_window_position(app, pos.0, pos.1);
+        pos
+    } else {
+        let clamped = clamp_to_monitor_work_area(win_left, win_top, w, h);
+        save_window_position(app, clamped.0, clamped.1);
+        clamped
+    };
+
+    animate_window_pos_to(app, &win, target_x, target_y, collapse, duration_ms);
+}
+
+/// One watcher iteration. Returns how long to sleep before the next one, or `None` to stop.
+fn dock_watch_tick(
+    app: &AppHandle,
+    timers: &mut DockWatchTimers,
+    last_reason: &mut &'static str,
+) -> Option<u64> {
+    let mut note = |reason: &'static str, detail: String| {
+        if *last_reason != reason {
+            *last_reason = reason;
+            dock_debug_log(app, &format!("{reason} {detail}"));
+        }
+    };
+
+    let state = read_state(app);
+    if !state.visible || !should_auto_hide_dock(state.edge_snap, &state.docked_edge, &state.layer) {
+        *timers = DockWatchTimers::default();
+        note(
+            "inactive",
+            format!(
+                "visible={} edge_snap={} edge={} layer={}",
+                state.visible, state.edge_snap, state.docked_edge, state.layer
+            ),
+        );
+        return Some(DOCK_IDLE_TICK_MS);
+    }
+
+    let rt = app.try_state::<FloatingRuntime>()?;
+    let busy = rt.drag_session.lock().ok().map(|g| g.is_some()).unwrap_or(false)
+        || rt.resize_session.lock().ok().map(|g| g.is_some()).unwrap_or(false);
+    if busy {
+        *timers = DockWatchTimers::default();
+        note("busy", "drag/resize session active".to_string());
+        return Some(DOCK_WATCH_TICK_MS);
+    }
+
+    let Some(win) = app.get_webview_window(FLOATING_LABEL) else {
+        return Some(DOCK_IDLE_TICK_MS);
+    };
+    let (Some((cx, cy)), Some(win_rect), Some(work_rect)) = (
+        get_cursor_pos(),
+        get_window_rect(&win),
+        monitor_work_rect_for_window(&win, &state.docked_edge),
+    ) else {
+        note("no-geometry", "cursor/window geometry unavailable".to_string());
+        return Some(DOCK_WATCH_TICK_MS);
+    };
+
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let safe_pad = (10.0 * scale).round() as i32;
+    let input = DockWatchInput {
+        animating: rt.dock_animating.load(Ordering::Relaxed),
+        collapsed: rt.dock_collapsed.load(Ordering::Relaxed),
+        held: rt.dock_hold.load(Ordering::Relaxed),
+        in_grace: now_epoch_ms() < rt.dock_grace_until_ms.load(Ordering::Relaxed),
+        in_safe_zone: cursor_in_expanded_safe_zone(cx, cy, win_rect, safe_pad),
+        in_trigger: cursor_in_dock_trigger(&state.docked_edge, cx, cy, win_rect, work_rect),
+    };
+    let (action, reason) = dock_watch_step(input, timers, DOCK_WATCH_TICK_MS);
+    note(
+        reason,
+        format!(
+            "collapsed={} held={} grace={} safe={} trigger={} cursor=({cx},{cy}) win={win_rect:?} work={work_rect:?}",
+            input.collapsed, input.held, input.in_grace, input.in_safe_zone, input.in_trigger
+        ),
+    );
+    match action {
+        DockWatchAction::Collapse => trigger_dock_collapse(app, true, DOCK_ANIM_DURATION_MS),
+        DockWatchAction::Expand => {
+            set_dock_grace(app, 360);
+            trigger_dock_collapse(app, false, DOCK_ANIM_DURATION_MS);
+        }
+        DockWatchAction::None => {}
+    }
+    Some(DOCK_WATCH_TICK_MS)
+}
+
+fn ensure_dock_watcher(app: &AppHandle) {
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        return;
+    }
+
+    #[cfg(windows)]
+    {
+        let Some(runtime) = app.try_state::<FloatingRuntime>() else {
+            return;
+        };
+        if runtime.dock_watcher_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let app_clone = app.clone();
+        std::thread::spawn(move || {
+            let mut timers = DockWatchTimers::default();
+            let mut last_reason: &'static str = "";
+            dock_debug_log(&app_clone, "watcher started");
+
+            loop {
+                // A panic in one iteration must never silently kill auto-collapse for the session.
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    dock_watch_tick(&app_clone, &mut timers, &mut last_reason)
+                }));
+                match outcome {
+                    Ok(Some(sleep_ms)) => std::thread::sleep(Duration::from_millis(sleep_ms)),
+                    Ok(None) => break,
+                    Err(_) => {
+                        dock_debug_log(&app_clone, "watcher iteration panicked; continuing");
+                        timers = DockWatchTimers::default();
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                }
+            }
+            dock_debug_log(&app_clone, "watcher stopped");
+            if let Some(rt) = app_clone.try_state::<FloatingRuntime>() {
+                rt.dock_watcher_started.store(false, Ordering::SeqCst);
+            }
+        });
+    }
 }
 
 pub fn ensure_floating_window(app: &AppHandle) -> Result<WebviewWindow, String> {
@@ -386,8 +1139,8 @@ pub fn ensure_floating_window(app: &AppHandle) -> Result<WebviewWindow, String> 
     .build()
     .map_err(|e| format!("创建桌面浮窗失败：{e}"))?;
 
-    position_window_safely(app, &window, read_saved_position(app));
-    apply_native_backdrop(&window, state.opacity);
+    position_window_safely(app, &window, read_saved_position(app), None);
+    apply_native_backdrop(&window, state.opacity, &state.theme);
     apply_layer_to_window(&window, &state.layer);
     Ok(window)
 }
@@ -400,9 +1153,14 @@ pub fn initialize_on_startup(app: &AppHandle) {
     let state = read_state(app);
     // Register configured global shortcut (best effort on startup)
     let _ = register_global_shortcut(app, &state.shortcut);
+    ensure_dock_watcher(app);
 
     if should_show_floating_on_startup(state.launch_on_start) {
         if let Ok(win) = ensure_floating_window(app) {
+            if let Some(rt) = app.try_state::<FloatingRuntime>() {
+                rt.dock_collapsed.store(false, Ordering::SeqCst);
+            }
+            set_dock_grace(app, 1800);
             let _ = win.show();
             apply_layer_to_window(&win, &state.layer);
             let _ = write_setting(app, KEY_VISIBLE, "true");
@@ -416,19 +1174,29 @@ pub fn initialize_on_startup(app: &AppHandle) {
 }
 
 pub fn set_visible(app: &AppHandle, visible: bool) -> Result<FloatingStateDto, String> {
+    cancel_dock_animation(app);
     if visible {
+        ensure_dock_watcher(app);
         let win = ensure_floating_window(app)?;
         let state = read_state(app);
         let runtime = app.state::<FloatingRuntime>();
+        runtime.dock_collapsed.store(false, Ordering::SeqCst);
         let cap_open = runtime.capsule_quick_open.load(Ordering::Relaxed);
         let (w, h) = logical_size_for_view(app, &state.view, cap_open);
-        let _ = win.set_size(LogicalSize::new(w, h));
-        position_window_safely(app, &win, read_saved_position(app));
+        let scale = win.scale_factor().unwrap_or(1.0);
+        let w_phys = (w * scale).round() as i32;
+        let h_phys = (h * scale).round() as i32;
+        position_window_safely(app, &win, read_saved_position(app), Some((w_phys, h_phys, w, h)));
+        set_dock_grace(app, 1500);
         let _ = win.show();
-        apply_native_backdrop(&win, state.opacity);
+        apply_native_backdrop(&win, state.opacity, &state.theme);
         apply_layer_to_window(&win, &state.layer);
         let _ = win.set_focus();
     } else if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+        if let Some(runtime) = app.try_state::<FloatingRuntime>() {
+            runtime.dock_collapsed.store(false, Ordering::SeqCst);
+            runtime.dock_hold.store(false, Ordering::SeqCst);
+        }
         let _ = win.hide();
     }
     write_setting(app, KEY_VISIBLE, if visible { "true" } else { "false" })?;
@@ -458,7 +1226,7 @@ pub fn set_view(app: &AppHandle, view: &str) -> Result<FloatingStateDto, String>
         runtime.capsule_quick_open.store(false, Ordering::Relaxed);
     }
     if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
-        resize_anchoring_top_right(app, &win, normalized, runtime.capsule_quick_open.load(Ordering::Relaxed));
+        resize_preserving_anchor(app, &win, normalized, runtime.capsule_quick_open.load(Ordering::Relaxed));
     }
     let next = read_state(app);
     emit_floating_state(app);
@@ -471,7 +1239,7 @@ pub fn set_capsule_quick_open(app: &AppHandle, open: bool) -> Result<(), String>
     let state = read_state(app);
     if state.view == "capsule" {
         if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
-            resize_anchoring_top_right(app, &win, "capsule", open);
+            resize_preserving_anchor(app, &win, "capsule", open);
         }
     }
     if !open && state.layer == "desktop" {
@@ -488,6 +1256,8 @@ pub fn set_layer(app: &AppHandle, layer: &str) -> Result<FloatingStateDto, Strin
     if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
         apply_layer_to_window(&win, normalized);
     }
+    set_dock_grace(app, 900);
+    ensure_dock_watcher(app);
     let next = read_state(app);
     emit_floating_state(app);
     Ok(next)
@@ -500,6 +1270,77 @@ pub fn set_locked(app: &AppHandle, locked: bool) -> Result<FloatingStateDto, Str
     Ok(next)
 }
 
+pub fn set_edge_snap(app: &AppHandle, enabled: bool) -> Result<FloatingStateDto, String> {
+    write_setting(app, KEY_EDGE_SNAP, if enabled { "true" } else { "false" })?;
+    clear_view_anchor(app);
+    if !enabled {
+        let was_collapsed = app
+            .try_state::<FloatingRuntime>()
+            .map(|rt| rt.dock_collapsed.load(Ordering::Relaxed))
+            .unwrap_or(false);
+        let prev_edge = app
+            .try_state::<AppState>()
+            .and_then(|s| s.database.lock().ok()?.get_ui_setting(KEY_DOCKED_EDGE).ok().flatten())
+            .unwrap_or_default();
+        let _ = write_setting(app, KEY_DOCKED_EDGE, "");
+        if was_collapsed {
+            if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+                if let (Ok(pos), Ok(size), Some((work_left, work_top, work_right, work_bottom))) = (
+                    win.outer_position(),
+                    win.outer_size(),
+                    monitor_work_rect_for_window(&win, &prev_edge),
+                ) {
+                    let w = size.width as i32;
+                    let h = size.height as i32;
+                    let (safe_x, safe_y) = match normalize_docked_edge(&prev_edge) {
+                        "left" => (
+                            work_left + 4,
+                            pos.y.clamp(work_top + 4, (work_bottom - h - 4).max(work_top + 4)),
+                        ),
+                        "right" => (
+                            (work_right - w - 4).max(work_left + 4),
+                            pos.y.clamp(work_top + 4, (work_bottom - h - 4).max(work_top + 4)),
+                        ),
+                        "top" => (
+                            pos.x.clamp(work_left + 4, (work_right - w - 4).max(work_left + 4)),
+                            work_top + 4,
+                        ),
+                        _ => clamp_to_monitor_work_area(pos.x, pos.y, w, h),
+                    };
+                    save_window_position(app, safe_x, safe_y);
+                    animate_window_pos_to(app, &win, safe_x, safe_y, false, DOCK_ANIM_DURATION_MS);
+                }
+            }
+        } else if let Some(rt) = app.try_state::<FloatingRuntime>() {
+            cancel_dock_animation(app);
+            rt.dock_collapsed.store(false, Ordering::SeqCst);
+        }
+    } else {
+        ensure_dock_watcher(app);
+    }
+    let next = read_state(app);
+    emit_floating_state(app);
+    Ok(next)
+}
+
+pub fn set_dock_hold(app: &AppHandle, hold: bool, seq: u64) -> Result<(), String> {
+    if let Some(rt) = app.try_state::<FloatingRuntime>() {
+        if update_dock_hold_sequenced(&rt, hold, seq) && hold {
+            set_dock_grace(app, 420);
+        }
+    }
+    Ok(())
+}
+
+pub fn expand_dock(app: &AppHandle) -> Result<FloatingStateDto, String> {
+    let state = read_state(app);
+    if state.dock_collapsed {
+        set_dock_grace(app, 900);
+        trigger_dock_collapse(app, false, DOCK_ANIM_DURATION_MS);
+    }
+    Ok(read_state(app))
+}
+
 pub fn set_appearance(
     app: &AppHandle,
     opacity: u8,
@@ -508,10 +1349,21 @@ pub fn set_appearance(
     let clamped = clamp_opacity(i32::from(opacity));
     write_setting(app, KEY_OPACITY, &clamped.to_string())?;
     write_setting(app, KEY_HOVER_CLARIFY, if hover_clarify { "true" } else { "false" })?;
-    if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
-        apply_native_backdrop(&win, clamped);
-    }
     let next = read_state(app);
+    if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+        apply_native_backdrop(&win, clamped, &next.theme);
+    }
+    emit_floating_state(app);
+    Ok(next)
+}
+
+pub fn set_theme(app: &AppHandle, theme: &str) -> Result<FloatingStateDto, String> {
+    let normalized = normalize_theme(theme);
+    write_setting(app, KEY_THEME, normalized)?;
+    let next = read_state(app);
+    if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+        apply_native_backdrop(&win, next.opacity, normalized);
+    }
     emit_floating_state(app);
     Ok(next)
 }
@@ -524,8 +1376,15 @@ pub fn set_launch_on_start(app: &AppHandle, enabled: bool) -> Result<FloatingSta
 }
 
 pub fn reset_position(app: &AppHandle) -> Result<FloatingStateDto, String> {
+    cancel_dock_animation(app);
+    clear_view_anchor(app);
+    let _ = write_setting(app, KEY_DOCKED_EDGE, "");
+    if let Some(rt) = app.try_state::<FloatingRuntime>() {
+        rt.dock_collapsed.store(false, Ordering::SeqCst);
+        rt.dock_hold.store(false, Ordering::SeqCst);
+    }
     let win = ensure_floating_window(app)?;
-    position_window_safely(app, &win, None);
+    position_window_safely(app, &win, None, None);
     if !win.is_visible().unwrap_or(false) {
         let _ = win.show();
         let _ = write_setting(app, KEY_VISIBLE, "true");
@@ -542,18 +1401,24 @@ pub fn trigger_quick_capture(app: &AppHandle) {
         return;
     };
     let runtime = app.state::<FloatingRuntime>();
+    let was_collapsed = runtime.dock_collapsed.load(Ordering::Relaxed);
     if state.view == "capsule" {
         runtime.capsule_quick_open.store(true, Ordering::Relaxed);
-        resize_anchoring_top_right(app, &win, "capsule", true);
+        resize_preserving_anchor(app, &win, "capsule", true);
     } else if state.view == "month-board" {
         let _ = write_setting(app, KEY_VIEW, "today");
-        resize_anchoring_top_right(app, &win, "today", false);
+        resize_preserving_anchor(app, &win, "today", false);
+    } else if was_collapsed {
+        set_dock_grace(app, 1200);
+        trigger_dock_collapse(app, false, DOCK_ANIM_DURATION_MS);
     }
     if !win.is_visible().unwrap_or(false) {
-        position_window_safely(app, &win, read_saved_position(app));
+        runtime.dock_collapsed.store(false, Ordering::SeqCst);
+        position_window_safely(app, &win, read_saved_position(app), None);
         let _ = win.show();
         let _ = write_setting(app, KEY_VISIBLE, "true");
     }
+    set_dock_grace(app, 1200);
     // Temporarily lift above normal windows if pinned to desktop so user can type right away
     lift_for_quick_capture(&win, &state.layer);
     let _ = win.set_focus();
@@ -608,60 +1473,102 @@ pub fn begin_drag(app: &AppHandle) -> Result<(), String> {
     let Some((cx, cy)) = get_cursor_pos() else {
         return Ok(());
     };
-    let pos = win.outer_position().map_err(|e| e.to_string())?;
+    cancel_dock_animation(app);
+    clear_view_anchor(app);
     let runtime = app.state::<FloatingRuntime>();
+    runtime.dock_collapsed.store(false, Ordering::SeqCst);
+
+    let pos = win.outer_position().map_err(|e| e.to_string())?;
+    let size = win.outer_size().map_err(|e| e.to_string())?;
+    let scale = win.scale_factor().unwrap_or(1.0);
     if let Ok(mut guard) = runtime.drag_session.lock() {
         *guard = Some(DragSession {
             start_cursor_x: cx,
             start_cursor_y: cy,
             start_win_x: pos.x,
             start_win_y: pos.y,
+            win_w_phys: size.width as i32,
+            win_h_phys: size.height as i32,
+            scale,
+            edge_snap: state.edge_snap,
         });
     }
     Ok(())
 }
 
-pub fn update_drag(app: &AppHandle) -> Result<(), String> {
+pub fn update_drag(app: &AppHandle) -> Result<String, String> {
     let runtime = app.state::<FloatingRuntime>();
     let session = runtime.drag_session.lock().ok().and_then(|g| *g);
     let Some(session) = session else {
-        return Ok(());
+        return Ok("none".to_string());
     };
     let Some(win) = app.get_webview_window(FLOATING_LABEL) else {
-        return Ok(());
+        return Ok("none".to_string());
     };
     let Some((cx, cy)) = get_cursor_pos() else {
-        return Ok(());
+        return Ok("none".to_string());
     };
     let next_x = session.start_win_x + (cx - session.start_cursor_x);
     let next_y = session.start_win_y + (cy - session.start_cursor_y);
     move_window_direct(&win, next_x, next_y);
-    Ok(())
+
+    if !session.edge_snap {
+        return Ok("none".to_string());
+    }
+    let (mon_rect, work_rect) = monitor_rect_and_work(cx, cy);
+    let mid_x = next_x + session.win_w_phys / 2;
+    let mid_y = next_y + session.win_h_phys / 2;
+    let can_snap = can_snap_outer_edges(mon_rect, mid_x, mid_y);
+    let threshold = (DOCK_SNAP_THRESHOLD_LOGICAL * session.scale).round() as i32;
+    let preview = detect_snap_edge(next_x, next_y, session.win_w_phys, work_rect, can_snap, threshold);
+    Ok(preview.to_string())
 }
 
 pub fn end_drag(app: &AppHandle) -> Result<(), String> {
+    clear_view_anchor(app);
     let runtime = app.state::<FloatingRuntime>();
-    let had_session = runtime
+    let session = runtime
         .drag_session
         .lock()
         .ok()
-        .and_then(|mut g| g.take())
-        .is_some();
-    if !had_session {
+        .and_then(|mut g| g.take());
+    let Some(session) = session else {
         return Ok(());
-    }
+    };
     if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
         if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
-            let clamped = clamp_to_monitor_work_area(
-                pos.x,
-                pos.y,
-                size.width as i32,
-                size.height as i32,
-            );
-            if clamped.0 != pos.x || clamped.1 != pos.y {
-                move_window_direct(&win, clamped.0, clamped.1);
+            let w = size.width as i32;
+            let h = size.height as i32;
+            let (probe_x, probe_y) = get_cursor_pos().unwrap_or((pos.x + w / 2, pos.y + 24));
+            let (mon_rect, work_rect) = monitor_rect_and_work(probe_x, probe_y);
+
+            let snap_edge = if session.edge_snap {
+                let can_snap = can_snap_outer_edges(mon_rect, pos.x + w / 2, pos.y + h / 2);
+                let threshold = (DOCK_SNAP_THRESHOLD_LOGICAL * session.scale).round() as i32;
+                detect_snap_edge(pos.x, pos.y, w, work_rect, can_snap, threshold)
+            } else {
+                "none"
+            };
+
+            if snap_edge != "none" {
+                let (target_x, target_y) =
+                    docked_expanded_pos(snap_edge, pos.x, pos.y, w, h, work_rect)
+                        .unwrap_or((work_rect.0, work_rect.1));
+                let _ = write_setting(app, KEY_DOCKED_EDGE, snap_edge);
+                save_window_position(app, target_x, target_y);
+                set_dock_grace(app, 700);
+                ensure_dock_watcher(app);
+                animate_window_pos_to(app, &win, target_x, target_y, false, 120);
+            } else {
+                let _ = write_setting(app, KEY_DOCKED_EDGE, "");
+                runtime.dock_collapsed.store(false, Ordering::SeqCst);
+                let clamped = clamp_to_monitor_work_area(pos.x, pos.y, w, h);
+                if clamped.0 != pos.x || clamped.1 != pos.y {
+                    move_window_direct(&win, clamped.0, clamped.1);
+                }
+                save_window_position(app, clamped.0, clamped.1);
+                emit_floating_state(app);
             }
-            save_window_position(app, clamped.0, clamped.1);
         }
     }
     Ok(())
@@ -686,6 +1593,7 @@ pub fn begin_resize(app: &AppHandle, edge: &str) -> Result<(), String> {
     let Some((cx, cy)) = get_cursor_pos() else {
         return Ok(());
     };
+    cancel_dock_animation(app);
     let pos = win.outer_position().map_err(|e| e.to_string())?;
     let size = win.outer_size().map_err(|e| e.to_string())?;
     let scale = win.scale_factor().unwrap_or(1.0);
@@ -739,12 +1647,12 @@ pub fn update_resize(app: &AppHandle) -> Result<(), String> {
     let max_h = (session.max_h_log * session.scale).round() as i32;
 
     let (next_x, next_w) = if session.edges.right {
-        let avail = (session.work_right - session.start_win_x - 4).max(min_w);
+        let avail = (session.work_right - session.start_win_x).max(min_w);
         let w = (session.start_w_phys + dx).clamp(min_w, max_w.min(avail));
         (session.start_win_x, w)
     } else if session.edges.left {
         let right_anchor = session.start_win_x + session.start_w_phys;
-        let avail = (right_anchor - session.work_left - 4).max(min_w);
+        let avail = (right_anchor - session.work_left).max(min_w);
         let w = (session.start_w_phys - dx).clamp(min_w, max_w.min(avail));
         (right_anchor - w, w)
     } else {
@@ -785,60 +1693,197 @@ pub fn end_resize(app: &AppHandle) -> Result<(), String> {
                 let logical_w = clamp_width_for_view("month-board", size.width as f64 / session.scale);
                 let _ = write_setting(app, KEY_WIDTH_MONTH_BOARD, &(logical_w as i32).to_string());
             }
-        }
-        if let Ok(pos) = win.outer_position() {
-            save_window_position(app, pos.x, pos.y);
+            if let Ok(pos) = win.outer_position() {
+                let w = size.width as i32;
+                let h = size.height as i32;
+                let threshold = (DOCK_SNAP_THRESHOLD_LOGICAL * session.scale).round() as i32;
+                let work_rect = (
+                    session.work_left,
+                    session.work_top,
+                    session.work_right,
+                    session.work_bottom,
+                );
+                let still_docked = match normalize_docked_edge(&state.docked_edge) {
+                    "left" if state.edge_snap && (pos.x - session.work_left).abs() <= threshold => "left",
+                    "right" if state.edge_snap && (session.work_right - (pos.x + w)).abs() <= threshold => "right",
+                    "top" if state.edge_snap && (pos.y - session.work_top).abs() <= threshold => "top",
+                    _ => "none",
+                };
+                let (final_x, final_y) = if still_docked != "none" {
+                    let (aligned_x, aligned_y) =
+                        docked_expanded_pos(still_docked, pos.x, pos.y, w, h, work_rect)
+                            .unwrap_or((pos.x, pos.y));
+                    if aligned_x != pos.x || aligned_y != pos.y {
+                        move_window_direct(&win, aligned_x, aligned_y);
+                    }
+                    save_window_position(app, aligned_x, aligned_y);
+                    set_dock_grace(app, 600);
+                    (aligned_x, aligned_y)
+                } else {
+                    if state.docked_edge != "none" {
+                        let _ = write_setting(app, KEY_DOCKED_EDGE, "");
+                        emit_floating_state(app);
+                    }
+                    save_window_position(app, pos.x, pos.y);
+                    (pos.x, pos.y)
+                };
+
+                if let Ok(mut guard) = runtime.view_anchor.lock() {
+                    let next_origin_y = if still_docked == "top" {
+                        work_rect.1
+                    } else {
+                        final_y
+                    };
+                    *guard = match *guard {
+                        Some(prev) if !session.edges.left && !session.edges.right => {
+                            Some(ViewResizeAnchor {
+                                origin_y: next_origin_y,
+                                ..prev
+                            })
+                        }
+                        Some(prev)
+                            if session.edges.left
+                                && !session.edges.right
+                                && prev.horizontal == ViewHorizontalAnchor::Right =>
+                        {
+                            Some(ViewResizeAnchor {
+                                horizontal: ViewHorizontalAnchor::Right,
+                                anchor_edge_x: final_x + w,
+                                origin_y: next_origin_y,
+                            })
+                        }
+                        Some(prev)
+                            if session.edges.right
+                                && !session.edges.left
+                                && prev.horizontal == ViewHorizontalAnchor::Left =>
+                        {
+                            Some(ViewResizeAnchor {
+                                horizontal: ViewHorizontalAnchor::Left,
+                                anchor_edge_x: final_x,
+                                origin_y: next_origin_y,
+                            })
+                        }
+                        _ => None,
+                    };
+                }
+            }
         }
     }
     Ok(())
 }
 
-fn resize_anchoring_top_right(
+fn apply_window_bounds(
+    win: &WebviewWindow,
+    x: i32,
+    y: i32,
+    w_phys: i32,
+    h_phys: i32,
+    w_log: f64,
+    h_log: f64,
+) {
+    if set_window_rect_sync(win, x, y, w_phys, h_phys) {
+        return;
+    }
+    let _ = win.set_position(PhysicalPosition::new(x, y));
+    let _ = win.set_size(LogicalSize::new(w_log, h_log));
+}
+
+fn resize_preserving_anchor(
     app: &AppHandle,
     win: &WebviewWindow,
     view: &str,
     capsule_quick_open: bool,
 ) {
+    cancel_dock_animation(app);
+    if let Some(rt) = app.try_state::<FloatingRuntime>() {
+        rt.dock_collapsed.store(false, Ordering::SeqCst);
+    }
+    let state = read_state(app);
     let scale = win.scale_factor().unwrap_or(1.0);
     let (next_w_log, next_h_log) = logical_size_for_view(app, view, capsule_quick_open);
     let old_pos = win.outer_position().ok();
     let old_size = win.outer_size().ok();
+    let work_rect = monitor_work_rect_for_window(win, &state.docked_edge);
 
-    let _ = win.set_size(LogicalSize::new(next_w_log, next_h_log));
-
-    if let (Some(pos), Some(size)) = (old_pos, old_size) {
+    if let (Some(pos), Some(size), Some(work_rect)) = (old_pos, old_size, work_rect) {
         let next_w_phys = (next_w_log * scale).round() as i32;
         let next_h_phys = (next_h_log * scale).round() as i32;
-        let right_edge = pos.x + size.width as i32;
-        let desired_x = right_edge - next_w_phys;
-        let clamped = clamp_to_monitor_work_area(desired_x, pos.y, next_w_phys, next_h_phys);
-        let _ = win.set_position(PhysicalPosition::new(clamped.0, clamped.1));
-        save_window_position(app, clamped.0, clamped.1);
+        let runtime = app.state::<FloatingRuntime>();
+        let prev_anchor = runtime.view_anchor.lock().ok().and_then(|g| *g);
+        let anchor = resolve_view_anchor(
+            prev_anchor,
+            (pos.x, pos.y, size.width as i32, size.height as i32),
+            work_rect,
+            state.edge_snap,
+            &state.docked_edge,
+        );
+        let (target_x, target_y) = compute_view_resize_pos(
+            anchor,
+            next_w_phys,
+            next_h_phys,
+            work_rect,
+            state.edge_snap,
+            &state.docked_edge,
+        );
+        if let Ok(mut guard) = runtime.view_anchor.lock() {
+            *guard = Some(anchor);
+        }
+        apply_window_bounds(
+            win,
+            target_x,
+            target_y,
+            next_w_phys,
+            next_h_phys,
+            next_w_log,
+            next_h_log,
+        );
+        save_window_position(app, target_x, target_y);
+        if state.edge_snap && normalize_docked_edge(&state.docked_edge) != "none" {
+            set_dock_grace(app, 900);
+        }
+        return;
     }
+
+    let _ = win.set_size(LogicalSize::new(next_w_log, next_h_log));
 }
 
 fn position_window_safely(
     app: &AppHandle,
     win: &WebviewWindow,
     saved: Option<(i32, i32)>,
+    explicit_size: Option<(i32, i32, f64, f64)>,
 ) {
+    let state = read_state(app);
     let scale = win.scale_factor().unwrap_or(1.0);
-    let (w_phys, h_phys) = win
-        .outer_size()
-        .map(|s| (s.width as i32, s.height as i32))
-        .unwrap_or(((324.0 * scale) as i32, (492.0 * scale) as i32));
+    let (w_phys, h_phys) = explicit_size
+        .map(|(w, h, _, _)| (w, h))
+        .or_else(|| win.outer_size().ok().map(|s| (s.width as i32, s.height as i32)))
+        .unwrap_or(((332.0 * scale) as i32, (480.0 * scale) as i32));
 
     let (x, y) = if let Some((sx, sy)) = saved {
         if is_point_on_any_monitor(sx + w_phys / 2, sy + 24) {
-            clamp_to_monitor_work_area(sx, sy, w_phys, h_phys)
+            if state.edge_snap && state.docked_edge != "none" {
+                let work_rect = monitor_work_rect(sx + w_phys / 2, sy + 24);
+                docked_expanded_pos(&state.docked_edge, sx, sy, w_phys, h_phys, work_rect)
+                    .unwrap_or_else(|| clamp_to_monitor_work_area(sx, sy, w_phys, h_phys))
+            } else {
+                clamp_to_monitor_work_area(sx, sy, w_phys, h_phys)
+            }
         } else {
+            let _ = write_setting(app, KEY_DOCKED_EDGE, "");
+            clear_view_anchor(app);
             default_top_right_position(win, w_phys, h_phys)
         }
     } else {
+        clear_view_anchor(app);
         default_top_right_position(win, w_phys, h_phys)
     };
 
-    let _ = win.set_position(PhysicalPosition::new(x, y));
+    if let Some((w, h, w_log, h_log)) = explicit_size {
+        apply_window_bounds(win, x, y, w, h, w_log, h_log);
+    } else {
+        let _ = win.set_position(PhysicalPosition::new(x, y));
+    }
     save_window_position(app, x, y);
 }
 
@@ -954,7 +1999,7 @@ mod win_impl {
     use std::thread;
 
     use tauri::{AppHandle, WebviewWindow};
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
         DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -969,13 +2014,14 @@ mod win_impl {
         RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallWindowProcW, FindWindowW, GetCursorPos, GetMessageW, PostThreadMessageW,
-        SetWindowLongPtrW, SetWindowPos, GWLP_HWNDPARENT, GWLP_WNDPROC, HWND_BOTTOM, HWND_NOTOPMOST,
-        HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS, WM_APP,
-        WM_HOTKEY, WM_QUIT, WM_WINDOWPOSCHANGING,
+        CallWindowProcW, FindWindowW, GetCursorPos, GetMessageW, GetWindowRect,
+        GetWindowThreadProcessId, PostThreadMessageW, SetWindowLongPtrW, SetWindowPos,
+        GWLP_HWNDPARENT, GWLP_WNDPROC, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, MSG,
+        SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS,
+        WM_APP, WM_HOTKEY, WM_QUIT, WM_WINDOWPOSCHANGING,
     };
 
-    use super::{parse_shortcut, trigger_quick_capture, ParsedShortcut};
+    use super::{acrylic_tint_and_alpha, normalize_theme, parse_shortcut, trigger_quick_capture, ParsedShortcut};
 
     const HOTKEY_ID: i32 = 0x4457; // 'DW'
     const WM_APP_REBIND: u32 = WM_APP + 7;
@@ -1080,19 +2126,18 @@ mod win_impl {
 
     /// Apply true alpha-controlled native Windows Acrylic frosted glass + crisp 8px DWMWCP_ROUND corners.
     /// Uses SetWindowCompositionAttribute(ACCENT_ENABLE_ACRYLICBLURBEHIND) directly instead of Win11
-    /// DWMSBT_TRANSIENTWINDOW so the frosted opacity can genuinely go ultra-clear (alpha 1..191).
-    pub fn apply_native_backdrop(win: &WebviewWindow, opacity: u8) {
+    /// DWMSBT_TRANSIENTWINDOW so the frosted opacity can genuinely go ultra-clear (alpha 1..220).
+    pub fn apply_native_backdrop(win: &WebviewWindow, opacity: u8, theme: &str) {
         let Ok(raw_hwnd) = win.hwnd() else {
             return;
         };
         let hwnd_raw = raw_hwnd.0 as isize;
-        let alpha = ((f32::from(opacity) / 100.0) * 255.0)
-            .round()
-            .clamp(1.0, 200.0) as u8;
+        let is_dark = normalize_theme(theme) == "dark";
+        let (r, g, b, alpha) = acrylic_tint_and_alpha(opacity, theme);
         let _ = win.run_on_main_thread(move || {
             let hwnd = hwnd_raw as HWND;
             unsafe {
-                let dark_mode: i32 = 0; // Light mode
+                let dark_mode: i32 = if is_dark { 1 } else { 0 };
                 let _ = DwmSetWindowAttribute(
                     hwnd,
                     DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
@@ -1117,7 +2162,7 @@ mod win_impl {
                     std::mem::size_of_val(&corner) as u32,
                 );
 
-                apply_swca_acrylic(hwnd, 248, 251, 255, alpha);
+                apply_swca_acrylic(hwnd, r, g, b, alpha);
             }
         });
     }
@@ -1228,6 +2273,80 @@ mod win_impl {
         }
     }
 
+    pub fn get_window_rect(win: &WebviewWindow) -> Option<(i32, i32, i32, i32)> {
+        let raw_hwnd = win.hwnd().ok()?;
+        let hwnd = raw_hwnd.0 as HWND;
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if unsafe { GetWindowRect(hwnd, &mut rc) } != 0 {
+            Some((rc.left, rc.top, rc.right, rc.bottom))
+        } else {
+            None
+        }
+    }
+
+    pub fn can_snap_outer_edges(
+        mon_rect: (i32, i32, i32, i32),
+        mid_x: i32,
+        mid_y: i32,
+    ) -> (bool, bool, bool) {
+        let (mon_left, mon_top, mon_right, _) = mon_rect;
+        unsafe {
+            let left_neighbor = MonitorFromPoint(
+                POINT {
+                    x: mon_left - 8,
+                    y: mid_y,
+                },
+                MONITOR_DEFAULTTONULL,
+            );
+            let right_neighbor = MonitorFromPoint(
+                POINT {
+                    x: mon_right + 8,
+                    y: mid_y,
+                },
+                MONITOR_DEFAULTTONULL,
+            );
+            let top_neighbor = MonitorFromPoint(
+                POINT {
+                    x: mid_x,
+                    y: mon_top - 8,
+                },
+                MONITOR_DEFAULTTONULL,
+            );
+            (
+                left_neighbor.is_null(),
+                right_neighbor.is_null(),
+                top_neighbor.is_null(),
+            )
+        }
+    }
+
+    pub fn window_hwnd_raw(win: &WebviewWindow) -> Option<isize> {
+        win.hwnd().ok().map(|h| h.0 as isize)
+    }
+
+    pub fn move_window_hwnd_async(hwnd_raw: isize, x: i32, y: i32) {
+        if hwnd_raw == 0 {
+            return;
+        }
+        let hwnd = hwnd_raw as HWND;
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_ASYNCWINDOWPOS | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
     pub fn move_window_direct(win: &WebviewWindow, x: i32, y: i32) {
         let Ok(raw_hwnd) = win.hwnd() else {
             return;
@@ -1264,24 +2383,81 @@ mod win_impl {
         }
     }
 
-    pub fn monitor_work_rect(x: i32, y: i32) -> (i32, i32, i32, i32) {
+    pub fn set_window_rect_sync(win: &WebviewWindow, x: i32, y: i32, w: i32, h: i32) -> bool {
+        let Ok(raw_hwnd) = win.hwnd() else {
+            return false;
+        };
+        let hwnd_raw = raw_hwnd.0 as isize;
+        let win_tid = unsafe { GetWindowThreadProcessId(hwnd_raw as HWND, std::ptr::null_mut()) };
+        let cur_tid = unsafe { GetCurrentThreadId() };
+        if win_tid != 0 && win_tid == cur_tid {
+            unsafe {
+                SetWindowPos(
+                    hwnd_raw as HWND,
+                    std::ptr::null_mut(),
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            return true;
+        }
+        let (tx, rx) = mpsc::sync_channel::<()>(1);
+        if win
+            .run_on_main_thread(move || {
+                unsafe {
+                    SetWindowPos(
+                        hwnd_raw as HWND,
+                        std::ptr::null_mut(),
+                        x,
+                        y,
+                        w,
+                        h,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                let _ = tx.send(());
+            })
+            .is_ok()
+        {
+            let _ = rx.recv_timeout(std::time::Duration::from_millis(300));
+            return true;
+        }
+        false
+    }
+
+    pub fn monitor_rect_and_work(x: i32, y: i32) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
         unsafe {
             let mon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
             if mon.is_null() {
-                return (0, 0, 1920, 1080);
+                return ((0, 0, 1920, 1080), (0, 0, 1920, 1080));
             }
             let mut info: MONITORINFO = std::mem::zeroed();
             info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
             if GetMonitorInfoW(mon, &mut info) == 0 {
-                return (0, 0, 1920, 1080);
+                return ((0, 0, 1920, 1080), (0, 0, 1920, 1080));
             }
             (
-                info.rcWork.left,
-                info.rcWork.top,
-                info.rcWork.right,
-                info.rcWork.bottom,
+                (
+                    info.rcMonitor.left,
+                    info.rcMonitor.top,
+                    info.rcMonitor.right,
+                    info.rcMonitor.bottom,
+                ),
+                (
+                    info.rcWork.left,
+                    info.rcWork.top,
+                    info.rcWork.right,
+                    info.rcWork.bottom,
+                ),
             )
         }
+    }
+
+    pub fn monitor_work_rect(x: i32, y: i32) -> (i32, i32, i32, i32) {
+        monitor_rect_and_work(x, y).1
     }
 
     pub fn is_point_on_any_monitor(x: i32, y: i32) -> bool {
@@ -1449,7 +2625,7 @@ mod win_impl {
         }
     }
 
-    pub fn apply_native_backdrop(_win: &WebviewWindow, _opacity: u8) {}
+    pub fn apply_native_backdrop(_win: &WebviewWindow, _opacity: u8, _theme: &str) {}
     pub fn apply_layer_to_window(win: &WebviewWindow, layer: &str) {
         let _ = win.set_always_on_top(layer != "desktop");
     }
@@ -1458,8 +2634,28 @@ mod win_impl {
     pub fn get_cursor_pos() -> Option<(i32, i32)> {
         None
     }
+    pub fn get_window_rect(_win: &WebviewWindow) -> Option<(i32, i32, i32, i32)> {
+        None
+    }
+    pub fn can_snap_outer_edges(
+        _mon_rect: (i32, i32, i32, i32),
+        _mid_x: i32,
+        _mid_y: i32,
+    ) -> (bool, bool, bool) {
+        (true, true, true)
+    }
+    pub fn window_hwnd_raw(_win: &WebviewWindow) -> Option<isize> {
+        None
+    }
+    pub fn move_window_hwnd_async(_hwnd_raw: isize, _x: i32, _y: i32) {}
     pub fn move_window_direct(_win: &WebviewWindow, _x: i32, _y: i32) {}
     pub fn set_window_rect_direct(_win: &WebviewWindow, _x: i32, _y: i32, _w: i32, _h: i32) {}
+    pub fn set_window_rect_sync(_win: &WebviewWindow, _x: i32, _y: i32, _w: i32, _h: i32) -> bool {
+        false
+    }
+    pub fn monitor_rect_and_work(_x: i32, _y: i32) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
+        ((0, 0, 1920, 1080), (0, 0, 1920, 1080))
+    }
     pub fn monitor_work_rect(_x: i32, _y: i32) -> (i32, i32, i32, i32) {
         (0, 0, 1920, 1080)
     }
@@ -1472,9 +2668,11 @@ mod win_impl {
 }
 
 use win_impl::{
-    apply_layer_to_window, apply_native_backdrop, clamp_to_monitor_work_area, get_cursor_pos,
-    is_point_on_any_monitor, lift_for_quick_capture, monitor_work_rect, move_window_direct,
-    restore_desktop_layer_after_quick, set_window_rect_direct, HotkeyController,
+    apply_layer_to_window, apply_native_backdrop, can_snap_outer_edges, clamp_to_monitor_work_area,
+    get_cursor_pos, get_window_rect, is_point_on_any_monitor, lift_for_quick_capture,
+    monitor_rect_and_work, monitor_work_rect, move_window_direct, move_window_hwnd_async,
+    restore_desktop_layer_after_quick, set_window_rect_direct, set_window_rect_sync, window_hwnd_raw,
+    HotkeyController,
 };
 
 pub fn restore_desktop_layer_on_blur(app: &AppHandle) {
@@ -1535,6 +2733,13 @@ mod tests {
         assert_eq!(normalize_expanded_view("capsule"), "today");
         assert_eq!(normalize_layer("desktop"), "desktop");
         assert_eq!(normalize_layer("weird"), "top");
+        assert_eq!(normalize_theme("dark"), "dark");
+        assert_eq!(normalize_theme("light"), "light");
+        assert_eq!(normalize_theme("unknown"), "light");
+        assert_eq!(acrylic_tint_and_alpha(16, "light"), (248, 251, 255, 41));
+        assert_eq!(acrylic_tint_and_alpha(16, "dark"), (15, 20, 28, 104));
+        assert_eq!(acrylic_tint_and_alpha(75, "dark"), (15, 20, 28, 220));
+        assert_eq!(acrylic_tint_and_alpha(0, "dark"), (15, 20, 28, 72));
         assert_eq!(clamp_opacity(-5), 0);
         assert_eq!(clamp_opacity(28), 28);
         assert_eq!(clamp_opacity(100), 75);
@@ -1551,5 +2756,267 @@ mod tests {
     fn startup_visibility_follows_launch_on_start_only() {
         assert!(!should_show_floating_on_startup(false));
         assert!(should_show_floating_on_startup(true));
+    }
+
+    #[test]
+    fn detects_left_right_top_outer_edge_snap_and_skips_inner_monitor_seam() {
+        // Single monitor 0..1920 x 0..1080, window width 332, threshold 24
+        let work = (0, 0, 1920, 1080);
+        assert_eq!(detect_snap_edge(12, 200, 332, work, (true, true, true), 24), "left");
+        assert_eq!(detect_snap_edge(-40, 200, 332, work, (true, true, true), 24), "left");
+        assert_eq!(detect_snap_edge(1580, 200, 332, work, (true, true, true), 24), "right");
+        assert_eq!(detect_snap_edge(1620, 200, 332, work, (true, true, true), 24), "right");
+        assert_eq!(detect_snap_edge(400, 14, 332, work, (true, true, true), 24), "top");
+        assert_eq!(detect_snap_edge(400, -10, 332, work, (true, true, true), 24), "top");
+        assert_eq!(detect_snap_edge(400, 200, 332, work, (true, true, true), 24), "none");
+
+        // Top-left corner picks closer edge
+        assert_eq!(detect_snap_edge(8, 20, 332, work, (true, true, true), 24), "left");
+        assert_eq!(detect_snap_edge(20, 8, 332, work, (true, true, true), 24), "top");
+
+        // Dual monitor left screen (right side has a neighbor monitor -> can_snap_right = false)
+        assert_eq!(detect_snap_edge(1580, 200, 332, work, (true, false, true), 24), "none");
+        assert_eq!(detect_snap_edge(10, 200, 332, work, (true, false, true), 24), "left");
+        assert_eq!(detect_snap_edge(500, 10, 332, work, (true, false, true), 24), "top");
+
+        // Dual monitor right screen (left side has a neighbor monitor -> can_snap_left = false)
+        let work_r = (1920, 0, 3840, 1080);
+        assert_eq!(detect_snap_edge(1928, 200, 332, work_r, (false, true, true), 24), "none");
+        assert_eq!(detect_snap_edge(3500, 200, 332, work_r, (false, true, true), 24), "right");
+
+        // Top neighbor monitor blocks top edge snap
+        assert_eq!(detect_snap_edge(400, 10, 332, work, (true, true, false), 24), "none");
+    }
+
+    #[test]
+    fn computes_docked_expanded_and_collapsed_coordinates() {
+        let work = (0, 0, 1920, 1040);
+        assert_eq!(docked_expanded_pos("left", 10, 120, 332, 480, work), Some((0, 120)));
+        assert_eq!(docked_expanded_pos("right", 1600, 120, 332, 480, work), Some((1588, 120)));
+        assert_eq!(docked_expanded_pos("top", 400, 18, 332, 480, work), Some((400, 0)));
+        assert_eq!(docked_expanded_pos("top", 1800, 18, 332, 480, work), Some((1584, 0)));
+        assert_eq!(docked_expanded_pos("none", 400, 120, 332, 480, work), None);
+
+        // Collapsed peeks 10px inside screen
+        assert_eq!(docked_collapsed_pos("left", 0, 120, 332, 480, work, 10), Some((-322, 120)));
+        assert_eq!(docked_collapsed_pos("right", 1588, 120, 332, 480, work, 10), Some((1910, 120)));
+        assert_eq!(docked_collapsed_pos("top", 400, 0, 332, 480, work, 10), Some((400, -470)));
+        assert_eq!(docked_collapsed_pos("none", 400, 120, 332, 480, work, 10), None);
+    }
+
+    #[test]
+    fn auto_hide_applies_to_both_layers_when_enabled_and_docked() {
+        assert!(should_auto_hide_dock(true, "left", "top"));
+        assert!(should_auto_hide_dock(true, "right", "top"));
+        assert!(should_auto_hide_dock(true, "top", "top"));
+        assert!(should_auto_hide_dock(true, "left", "desktop"));
+        assert!(should_auto_hide_dock(true, "right", "desktop"));
+        assert!(should_auto_hide_dock(true, "top", "desktop"));
+        assert!(!should_auto_hide_dock(false, "right", "top"));
+        assert!(!should_auto_hide_dock(false, "top", "desktop"));
+        assert!(!should_auto_hide_dock(true, "none", "top"));
+        assert!(!should_auto_hide_dock(true, "none", "desktop"));
+    }
+
+    #[test]
+    fn dock_hover_trigger_and_expanded_safe_zone_work_accurately() {
+        let work = (0, 0, 1920, 1040);
+        // Collapsed on right: win_left = 1910, win_right = 2242, y = 100..580
+        let collapsed_right = (1910, 100, 2242, 580);
+        assert!(cursor_in_dock_trigger("right", 1919, 300, collapsed_right, work));
+        assert!(cursor_in_dock_trigger("right", 1910, 100, collapsed_right, work));
+        assert!(!cursor_in_dock_trigger("right", 1880, 300, collapsed_right, work));
+        assert!(!cursor_in_dock_trigger("right", 1919, 40, collapsed_right, work));
+
+        // Collapsed on left: win_left = -322, win_right = 10, y = 100..580
+        let collapsed_left = (-322, 100, 10, 580);
+        assert!(cursor_in_dock_trigger("left", 0, 260, collapsed_left, work));
+        assert!(cursor_in_dock_trigger("left", 10, 580, collapsed_left, work));
+        assert!(!cursor_in_dock_trigger("left", 40, 260, collapsed_left, work));
+
+        // Collapsed on top: win_left = 400..732, win_top = -470, win_bottom = 10
+        let collapsed_top = (400, -470, 732, 10);
+        assert!(cursor_in_dock_trigger("top", 520, 0, collapsed_top, work));
+        assert!(cursor_in_dock_trigger("top", 400, 10, collapsed_top, work));
+        assert!(!cursor_in_dock_trigger("top", 520, 35, collapsed_top, work));
+        assert!(!cursor_in_dock_trigger("top", 320, 4, collapsed_top, work));
+
+        // Expanded safe zone with 10px padding
+        let expanded_right = (1588, 100, 1920, 580);
+        assert!(cursor_in_expanded_safe_zone(1580, 200, expanded_right, 10));
+        assert!(!cursor_in_expanded_safe_zone(1560, 200, expanded_right, 10));
+    }
+
+    #[test]
+    fn dock_watcher_pauses_while_animating_and_collapses_after_leave() {
+        let mut timers = DockWatchTimers::default();
+
+        // While animating collapse, mid-slide trigger hits must NOT bounce back to Expand
+        let (act, reason) = dock_watch_step(
+            DockWatchInput {
+                animating: true,
+                collapsed: true,
+                held: false,
+                in_grace: false,
+                in_safe_zone: false,
+                in_trigger: true,
+            },
+            &mut timers,
+            DOCK_WATCH_TICK_MS,
+        );
+        assert_eq!(act, DockWatchAction::None);
+        assert_eq!(reason, "animating");
+        assert_eq!(timers.hover_ms, 0);
+
+        // Once settled and cursor is outside safe zone, accumulate leave_ms until collapse fires
+        let mut triggered = false;
+        for _ in 0..12 {
+            let (act, _) = dock_watch_step(
+                DockWatchInput {
+                    animating: false,
+                    collapsed: false,
+                    held: false,
+                    in_grace: false,
+                    in_safe_zone: false,
+                    in_trigger: false,
+                },
+                &mut timers,
+                DOCK_WATCH_TICK_MS,
+            );
+            if act == DockWatchAction::Collapse {
+                triggered = true;
+                break;
+            }
+        }
+        assert!(triggered);
+    }
+
+    #[test]
+    fn sequenced_dock_hold_ignores_stale_out_of_order_ipc() {
+        let rt = FloatingRuntime::new();
+        assert!(update_dock_hold_sequenced(&rt, true, 1));
+        assert!(rt.dock_hold.load(Ordering::Relaxed));
+
+        assert!(update_dock_hold_sequenced(&rt, false, 2));
+        assert!(!rt.dock_hold.load(Ordering::Relaxed));
+
+        // Stale seq=1 arriving late must not re-lock dock_hold to true
+        assert!(!update_dock_hold_sequenced(&rt, true, 1));
+        assert!(!rt.dock_hold.load(Ordering::Relaxed));
+    }
+
+    fn simulate_view_switch(
+        anchor: &mut Option<ViewResizeAnchor>,
+        cur_rect: (i32, i32, i32, i32),
+        next_w: i32,
+        next_h: i32,
+        work_rect: (i32, i32, i32, i32),
+        edge_snap: bool,
+        docked_edge: &str,
+    ) -> (i32, i32, i32, i32) {
+        let resolved = resolve_view_anchor(*anchor, cur_rect, work_rect, edge_snap, docked_edge);
+        let (x, y) =
+            compute_view_resize_pos(resolved, next_w, next_h, work_rect, edge_snap, docked_edge);
+        *anchor = Some(resolved);
+        (x, y, next_w, next_h)
+    }
+
+    #[test]
+    fn view_switch_keeps_right_side_position_when_docked_top_or_undocked() {
+        let work = (0, 0, 1920, 1040);
+
+        // Top-right docked ("top" edge): Today (332px) -> Month Board (668px) -> Today (332px)
+        let mut anchor = None;
+        let today_top_right = (1550, 0, 332, 480);
+        let board = simulate_view_switch(&mut anchor, today_top_right, 668, 496, work, true, "top");
+        assert_eq!(board, (1214, 0, 668, 496));
+        let back_today = simulate_view_switch(&mut anchor, board, 332, 480, work, true, "top");
+        assert_eq!(back_today, today_top_right);
+
+        // Top-right corner clamped to work_right - 4: Today -> Month Board -> Today
+        let mut anchor = None;
+        let today_corner = (1584, 0, 332, 480);
+        let board = simulate_view_switch(&mut anchor, today_corner, 668, 496, work, true, "top");
+        assert_eq!(board, (1248, 0, 668, 496));
+        let back_today = simulate_view_switch(&mut anchor, board, 332, 480, work, true, "top");
+        assert_eq!(back_today, today_corner);
+
+        // Right-docked ("right" edge): Today -> Month Board -> Today
+        let mut anchor = None;
+        let today_dock_r = (1588, 120, 332, 480);
+        let board = simulate_view_switch(&mut anchor, today_dock_r, 668, 496, work, true, "right");
+        assert_eq!(board, (1252, 120, 668, 496));
+        let back_today = simulate_view_switch(&mut anchor, board, 332, 480, work, true, "right");
+        assert_eq!(back_today, today_dock_r);
+
+        // Undocked right side: Today -> Month Compact -> Month Board -> Capsule -> Today
+        let mut anchor = None;
+        let today_free_r = (1564, 80, 332, 480);
+        let compact = simulate_view_switch(&mut anchor, today_free_r, 332, 540, work, true, "none");
+        assert_eq!(compact, (1564, 80, 332, 540));
+        let board = simulate_view_switch(&mut anchor, compact, 668, 496, work, true, "none");
+        assert_eq!(board, (1228, 80, 668, 496));
+        let capsule = simulate_view_switch(&mut anchor, board, 304, 42, work, true, "none");
+        assert_eq!(capsule, (1592, 80, 304, 42));
+        let back_today = simulate_view_switch(&mut anchor, capsule, 332, 480, work, true, "none");
+        assert_eq!(back_today, today_free_r);
+    }
+
+    #[test]
+    fn view_switch_keeps_left_side_position_without_drifting_right() {
+        let work = (0, 0, 1920, 1040);
+
+        // Undocked left side: Today (332px) -> Month Board (668px) -> Today (332px)
+        let mut anchor = None;
+        let today_free_l = (40, 120, 332, 480);
+        let board = simulate_view_switch(&mut anchor, today_free_l, 668, 496, work, true, "none");
+        assert_eq!(board, (40, 120, 668, 496));
+        let back_today = simulate_view_switch(&mut anchor, board, 332, 480, work, true, "none");
+        assert_eq!(back_today, today_free_l);
+
+        // Top-left docked ("top" edge): Today -> Month Board -> Capsule -> Today
+        let mut anchor = None;
+        let today_top_l = (40, 0, 332, 480);
+        let board = simulate_view_switch(&mut anchor, today_top_l, 668, 496, work, true, "top");
+        assert_eq!(board, (40, 0, 668, 496));
+        let capsule = simulate_view_switch(&mut anchor, board, 304, 42, work, true, "top");
+        assert_eq!(capsule, (40, 0, 304, 42));
+        let back_today = simulate_view_switch(&mut anchor, capsule, 332, 480, work, true, "top");
+        assert_eq!(back_today, today_top_l);
+
+        // Left-docked ("left" edge): Today -> Month Board -> Today
+        let mut anchor = None;
+        let today_dock_l = (0, 120, 332, 480);
+        let board = simulate_view_switch(&mut anchor, today_dock_l, 668, 496, work, true, "left");
+        assert_eq!(board, (0, 120, 668, 496));
+        let back_today = simulate_view_switch(&mut anchor, board, 332, 480, work, true, "left");
+        assert_eq!(back_today, today_dock_l);
+    }
+
+    #[test]
+    fn view_switch_preserves_origin_when_crossing_center_or_clamping_edges() {
+        // 1280px logical screen (e.g., 1920px at 150% DPI), work_mid = 640
+        let work = (0, 0, 1280, 720);
+
+        // Near-center right (center = 766 >= 640); expanding Month Board crosses center (598 < 640)
+        // and clamping a wide board hits left edge, yet returning to Today restores exact x = 600.
+        let mut anchor = None;
+        let today_r = (600, 180, 332, 480);
+        let board = simulate_view_switch(&mut anchor, today_r, 668, 496, work, false, "none");
+        assert_eq!(board, (264, 180, 668, 496));
+        let wide_board = simulate_view_switch(&mut anchor, board, 1000, 620, work, false, "none");
+        assert_eq!(wide_board, (4, 96, 1000, 620)); // clamped horizontally to left & vertically above bottom
+        let back_today = simulate_view_switch(&mut anchor, wide_board, 332, 480, work, false, "none");
+        assert_eq!(back_today, today_r);
+
+        // Near-center left (center = 516 < 640); expanding crosses center (684 >= 640) and hits right edge
+        let mut anchor = None;
+        let today_l = (350, 180, 332, 480);
+        let board = simulate_view_switch(&mut anchor, today_l, 668, 496, work, false, "none");
+        assert_eq!(board, (350, 180, 668, 496));
+        let wide_board = simulate_view_switch(&mut anchor, board, 1000, 620, work, false, "none");
+        assert_eq!(wide_board, (276, 96, 1000, 620));
+        let back_today = simulate_view_switch(&mut anchor, wide_board, 332, 480, work, false, "none");
+        assert_eq!(back_today, today_l);
     }
 }

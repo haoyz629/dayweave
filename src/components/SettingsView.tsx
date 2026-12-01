@@ -5,14 +5,25 @@ import {
   resetFloatingPosition,
   sendTestNotification,
   setAutostartEnabled,
+  setFloatingEdgeSnap,
   setFloatingLaunchOnStart,
   setFloatingLayer,
   setFloatingShortcut,
+  setFloatingTheme,
   setFloatingView,
   setFloatingVisible,
 } from "../tauri";
 import { TAG_COLOR_HEX, TAG_COLOR_LABELS } from "../types/dayweave";
-import type { AppSettings, FloatingLayer, FloatingState, FloatingView, Tag, TagColor, Task } from "../types/dayweave";
+import type {
+  AppSettings,
+  FloatingLayer,
+  FloatingState,
+  FloatingTheme,
+  FloatingView,
+  Tag,
+  TagColor,
+  Task,
+} from "../types/dayweave";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
 import { FluentSelect } from "./FluentSelect";
 
@@ -396,6 +407,31 @@ export function SettingsView({
 
             <div className="dw-settings-row">
               <div>
+                <div className="dw-settings-row-title">浮窗外观模式</div>
+                <div className="dw-settings-row-sub">在浅色通透玻璃与黑色暗夜玻璃间切换，仅作用于桌面浮窗</div>
+              </div>
+              <FluentSelect<FloatingTheme>
+                ariaLabel="浮窗外观模式"
+                style={{ width: 176 }}
+                value={floatingState.theme}
+                onChange={async (v) => {
+                  try {
+                    const next = await setFloatingTheme(v);
+                    onFloatingStateChange(next);
+                    onNotify(v === "dark" ? "桌面浮窗已切换为黑色模式" : "桌面浮窗已切换为浅色模式");
+                  } catch (err) {
+                    onNotify(`切换浮窗外观模式失败：${String(err)}`, true);
+                  }
+                }}
+                options={[
+                  { value: "light", label: "浅色模式" },
+                  { value: "dark", label: "黑色模式" },
+                ]}
+              />
+            </div>
+
+            <div className="dw-settings-row">
+              <div>
                 <div className="dw-settings-row-title">显示层级</div>
                 <div className="dw-settings-row-sub">置顶悬浮压在窗口上方；贴靠桌面留在壁纸层且 Win+D 保留</div>
               </div>
@@ -417,6 +453,32 @@ export function SettingsView({
                   { value: "desktop", label: "贴靠桌面" },
                 ]}
               />
+            </div>
+
+            <div className="dw-settings-row">
+              <div>
+                <div className="dw-settings-row-title">边缘吸附与自动收起</div>
+                <div className="dw-settings-row-sub">
+                  拖至屏幕左、右或顶部外边缘自动吸附；置顶悬浮与贴靠桌面均支持自动收起为细条，鼠标靠边平滑展开
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={floatingState.edgeSnap}
+                onClick={async () => {
+                  try {
+                    const next = await setFloatingEdgeSnap(!floatingState.edgeSnap);
+                    onFloatingStateChange(next);
+                    onNotify(next.edgeSnap ? "已开启悬浮框边缘吸附与自动收起" : "已关闭悬浮框边缘吸附与自动收起");
+                  } catch (err) {
+                    onNotify(`保存边缘吸附设置失败：${String(err)}`, true);
+                  }
+                }}
+                className={`sw-track${floatingState.edgeSnap ? " on" : ""}`}
+              >
+                <div className="sw-thumb" />
+              </button>
             </div>
 
             <div className="dw-settings-row">

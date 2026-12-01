@@ -8,6 +8,7 @@ import { buildMiniCalDotMap } from "./miniCalDots.ts";
 import { formatTrashRetentionCountdown } from "./trashRetention.ts";
 import { getMaxVisibleSubtasks, selectSubtaskWindow } from "./timelineSubtasks.ts";
 import { formatUpcomingWhen, selectUpcomingTasks } from "./floatingUpcoming.ts";
+import { buildFloatingOccurrenceRanges, mergeFloatingOccurrences } from "./floatingOccurrenceRanges.ts";
 
 const sampleTags = [
   { id: "work", name: "工作", color: "blue" },
@@ -391,4 +392,58 @@ test("selectUpcomingTasks filters future scheduled tasks after today and formats
   assert.equal(formatUpcomingWhen(upcoming[3].task, "2026-11-30"), "后天 10:30");
   assert.equal(formatUpcomingWhen(upcoming[4].task, "2026-11-30"), "12/3–12/5");
   assert.equal(formatUpcomingWhen(upcoming[5].task, "2026-11-30"), "2027/1/5 10:00");
+});
+
+test("buildFloatingOccurrenceRanges keeps far-month queries bounded and adds out-of-grid dates separately", () => {
+  // Normal case: today & selectedDate both inside 42-day grid -> single query
+  assert.deepEqual(
+    buildFloatingOccurrenceRanges("2026-10-26", "2026-12-06", ["2026-11-30", "2026-11-30"]),
+    [{ from: "2026-10-26", to: "2026-12-06" }],
+  );
+
+  // Far future month (>93 days away): split into 42-day grid + single-day today query (deduped with selectedDate)
+  assert.deepEqual(
+    buildFloatingOccurrenceRanges("2027-04-26", "2027-06-06", ["2026-11-30", "2026-11-30"]),
+    [
+      { from: "2027-04-26", to: "2027-06-06" },
+      { from: "2026-11-30", to: "2026-11-30" },
+    ],
+  );
+
+  // Far past month with distinct out-of-grid selectedDate -> 3 bounded queries
+  assert.deepEqual(
+    buildFloatingOccurrenceRanges("2025-12-29", "2026-02-08", ["2026-11-30", "2026-12-15"]),
+    [
+      { from: "2025-12-29", to: "2026-02-08" },
+      { from: "2026-11-30", to: "2026-11-30" },
+      { from: "2026-12-15", to: "2026-12-15" },
+    ],
+  );
+});
+
+test("mergeFloatingOccurrences deduplicates, drops skipped records, and sorts by date", () => {
+  const mkOcc = (id, occurrenceDate, skipped = false) => ({
+    id,
+    ruleId: "r1",
+    occurrenceDate,
+    title: id,
+    note: "",
+    mode: "timeline",
+    tagId: "work",
+    priority: "",
+    startMin: 540,
+    duration: 30,
+    done: false,
+    skipped,
+  });
+
+  const merged = mergeFloatingOccurrences([
+    [mkOcc("b", "2027-05-01"), mkOcc("skip", "2027-05-02", true)],
+    [mkOcc("a", "2026-11-30"), mkOcc("b", "2027-05-01")],
+  ]);
+
+  assert.deepEqual(
+    merged.map((o) => o.id),
+    ["a", "b"],
+  );
 });

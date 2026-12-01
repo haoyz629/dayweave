@@ -285,17 +285,17 @@ export function TitleBar({
             strokeLinejoin="round"
             aria-hidden="true"
           >
-            <path d="M13.5 5.5V4.25A1.75 1.75 0 0 0 11.75 2.5h-8A1.75 1.75 0 0 0 2 4.25v6.5A1.75 1.75 0 0 0 3.75 12.5H6" />
+            <path d="M10.5 13.5H4.25A1.75 1.75 0 0 1 2.5 11.75V5.5" opacity="0.65" />
             <rect
-              x="7.75"
-              y="7.25"
-              width="6.25"
-              height="6.75"
-              rx="1.5"
+              x="5.25"
+              y="2.25"
+              width="8.5"
+              height="8.75"
+              rx="1.8"
               fill="currentColor"
-              fillOpacity={floatingVisible ? "0.22" : "0.10"}
+              fillOpacity={floatingVisible ? "0.24" : "0.12"}
             />
-            <path d="M9.6 9.65h2.55M9.6 11.7h1.65" strokeWidth="1.25" />
+            <path d="M7.5 5.25h4" strokeWidth="1.3" />
           </svg>
         </button>
 

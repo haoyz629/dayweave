@@ -351,12 +351,36 @@ fn set_floating_locked(app: AppHandle, locked: bool) -> Result<FloatingStateDto,
 }
 
 #[tauri::command]
+async fn set_floating_edge_snap(app: AppHandle, enabled: bool) -> Result<FloatingStateDto, String> {
+    tauri::async_runtime::spawn_blocking(move || floating_window::set_edge_snap(&app, enabled))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn set_floating_dock_hold(app: AppHandle, hold: bool, seq: Option<u64>) -> Result<(), String> {
+    floating_window::set_dock_hold(&app, hold, seq.unwrap_or(0))
+}
+
+#[tauri::command]
+async fn expand_floating_dock(app: AppHandle) -> Result<FloatingStateDto, String> {
+    tauri::async_runtime::spawn_blocking(move || floating_window::expand_dock(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn set_floating_appearance(
     app: AppHandle,
     opacity: u8,
     hover_clarify: bool,
 ) -> Result<FloatingStateDto, String> {
     floating_window::set_appearance(&app, opacity, hover_clarify)
+}
+
+#[tauri::command]
+fn set_floating_theme(app: AppHandle, theme: String) -> Result<FloatingStateDto, String> {
+    floating_window::set_theme(&app, &theme)
 }
 
 #[tauri::command]
@@ -398,7 +422,7 @@ fn begin_floating_drag(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn update_floating_drag(app: AppHandle) -> Result<(), String> {
+fn update_floating_drag(app: AppHandle) -> Result<String, String> {
     floating_window::update_drag(&app)
 }
 
@@ -834,7 +858,11 @@ pub fn run() {
             set_floating_capsule_quick_open,
             set_floating_layer,
             set_floating_locked,
+            set_floating_edge_snap,
+            set_floating_dock_hold,
+            expand_floating_dock,
             set_floating_appearance,
+            set_floating_theme,
             set_floating_launch_on_start,
             set_floating_shortcut,
             reset_floating_position,

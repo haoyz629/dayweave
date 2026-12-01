@@ -35,3 +35,9 @@ After completing and verifying a batch of user-requested changes that actually a
 - 默认不提交 `design-previews/`、`design-references/`、`.agent/`、`.pi/` 本地辅助内容；保留这些目录的已有修改，用户明确指定时再纳入。
 - 推送请求不代表打包授权；不自动强推、重写历史或丢弃本地改动。
 
+## Release workflow
+
+- 用户说“打包 release”“发布版本”“生成 release 介绍”或准备 GitHub Release 时，读取并执行 `.agents/skills/dayweave-release/SKILL.md`。
+- 核对版本与 Tag 基线、运行必要验证、通过 `.agents/skills/dayweave-package/scripts/package-dayweave.ps1 -Configuration Release -StopRunningApp` 生成并校验 Release 安装包，并基于真实改动与产物信息生成 GitHub Release 介绍。
+- 不自动强改或覆盖已有远端 Tag、不自动强推、不替用户直接创建或发布远端 Release。
+

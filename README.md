@@ -8,7 +8,7 @@
   <p>面向 Windows 的本地优先任务与日程编织工作台 —— 融合 24 小时非独占时间轴工作台与多形态桌面毛玻璃浮窗，以本机 SQLite 事务守住每一步事实。</p>
   <p>
     <a href="https://github.com/haoyz629/dayweave/releases">
-      <img src="https://img.shields.io/badge/Download-GitHub%20Releases%20v0.2.0-2563EB?style=flat-square&logo=github" alt="Download v0.2.0 from GitHub Releases" />
+      <img src="https://img.shields.io/badge/Download-GitHub%20Releases%20v0.2.1-2563EB?style=flat-square&logo=github" alt="Download v0.2.1 from GitHub Releases" />
     </a>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0F172A?style=flat-square" alt="Windows 10 / 11" />
     <img src="https://img.shields.io/badge/Storage-Local%20SQLite-0F7652?style=flat-square" alt="Local SQLite" />
@@ -40,7 +40,7 @@
 
 > **推荐普通用户直接下载安装包使用，无需配置任何开发环境。**
 
-1. 前往 **[GitHub Releases 页面](https://github.com/haoyz629/dayweave/releases)**，在最新版本（当前为 `v0.2.0`）下下载 Windows 安装程序（NSIS `.exe` 安装包）。
+1. 前往 **[GitHub Releases 页面](https://github.com/haoyz629/dayweave/releases)**，在最新版本（当前为 `v0.2.1`）下下载 Windows 安装程序（NSIS `.exe` 安装包）。
 2. 双击运行安装程序，按向导完成安装即可启动 **今序 · Dayweave**。
 3. 后续有新版本发布时，前往 **[Releases 页面](https://github.com/haoyz629/dayweave/releases)** 下载覆盖安装即可保留本机数据。
 
@@ -59,7 +59,7 @@
     <td colspan="2" valign="top">
       <img src="docs/assets/preview-floating-widget.png" alt="桌面浮窗：悬浮胶囊、今日轻单与桌面大月历" width="100%" />
       <p align="center">
-        <strong>桌面浮窗 · 悬浮胶囊、今日轻单与桌面大月历（v0.2.0 新增）</strong><br />
+        <strong>桌面浮窗 · 悬浮胶囊、今日轻单与桌面大月历（v0.2.1 新增）</strong><br />
         <sub>Windows 原生毛玻璃（Acrylic）桌面伴侣：左上「悬浮胶囊」单行聚焦当前或下一事项；左下「今日轻单」集成进行中进度条、内联子任务展开勾选、顺延与「待安排 / 未来安排」折叠栏；右侧「桌面大月历」支持八向自由拉伸，直观呈现跨多日任务条与农历节气。</sub>
       </p>
     </td>
@@ -104,7 +104,7 @@
 
 ## 核心特性
 
-### 1. 桌面浮窗：四态轻透玻璃 & 贴边交互（v0.2.0 新增）
+### 1. 桌面浮窗：四态轻透玻璃 & 贴边交互（v0.2.1 新增）
 
 - **四种浮窗形态按需切换**：
   - **今日轻单**：集中展示当日时间轴与全天/多日安排，正在进行的任务自带进度条与剩余时间；支持直接勾选完成、内联展开子任务、悬停 `+15m` 顺延、底部切换查看「待安排 / 未来安排」并一键排入时间线，以及底部智能快录。
@@ -125,7 +125,7 @@
 
 - **允许重叠，尊重真实日程**：多个任务块与定时重复事项可以在同一时段并列排布（自动等宽分列），不将重叠当作冲突报错。
 - **丝滑调时与就地新建**：支持整块上下拖动与上下边缘拉伸调整时长（`15 / 30` 分钟吸附，按住 `Alt` 5 分钟微调），也支持在时间轴空白处直接拖动或双击就地新建。
-- **时间轴卡片内联子任务与清单浮层（v0.2.0 升级）**：时间轴任务块会根据时长自适应展示带步骤序号的**内联子任务勾选行**与备注摘要，支持直接在卡片上完成步骤并自动推进到下一批未完子任务，也可点击 `+N 未完` / `N/M` 徽章在原地展开完整子任务清单浮层；点击任务块还可在右侧 `360px` 详情抽屉中全面编辑（带未保存离开保护）。
+- **时间轴卡片内联子任务与清单浮层（v0.2.1 升级）**：时间轴任务块会根据时长自适应展示带步骤序号的**内联子任务勾选行**与备注摘要，支持直接在卡片上完成步骤并自动推进到下一批未完子任务，也可点击 `+N 未完` / `N/M` 徽章在原地展开完整子任务清单浮层；点击任务块还可在右侧 `360px` 详情抽屉中全面编辑（带未保存离开保护）。
 - **农历、节气与法定节假日**：内置 `2026` 年中国法定节假日与调休补班兜底数据，支持通过 jsDelivr（`NateScarlet/holiday-cn`）按年份增量更新并离线缓存，同步驱动工作台与桌面浮窗的「休 / 班」角标及「法定工作日」重复规则。
 
 ### 4. 草稿箱、按日快照重复规则与 30 天回收站

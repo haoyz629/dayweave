@@ -8,7 +8,7 @@
   <p>面向 Windows 的本地优先任务与日程编织工作台 —— 融合 24 小时非独占时间轴工作台与多形态桌面毛玻璃浮窗，以本机 SQLite 事务守住每一步事实。</p>
   <p>
     <a href="https://github.com/haoyz629/dayweave/releases">
-      <img src="https://img.shields.io/badge/Download-GitHub%20Releases%20v0.2.2-2563EB?style=flat-square&logo=github" alt="Download v0.2.2 from GitHub Releases" />
+      <img src="https://img.shields.io/badge/Download-GitHub%20Releases%20v0.2.3-2563EB?style=flat-square&logo=github" alt="Download v0.2.3 from GitHub Releases" />
     </a>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0F172A?style=flat-square" alt="Windows 10 / 11" />
     <img src="https://img.shields.io/badge/Storage-Local%20SQLite-0F7652?style=flat-square" alt="Local SQLite" />
@@ -40,7 +40,7 @@
 
 > **推荐普通用户直接下载安装包使用，无需配置任何开发环境。**
 
-1. 前往 **[GitHub Releases 页面](https://github.com/haoyz629/dayweave/releases)**，在最新版本（当前为 `v0.2.2`）下下载 Windows 安装程序（NSIS `.exe` 安装包）。
+1. 前往 **[GitHub Releases 页面](https://github.com/haoyz629/dayweave/releases)**，在最新版本（当前为 `v0.2.3`）下下载 Windows 安装程序（NSIS `.exe` 安装包）。
 2. 双击运行安装程序，按向导完成安装即可启动 **今序 · Dayweave**。
 3. 后续有新版本发布时，前往 **[Releases 页面](https://github.com/haoyz629/dayweave/releases)** 下载覆盖安装即可保留本机数据。
 

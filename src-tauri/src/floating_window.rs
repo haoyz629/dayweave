@@ -1998,6 +1998,7 @@ mod win_impl {
         mpsc,
     };
     use std::thread;
+    use std::time::Duration;
 
     use tauri::{AppHandle, WebviewWindow};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -2016,10 +2017,10 @@ mod win_impl {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, FindWindowW, GetCursorPos, GetMessageW, GetWindowRect,
-        GetWindowThreadProcessId, PostThreadMessageW, SetWindowLongPtrW, SetWindowPos,
-        GWLP_HWNDPARENT, GWLP_WNDPROC, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, MSG,
-        SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS,
-        WM_APP, WM_HOTKEY, WM_QUIT, WM_WINDOWPOSCHANGING,
+        GetWindowThreadProcessId, PeekMessageW, PostThreadMessageW, SetWindowLongPtrW,
+        SetWindowPos, GWLP_HWNDPARENT, GWLP_WNDPROC, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST,
+        MSG, PM_NOREMOVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        WINDOWPOS, WM_APP, WM_HOTKEY, WM_QUIT, WM_USER, WM_WINDOWPOSCHANGING,
     };
 
     use super::{acrylic_tint_and_alpha, normalize_theme, parse_shortcut, trigger_quick_capture, ParsedShortcut};
@@ -2501,15 +2502,25 @@ mod win_impl {
 
     impl HotkeyController {
         pub fn start(app: AppHandle) -> Self {
+            Self::start_with_callback(move || trigger_quick_capture(&app))
+        }
+
+        pub(crate) fn start_with_callback(on_hotkey: impl Fn() + Send + 'static) -> Self {
             let (tx, rx) = mpsc::channel::<RebindRequest>();
             let (tid_tx, tid_rx) = mpsc::sync_channel::<u32>(1);
 
             thread::spawn(move || {
+                let mut msg: MSG = unsafe { std::mem::zeroed() };
+                // Force Win32 to create this thread's message queue BEFORE publishing its
+                // thread ID; otherwise an immediate PostThreadMessageW from the caller fails
+                // with ERROR_INVALID_THREAD_ID (1444) and leaves the main thread deadlocked.
+                unsafe {
+                    PeekMessageW(&mut msg, std::ptr::null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
+                }
                 let tid = unsafe { GetCurrentThreadId() };
                 let _ = tid_tx.send(tid);
 
                 let mut active: Option<ParsedShortcut> = None;
-                let mut msg: MSG = unsafe { std::mem::zeroed() };
 
                 loop {
                     let res = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
@@ -2517,7 +2528,7 @@ mod win_impl {
                         break;
                     }
                     if msg.message == WM_HOTKEY && msg.wParam as i32 == HOTKEY_ID {
-                        trigger_quick_capture(&app);
+                        on_hotkey();
                     } else if msg.message == WM_APP_REBIND {
                         while let Ok(req) = rx.try_recv() {
                             let prev = active;
@@ -2574,11 +2585,16 @@ mod win_impl {
                 }
             });
 
-            let thread_id = tid_rx.recv().unwrap_or(0);
+            let thread_id = tid_rx
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap_or(0);
             Self { thread_id, tx }
         }
 
         pub fn bind(&self, raw: &str) -> Result<(), String> {
+            if self.thread_id == 0 {
+                return Err("全局快捷键服务未就绪".to_string());
+            }
             let parsed = if raw.trim().is_empty() {
                 None
             } else {
@@ -2592,11 +2608,21 @@ mod win_impl {
                     reply: reply_tx,
                 })
                 .map_err(|_| "全局快捷键服务未就绪".to_string())?;
-            unsafe {
-                PostThreadMessageW(self.thread_id, WM_APP_REBIND, 0, 0);
+            let mut posted = false;
+            for attempt in 0..5 {
+                if unsafe { PostThreadMessageW(self.thread_id, WM_APP_REBIND, 0, 0) } != 0 {
+                    posted = true;
+                    break;
+                }
+                if attempt < 4 {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+            if !posted {
+                return Err("无法通知全局快捷键服务".to_string());
             }
             reply_rx
-                .recv()
+                .recv_timeout(Duration::from_secs(2))
                 .map_err(|_| "全局快捷键响应超时".to_string())?
         }
     }
@@ -3019,5 +3045,16 @@ mod tests {
         assert_eq!(wide_board, (276, 96, 1000, 620));
         let back_today = simulate_view_switch(&mut anchor, wide_board, 332, 480, work, false, "none");
         assert_eq!(back_today, today_l);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hotkey_controller_immediate_bind_never_deadlocks_on_startup() {
+        for _ in 0..30 {
+            let controller = HotkeyController::start_with_callback(|| {});
+            controller
+                .bind("")
+                .expect("immediate bind after HotkeyController::start must succeed");
+        }
     }
 }

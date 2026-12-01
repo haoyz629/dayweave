@@ -542,10 +542,6 @@ fn initialize_app_logo(app: AppHandle) -> Result<(), String> {
                 .map_err(|error| error.to_string())?;
         }
     }
-    if let Some(tray) = app.tray_by_id("main-tray") {
-        tray.set_icon(Some(tray_logo()))
-            .map_err(|error| error.to_string())?;
-    }
     Ok(())
 }
 

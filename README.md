@@ -8,11 +8,11 @@
   <p>面向 Windows 的本地优先任务与日程编织工作台 —— 融合 24 小时非独占时间轴工作台与多形态桌面毛玻璃浮窗，以本机 SQLite 事务守住每一步事实。</p>
   <p>
     <a href="https://github.com/haoyz629/dayweave/releases">
-      <img src="https://img.shields.io/badge/Download-GitHub%20Releases%20v0.2.3-2563EB?style=flat-square&logo=github" alt="Download v0.2.3 from GitHub Releases" />
+      <img src="https://img.shields.io/badge/Download-GitHub%20Releases-2563EB?style=flat-square&logo=github" alt="从 GitHub Releases 下载" />
     </a>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0F172A?style=flat-square" alt="Windows 10 / 11" />
     <img src="https://img.shields.io/badge/Storage-Local%20SQLite-0F7652?style=flat-square" alt="Local SQLite" />
-    <img src="https://img.shields.io/badge/UI-Win11%20Fluent%20Light%20Mica%20%26%20Acrylic-2563EB?style=flat-square" alt="Win11 Fluent Light Mica & Acrylic" />
+    <img src="https://img.shields.io/badge/UI-Win11%20Fluent%20Mica%20%26%20Acrylic-2563EB?style=flat-square" alt="Win11 Fluent Mica & Acrylic" />
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square" alt="Apache-2.0 License" />
     </a>
@@ -38,9 +38,9 @@
 
 ## 下载与使用
 
-> **推荐普通用户直接下载安装包使用，无需配置任何开发环境。**
+> **推荐普通用户直接下载安装包使用，无需配置任何开发环境。** 当前源码版本为 `v0.2.4`，可下载版本以 GitHub Releases 为准。
 
-1. 前往 **[GitHub Releases 页面](https://github.com/haoyz629/dayweave/releases)**，在最新版本（当前为 `v0.2.3`）下下载 Windows 安装程序（NSIS `.exe` 安装包）。
+1. 前往 **[GitHub Releases 页面](https://github.com/haoyz629/dayweave/releases)**，下载最新发布的 Windows 安装程序（NSIS `.exe` 安装包）。
 2. 双击运行安装程序，按向导完成安装即可启动 **今序 · Dayweave**。
 3. 后续有新版本发布时，前往 **[Releases 页面](https://github.com/haoyz629/dayweave/releases)** 下载覆盖安装即可保留本机数据。
 
@@ -111,7 +111,7 @@
   - **紧凑月历**：精巧月格叠加农历/节气与法定「休 / 班」角标，点选任意日期即可在下方面板查看当天安排并向该日快速录入。
   - **桌面大月历**：可向八个方向自由调整宽高的桌面日历看板，直接铺展跨多日连续任务条与每日事项，点击日期或卡片即可跳转回主工作台对应视图。
   - **悬浮胶囊**：304×42 的精简悬浮条，专注呈现当前或下一项日程，支持一键打卡、点击 `+` 展开临时快录条以及双击恢复展开态。
-- **Windows 原生毛玻璃与细节控制**：基于系统 Acrylic 质感渲染，可在浮窗设置浮层实时调节**毛玻璃浓度**（`0–75%`，提供「极透 6% / 通透 16% / 柔和 42%」预设）、开启**悬停温和清晰**、切换浮窗独立的**浅色 / 黑色玻璃外观**以及**锁定位置**防误拖。
+- **Windows 原生毛玻璃与细节控制**：基于系统 Acrylic 质感渲染，可在浮窗设置浮层实时调节**毛玻璃浓度**（`0–75%`，提供「极透 6% / 通透 16% / 柔和 42%」预设）、开启**悬停温和清晰**、选择**跟随主应用 / 浅色 / 暗色**外观，以及**锁定位置**防误拖。浮窗默认跟随主应用。
 - **置顶悬浮 / 贴靠桌面 & 边缘吸附收起**：既可「置顶悬浮」在窗口之上随时看单，也可切换为「贴靠桌面」留在壁纸层（`Win+D` 返回桌面时依然保留）；开启边缘吸附后，拖至屏幕左、右或顶部边缘自动贴靠，移开鼠标平滑收起为 `10px` 细条、靠边自动展开。
 - **全局快捷键与主窗口无缝联动**：支持在主窗口标题栏一键最小化并唤起浮窗、在系统托盘菜单一键切换主窗口或桌面浮窗显示，也支持全局快捷键（默认 `Alt+Shift+Space`）在任意应用中呼出并聚焦快录；浮窗内按 `Ctrl+M` 随时唤起主工作台。
 
@@ -136,7 +136,7 @@
 
 ### 5. Windows 原生桌面体验
 
-- **Win11 浅色云母工作台**：`48px` 无边框集成标题栏、`56px` 左侧图标导航、高对比浅色陶瓷卡片，配合自定义窗口控制与单实例运行保护。
+- **Win11 双主题工作台**：支持浅色云母、暗色灰阶和跟随系统，可从左侧导航底部快速切换。保留 `48px` 无边框集成标题栏、`56px` 左侧图标导航、自定义窗口控制和单实例运行保护。
 - **WinRT 原生提醒与系统托盘**：支持关闭窗口最小化到托盘与开机自启；托盘右键菜单精简为「显示 / 隐藏主窗口」「显示 / 隐藏桌面浮窗」与「退出」，并禁用主窗口与浮窗浏览器默认右键菜单；为当日时间轴任务提供开始前/结束前 `0–60` 分钟桌面通知，通知内可直接「打开今序」「快捷完成」「稍后提醒」或「我知道了」。
 
 ---
@@ -172,7 +172,6 @@
 
 - **本机优先与隐私**：所有任务、子任务、标签、草稿、重复规则与偏好设置（含浮窗形态、位置与外观）均保存在本机 Tauri 应用数据目录的 `dayweave.sqlite3`（SQLite WAL 模式，Rust 事务校验提交）。除可选的公开法定节假日年度 JSON 更新外，应用不发起其他网络请求，不收集任何个人数据或遥测。
 - **当前版本边界**：
-  - 主工作台当前聚焦**浅色模式**开发与验收（主界面暗色模式暂缓；桌面浮窗单独支持浅色 / 黑色毛玻璃外观以适配不同桌面壁纸）。
   - 当前不包含云端账号同步、外部日历集成、AI 助手、周视图或应用内自动更新。
 
 ---
@@ -186,7 +185,7 @@
 | 维度 | 实现 |
 | --- | --- |
 | **桌面框架** | Tauri v2（Rust 原生后端 + 双 WebView 窗口 + 系统托盘 + 全局热键 + 单实例 + 开机自启 + WinRT 通知） |
-| **前端工作台** | React 18 + TypeScript + Win11 Fluent 浅色云母与桌面毛玻璃样式体系 |
+| **前端工作台** | React 18 + TypeScript + Win11 Fluent 浅暗双主题与桌面毛玻璃样式 |
 | **本地持久化** | 本机 SQLite（`rusqlite` bundled，Schema v3，Rust 事务校验） |
 | **时区与日历** | 简体中文 · 北京时间（`Asia/Shanghai`）、农历、二十四节气、2026 内置法定节假日 |
 | **应用标识 / 库名** | `com.dayweave.desktop` · `dayweave.sqlite3` |

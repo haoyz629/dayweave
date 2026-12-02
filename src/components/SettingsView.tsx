@@ -673,7 +673,7 @@ export function SettingsView({
             <dl className="dw-about-facts">
               <div>
                 <dt>版本</dt>
-                <dd className="font-mono">0.2.3</dd>
+                <dd className="font-mono">0.2.4</dd>
               </div>
               <div>
                 <dt>数据存储</dt>

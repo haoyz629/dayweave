@@ -177,11 +177,19 @@
 .dw-minical-pill.is-today {
   background: var(--w-accent-soft);
   color: var(--w-accent-ink);
-  font-weight: 600;
+  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.34);
+  font-weight: 700;
 }
-.dw-minical-pill.is-selected {
+:root[data-theme="dark"] .dw-minical-pill.is-today {
+  background: rgba(10, 132, 255, 0.26);
+  color: #82C6FF;
+  box-shadow: inset 0 0 0 1px rgba(100, 181, 255, 0.62);
+}
+.dw-minical-pill.is-selected,
+:root[data-theme="dark"] .dw-minical-pill.is-selected {
   background: var(--w-accent);
   color: var(--w-accent-on);
+  box-shadow: none;
   font-weight: 600;
 }
 .dw-minical-num {
@@ -2369,10 +2377,19 @@
 .dw-month-day-num.is-today {
   background: var(--w-accent-soft);
   color: var(--w-accent-ink);
+  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.34);
+  font-weight: 700;
 }
-.dw-month-day-num.is-selected {
+:root[data-theme="dark"] .dw-month-day-num.is-today {
+  background: rgba(10, 132, 255, 0.26);
+  color: #82C6FF;
+  box-shadow: inset 0 0 0 1px rgba(100, 181, 255, 0.62);
+}
+.dw-month-day-num.is-selected,
+:root[data-theme="dark"] .dw-month-day-num.is-selected {
   background: var(--w-accent);
   color: var(--w-accent-on);
+  box-shadow: none;
 }
 .dw-month-cell-badges {
   display: flex;

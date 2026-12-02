@@ -1007,9 +1007,9 @@ html.dw-floating-doc #root {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
+  gap: 1.5px;
   cursor: pointer;
-  padding: 4px 2px 3px;
+  padding: 2px 2px 2px;
   transition: background 130ms var(--w-ease), border-color 130ms var(--w-ease), box-shadow 130ms var(--w-ease);
 }
 .dw-fl-cal-cell:hover {
@@ -1017,12 +1017,18 @@ html.dw-floating-doc #root {
 }
 
 .dw-fl-cal-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
   font-family: var(--w-font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 12px;
   font-weight: 600;
-  line-height: 1.1;
+  line-height: 1;
   color: var(--fl-ink-primary);
+  transition: background 130ms var(--w-ease), color 130ms var(--w-ease);
 }
 .dw-fl-cal-lunar {
   font-size: 9px;
@@ -1063,45 +1069,35 @@ html.dw-floating-doc #root {
   opacity: 0.45;
 }
 
-/* Today (unselected): soft sapphire glass tint */
+/* Today (unselected): soft sapphire circular badge on neutral cell (unified with main app) */
 .dw-fl-cal-cell.is-today {
-  background: rgba(37, 99, 235, 0.12);
-  border-color: rgba(37, 99, 235, 0.24);
+  background: transparent;
+  border-color: transparent;
+}
+.dw-fl-cal-cell.is-today:hover {
+  background: rgba(255, 255, 255, 0.48);
 }
 .dw-fl-cal-cell.is-today .dw-fl-cal-num {
+  background: rgba(37, 99, 235, 0.16);
   color: var(--w-accent-ink);
+  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.42);
   font-weight: 700;
 }
 
-/* Selected (non-today): clean frosted glass selection ring */
-.dw-fl-cal-cell.is-selected:not(.is-today) {
-  background: rgba(255, 255, 255, 0.68);
-  border-color: rgba(37, 99, 235, 0.46);
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06);
+/* Selected (today or non-today): frosted neutral cell + flat solid Sapphire circle */
+.dw-fl-cal-cell.is-selected {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
 }
-
-/* Today + Selected: ONE unified iconic Sapphire Tile (no box-inside-a-box clutter!) */
-.dw-fl-cal-cell.is-today.is-selected {
-  background: var(--w-accent-grad);
-  border-color: rgba(29, 78, 216, 0.45);
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28);
+.dw-fl-cal-cell.is-selected:hover {
+  background: rgba(255, 255, 255, 0.80);
 }
-.dw-fl-cal-cell.is-today.is-selected .dw-fl-cal-num {
-  color: #FFFFFF;
-}
-.dw-fl-cal-cell.is-today.is-selected .dw-fl-cal-lunar,
-.dw-fl-cal-cell.is-today.is-selected .dw-fl-cal-lunar.is-accent {
-  color: rgba(255, 255, 255, 0.88);
-}
-.dw-fl-cal-cell.is-today.is-selected .dw-fl-cal-dot {
-  background: rgba(255, 255, 255, 0.92);
+.dw-fl-cal-cell.is-selected .dw-fl-cal-num {
+  background: var(--w-accent);
+  color: var(--w-accent-on);
   box-shadow: none;
-}
-.dw-fl-cal-cell.is-today.is-selected .dw-fl-cal-dot.is-flex {
-  background: #FDE68A;
-}
-.dw-fl-cal-cell.is-today.is-selected .dw-fl-hol {
-  color: rgba(255, 255, 255, 0.92);
+  font-weight: 600;
 }
 
 .dw-fl-hol {
@@ -1221,23 +1217,33 @@ html.dw-floating-doc #root {
   align-items: center;
   justify-content: space-between;
   gap: 3px;
-  height: 16px;
+  height: 18px;
   flex-shrink: 0;
 }
 .dw-fl-board-num-wrap { display: flex; align-items: center; gap: 3px; }
 .dw-fl-board-num {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
   font-family: var(--w-font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
+  line-height: 1;
   color: var(--fl-ink-primary);
 }
 .dw-fl-board-cell.is-today .dw-fl-board-num {
+  background: rgba(37, 99, 235, 0.16);
+  color: var(--w-accent-ink);
+  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.42);
+  font-weight: 700;
+}
+.dw-fl-board-cell.is-selected .dw-fl-board-num {
   background: var(--w-accent);
   color: var(--w-accent-on, #FFFFFF);
-  padding: 0.5px 5px;
-  border-radius: 4px;
-  font-size: 10px;
+  box-shadow: none;
 }
 .dw-fl-board-lunar {
   font-size: 9px;
@@ -2207,48 +2213,39 @@ html.dw-floating-doc #root {
   background: rgba(44, 44, 46, 0.60);
 }
 
-/* Dark Month Calendar (Compact & Board) */
+/* Dark Month Calendar (Compact & Board — Unified with Main App Circular Accent Badge) */
 .dw-fl-root[data-theme="dark"] .dw-fl-nav-seg + .dw-fl-nav-seg {
   border-left-color: rgba(255, 255, 255, 0.10);
 }
 .dw-fl-root[data-theme="dark"] .dw-fl-weekdays .is-weekend {
   color: rgba(142, 142, 147, 0.78);
 }
-.dw-fl-root[data-theme="dark"] .dw-fl-cal-cell:hover {
-  background: rgba(44, 44, 46, 0.76);
-}
-.dw-fl-root[data-theme="dark"] .dw-fl-cal-cell.is-today {
-  background: rgba(10, 132, 255, 0.18);
-  border-color: rgba(100, 181, 255, 0.34);
+.dw-fl-root[data-theme="dark"] .dw-fl-cal-cell:hover,
+.dw-fl-root[data-theme="dark"] .dw-fl-cal-cell.is-today:hover {
+  background: rgba(44, 44, 46, 0.72);
 }
 .dw-fl-root[data-theme="dark"] .dw-fl-cal-cell.is-today .dw-fl-cal-num {
-  color: #64B5FF;
+  background: rgba(10, 132, 255, 0.26);
+  color: #82C6FF;
+  box-shadow: inset 0 0 0 1px rgba(100, 181, 255, 0.62);
+  font-weight: 700;
 }
-.dw-fl-root[data-theme="dark"] .dw-fl-cal-cell.is-selected:not(.is-today) {
-  background: rgba(36, 36, 38, 0.90);
-  border-color: rgba(100, 181, 255, 0.54);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+.dw-fl-root[data-theme="dark"] .dw-fl-cal-cell.is-selected {
+  background: rgba(36, 36, 38, 0.88);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: none;
 }
-.dw-fl-root[data-theme="dark"] .dw-fl-cal-cell.is-today.is-selected {
-  background: var(--w-accent-grad);
-  border-color: rgba(100, 181, 255, 0.68);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.38);
+.dw-fl-root[data-theme="dark"] .dw-fl-cal-cell.is-selected:hover {
+  background: rgba(44, 44, 46, 0.92);
 }
-.dw-fl-root[data-theme="dark"] .dw-fl-cal-cell.is-today.is-selected .dw-fl-cal-num {
+.dw-fl-root[data-theme="dark"] .dw-fl-cal-cell.is-selected .dw-fl-cal-num {
+  background: var(--w-accent);
   color: var(--w-accent-on);
+  box-shadow: none;
+  font-weight: 600;
 }
-.dw-fl-root[data-theme="dark"] .dw-fl-cal-cell.is-today.is-selected .dw-fl-cal-lunar,
-.dw-fl-root[data-theme="dark"] .dw-fl-cal-cell.is-today.is-selected .dw-fl-cal-lunar.is-accent {
-  color: rgba(255, 255, 255, 0.88);
-}
-.dw-fl-root[data-theme="dark"] .dw-fl-cal-cell.is-today.is-selected .dw-fl-cal-dot {
-  background: var(--w-accent-on);
-}
-.dw-fl-root[data-theme="dark"] .dw-fl-cal-cell.is-today.is-selected .dw-fl-cal-dot.is-flex {
-  background: #FDE68A;
-}
-.dw-fl-root[data-theme="dark"] .dw-fl-cal-cell.is-today.is-selected .dw-fl-hol {
-  color: rgba(255, 255, 255, 0.92);
+.dw-fl-root[data-theme="dark"] .dw-fl-cal-dot:not(.is-flex) {
+  background: var(--w-tag-blue);
 }
 
 .dw-fl-root[data-theme="dark"] .dw-fl-board-cell {
@@ -2256,7 +2253,8 @@ html.dw-floating-doc #root {
   border-color: rgba(255, 255, 255, 0.08);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
-.dw-fl-root[data-theme="dark"] .dw-fl-board-cell:hover {
+.dw-fl-root[data-theme="dark"] .dw-fl-board-cell:hover,
+.dw-fl-root[data-theme="dark"] .dw-fl-board-cell.is-today:hover {
   background: rgba(44, 44, 46, 0.72);
   border-color: rgba(255, 255, 255, 0.15);
 }
@@ -2264,18 +2262,29 @@ html.dw-floating-doc #root {
   background: rgba(17, 17, 19, 0.46);
 }
 .dw-fl-root[data-theme="dark"] .dw-fl-board-cell.is-today {
-  background: rgba(21, 37, 56, 0.62);
-  border-color: rgba(100, 181, 255, 0.34);
-  box-shadow: inset 0 1px 0 rgba(100, 181, 255, 0.12);
+  background: rgba(28, 28, 30, 0.66);
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.dw-fl-root[data-theme="dark"] .dw-fl-board-cell.is-today .dw-fl-board-num {
+  background: rgba(10, 132, 255, 0.26);
+  color: #82C6FF;
+  box-shadow: inset 0 0 0 1px rgba(100, 181, 255, 0.62);
+  font-weight: 700;
 }
 .dw-fl-root[data-theme="dark"] .dw-fl-board-cell.is-selected {
   background: rgba(36, 36, 38, 0.88);
-  border-color: rgba(255, 255, 255, 0.22);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.dw-fl-root[data-theme="dark"] .dw-fl-board-cell.is-selected .dw-fl-board-num {
+  background: var(--w-accent);
+  color: var(--w-accent-on);
+  box-shadow: none;
 }
 .dw-fl-root[data-theme="dark"] .dw-fl-board-cell.is-selected:hover {
   background: rgba(44, 44, 46, 0.92);
-  border-color: rgba(255, 255, 255, 0.28);
+  border-color: rgba(255, 255, 255, 0.24);
 }
 .dw-fl-root[data-theme="dark"] .dw-fl-board-span-bar:hover,
 .dw-fl-root[data-theme="dark"] .dw-fl-board-span-bar.is-hovered {

@@ -3,7 +3,9 @@ param(
     [ValidateSet("Debug", "Release")]
     [string]$Configuration = "Debug",
 
-    [switch]$StopRunningApp
+    [switch]$StopRunningApp,
+
+    [string]$UpdateConfig
 )
 
 $ErrorActionPreference = "Stop"
@@ -66,6 +68,15 @@ $targetName = $Configuration.ToLowerInvariant()
 $expectedExecutable = [System.IO.Path]::GetFullPath(
     (Join-Path $repositoryRoot "src-tauri\target\$targetName\dayweave.exe")
 )
+if ($UpdateConfig) {
+    if ($Configuration -ne 'Release') { throw 'UpdateConfig is only supported for Release packaging.' }
+    $UpdateConfig = (Resolve-Path -LiteralPath $UpdateConfig).Path
+    $updateSettings = Get-Content -Raw -LiteralPath $UpdateConfig | ConvertFrom-Json
+    if ($updateSettings.bundle.createUpdaterArtifacts -ne $true -or -not $updateSettings.plugins.updater.pubkey) {
+        throw 'UpdateConfig must enable bundle.createUpdaterArtifacts and include plugins.updater.pubkey.'
+    }
+    if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw 'Set TAURI_SIGNING_PRIVATE_KEY before packaging updates.' }
+}
 
 $matchingProcesses = @()
 $unverifiedProcesses = @()
@@ -112,6 +123,10 @@ if ($Configuration -eq "Debug") {
     $buildArguments += @("--debug", "--config", $debugConfig)
     $bundleArguments += @("--debug", "--config", $debugConfig)
     Write-Host "Debug installer: fast zlib compression (larger than LZMA); build caches are preserved."
+}
+elseif ($UpdateConfig) {
+    $buildArguments += @('--config', $UpdateConfig)
+    $bundleArguments += @('--config', $UpdateConfig)
 }
 
 $originalPath = $env:PATH
@@ -161,6 +176,22 @@ if ($installer.LastWriteTimeUtc -lt $buildStartedAtUtc.AddSeconds(-5)) {
 Assert-DayweaveArtifactIntegrity -LiteralPath $expectedExecutable
 Assert-DayweaveArtifactIntegrity -LiteralPath $installer.FullName
 
+$signaturePath = $null
+if ($UpdateConfig) {
+    $signature = Get-Item -LiteralPath ($installer.FullName + '.sig')
+    if (!$signature.Length -or $signature.LastWriteTimeUtc -lt $buildStartedAtUtc.AddSeconds(-5)) {
+        throw 'The updater signature is empty or predates this build.'
+    }
+    $encoding = [Text.Encoding]::UTF8
+    $publicText = $encoding.GetString([Convert]::FromBase64String($updateSettings.plugins.updater.pubkey.Trim()))
+    $signatureText = $encoding.GetString([Convert]::FromBase64String((Get-Content -Raw -LiteralPath $signature.FullName).Trim()))
+    $publicData = [Convert]::FromBase64String(($publicText -split '\r?\n')[1])
+    $signatureData = [Convert]::FromBase64String(($signatureText -split '\r?\n')[1])
+    if ([Convert]::ToBase64String($publicData, 2, 8) -cne [Convert]::ToBase64String($signatureData, 2, 8)) {
+        throw 'The updater signature key does not match the configured public key.'
+    }
+    $signaturePath = $signature.FullName
+}
 $hash = Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256
 $timings.verificationSeconds = [Math]::Round($stageTimer.Elapsed.TotalSeconds, 2)
 $timings.totalSeconds = [Math]::Round($totalTimer.Elapsed.TotalSeconds, 2)
@@ -168,6 +199,7 @@ Write-Host "[3/3] Verification completed in $($timings.verificationSeconds) s; t
 $result = [ordered]@{
     configuration = $Configuration
     installerPath = $installer.FullName
+    updateSignaturePath = $signaturePath
     bytes = $installer.Length
     mebibytes = [Math]::Round($installer.Length / 1MB, 2)
     sha256 = $hash.Hash

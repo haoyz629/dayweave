@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { HolidayCalendarSnapshot } from "./official-holiday-calendar";
 import type {
+  AppUpdateSource,
   CalendarView,
   Draft,
   DraftInput,
@@ -874,6 +875,33 @@ export async function getHolidayCalendar(): Promise<HolidayCalendarSnapshot> {
 
 export async function checkHolidayUpdates(years: number[] = [], force = false): Promise<HolidayCalendarSnapshot> {
   return invokeDesktop<HolidayCalendarSnapshot>("check_holiday_updates", { years, force });
+}
+
+export async function openProjectHomepage() {
+  const url = "https://github.com/haoyz629/dayweave";
+  if (isDesktopRuntime()) {
+    await invokeDesktop<void>("plugin:opener|open_url", { url });
+  } else {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
+
+export function getAppUpdateInfo() {
+  return isDesktopRuntime()
+    ? invokeDesktop<{ version: string | null; sources: AppUpdateSource[] }>("get_app_update_info")
+    : Promise.resolve({ version: null, sources: [] });
+}
+
+export function checkAppUpdate(source: AppUpdateSource) {
+  return invokeDesktop<string | null>("check_app_update", { source });
+}
+
+export function downloadAppUpdate(source: AppUpdateSource, version: string) {
+  return invokeDesktop<void>("download_app_update", { source, version });
+}
+
+export function installAppUpdate(source: AppUpdateSource, version: string) {
+  return invokeDesktop<void>("install_app_update", { source, version });
 }
 
 // =========================================================================

@@ -14,6 +14,7 @@ import { TitleBar } from "./components/TitleBar";
 import { TooltipHost } from "./components/TooltipHost";
 import { TrashView } from "./components/TrashView";
 import { WorkbenchLeftPanel } from "./components/WorkbenchLeftPanel";
+import { useAppUpdate } from "./app-update";
 import { useHolidayCalendarSync } from "./holiday-calendar-sync";
 import {
   archiveRecurringRule,
@@ -168,6 +169,7 @@ export default function App() {
   const subtaskOrderPending = useRef(new Set<string>());
   const settingsVersion = useRef(0);
   const [loaded, setLoaded] = useState(false);
+  const [quickText, setQuickText] = useState("");
 
   const systemPrefersDark = useSystemPrefersDark();
   const resolvedTheme = useMemo(
@@ -206,6 +208,7 @@ export default function App() {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), undo ? 10_000 : 3000);
   }, []);
+  const appUpdate = useAppUpdate(loaded && !savingSettings, settings, showToast);
 
   const flashWovenTask = useCallback((taskId: string) => {
     setJustWovenTaskId(taskId);
@@ -1188,6 +1191,8 @@ export default function App() {
         reminderEnabled: "ui.reminder.enabled",
         taskLeadMinutes: "ui.reminder.task_lead",
         closeToTray: "ui.desktop.close_to_tray",
+        appUpdateSource: "ui.app_update.source",
+        autoCheckAppUpdates: "ui.app_update.auto_check",
       };
       settingWritePending.current = true;
       setSavingSettings(true);
@@ -1289,6 +1294,8 @@ export default function App() {
           else navigate({ activeModule: "workbench", calendarView: v });
         }}
         onQuickCapture={handleQuickCapture}
+        quickText={quickText}
+        onQuickTextChange={setQuickText}
         onOpenCreateModal={() => {
           if (createModalOpen) return;
           setDraftsOpen(false);
@@ -1489,6 +1496,8 @@ export default function App() {
             resolvedTheme={resolvedTheme}
             floatingState={floatingState}
             savingSettings={!loaded || savingSettings}
+            appUpdate={appUpdate}
+            hasUnsavedWork={Boolean(quickText.trim() || createModalOpen || isInspectorDirty || pendingOccReschedule)}
             tags={tags}
             tasks={tasks}
             onUpdateSetting={(k, v) => void handleUpdateSetting(k, v)}

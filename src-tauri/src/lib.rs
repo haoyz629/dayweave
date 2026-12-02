@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 
+mod app_update;
 mod database;
 mod desktop_notifications;
 mod domain;
@@ -707,6 +708,7 @@ pub fn run() {
         )
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|application| {
             let data_dir = application.path().app_data_dir()?;
             legacy::migrate_database(&data_dir)?;
@@ -717,6 +719,7 @@ pub fn run() {
                 database: Mutex::new(database),
             });
             application.manage(floating_window::FloatingRuntime::new());
+            application.manage(app_update::AppUpdateState::default());
             legacy::migrate_local_storage(&application.path().app_local_data_dir()?)?;
             tauri::WebviewWindowBuilder::from_config(
                 application,
@@ -789,6 +792,10 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            app_update::get_app_update_info,
+            app_update::check_app_update,
+            app_update::download_app_update,
+            app_update::install_app_update,
             get_holiday_calendar,
             check_holiday_updates,
             get_workspace_snapshot,

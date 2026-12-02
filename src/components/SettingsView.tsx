@@ -1,7 +1,10 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
+import { CopySeparator } from "../copy-separator";
 import { HolidayCalendarSettings } from "../holiday-calendar-status";
+import { Logo } from "../logo";
 import {
   getAutostartEnabled,
+  openProjectHomepage,
   resetFloatingPosition,
   sendTestNotification,
   setAutostartEnabled,
@@ -26,6 +29,8 @@ import type {
   Task,
   ThemeMode,
 } from "../types/dayweave";
+import type { useAppUpdate } from "../app-update";
+import { AppUpdateSettings } from "./AppUpdateSettings";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
 import { FluentSelect } from "./FluentSelect";
 import { ThemeModeIcon } from "./ThemeModeIcon";
@@ -35,6 +40,8 @@ interface SettingsViewProps {
   resolvedTheme: ResolvedTheme;
   floatingState: FloatingState;
   savingSettings: boolean;
+  appUpdate: ReturnType<typeof useAppUpdate>;
+  hasUnsavedWork: boolean;
   tags: Tag[];
   tasks: Task[];
   onUpdateSetting: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
@@ -49,6 +56,8 @@ export function SettingsView({
   resolvedTheme,
   floatingState,
   savingSettings,
+  appUpdate,
+  hasUnsavedWork,
   tags,
   tasks,
   onUpdateSetting,
@@ -667,27 +676,61 @@ export function SettingsView({
             </div>
           </div>
 
-          {/* 6. About */}
-          <div className="dw-settings-card">
-            <div className="dw-settings-card-title">关于 今序 · Dayweave</div>
-            <dl className="dw-about-facts">
-              <div>
-                <dt>版本</dt>
-                <dd className="font-mono">0.2.4</dd>
+          {/* 7. About & App Updates */}
+          <div className="dw-settings-card dw-about-card">
+            <div className="dw-about-hero">
+              <div className="dw-about-brand">
+                <div className="dw-about-logo">
+                  <Logo />
+                </div>
+                <div className="dw-about-identity">
+                  <div className="dw-about-name-row">
+                    <h3 className="dw-about-name">
+                      今序<CopySeparator /><span lang="en">Dayweave</span>
+                    </h3>
+                    <span className="dw-about-version font-mono tabular-nums">
+                      {appUpdate.info?.version
+                        ? appUpdate.info.version.startsWith("v")
+                          ? appUpdate.info.version
+                          : `v${appUpdate.info.version}`
+                        : "—"}
+                    </span>
+                  </div>
+                  <div className="dw-about-meta">
+                    <span>让今天，井然有序</span>
+                    <CopySeparator />
+                    <span>
+                      本机数据 <code className="dw-about-db font-mono">dayweave.sqlite3</code>
+                    </span>
+                  </div>
+                </div>
               </div>
-              <div>
-                <dt>数据存储</dt>
-                <dd className="font-mono">dayweave.sqlite3（本机离线）</dd>
-              </div>
-              <div>
-                <dt>语言与时区</dt>
-                <dd>简体中文 · 北京时间 (+08:00)</dd>
-              </div>
-              <div>
-                <dt>隐私原则</dt>
-                <dd>任务与偏好完全存于本机，仅节假日检查访问网络</dd>
-              </div>
-            </dl>
+
+              <button
+                type="button"
+                className="dw-btn-ghost dw-about-github-btn"
+                onClick={() => {
+                  void openProjectHomepage().catch(() => onNotify("无法打开 GitHub 项目主页，请稍后重试", true));
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.05 1.53 1.05.9 1.57 2.36 1.12 2.94.86.09-.67.35-1.12.64-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.3 9.3 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.27 10.27 0 0 0 22 12.26C22 6.58 17.52 2 12 2z" />
+                </svg>
+                <span>在 GitHub 查看</span>
+                <svg className="dw-about-ext" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M7 17L17 7" />
+                  <path d="M9 7h8v8" />
+                </svg>
+              </button>
+            </div>
+
+            <AppUpdateSettings
+              update={appUpdate}
+              autoCheck={settings.autoCheckAppUpdates}
+              disabled={savingSettings}
+              hasUnsavedWork={hasUnsavedWork}
+              onUpdateSetting={onUpdateSetting}
+            />
           </div>
         </div>
       </div>

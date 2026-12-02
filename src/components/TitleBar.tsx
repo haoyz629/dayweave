@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { type Dispatch, FormEvent, type SetStateAction, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Logo } from "../logo";
 import { isDesktopRuntime } from "../tauri";
@@ -22,6 +22,8 @@ interface TitleBarProps {
   onToggleFloating: () => void;
   onSwitchCalendarView: (view: CalendarView) => void;
   onQuickCapture: (rawText: string) => Promise<boolean>;
+  quickText: string;
+  onQuickTextChange: Dispatch<SetStateAction<string>>;
   onOpenCreateModal: () => void;
   onError: (message: string) => void;
 }
@@ -39,10 +41,11 @@ export function TitleBar({
   onToggleFloating,
   onSwitchCalendarView,
   onQuickCapture,
+  quickText,
+  onQuickTextChange: setQuickText,
   onOpenCreateModal,
   onError,
 }: TitleBarProps) {
-  const [quickText, setQuickText] = useState("");
   const { pending, saving, save } = useSaveAttempt();
   const [hintsOpen, setHintsOpen] = useState(false);
   const [maximized, setMaximized] = useState(false);

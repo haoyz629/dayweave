@@ -421,6 +421,12 @@
   margin-top: 2px;
 }
 
+.dw-app-update {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
 /* Three-way sliding theme mode switcher in Settings */
 .dw-theme-seg {
   position: relative;
@@ -525,20 +531,393 @@
   font-weight: 600;
 }
 
-/* About facts table */
-.dw-about-facts {
-  margin: 0;
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 8px 16px;
-  font-size: 13px;
+/* About & App Updates Card */
+.dw-about-card {
+  padding: 18px 20px;
+  gap: 14px;
 }
-.dw-about-facts dt {
-  font-size: 12px;
+
+.dw-about-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.dw-about-brand {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.dw-about-logo {
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.dw-about-logo .dayweave-logo,
+.dw-about-logo img {
+  width: 44px;
+  height: 44px;
+  display: block;
+}
+
+.dw-about-identity {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.dw-about-name-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dw-about-name {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  color: var(--w-text);
+  display: inline-flex;
+  align-items: center;
+}
+
+.dw-about-name .copy-separator {
+  margin: 0 5px;
+  font-weight: 400;
   color: var(--w-text-3);
 }
-.dw-about-facts dd {
-  margin: 2px 0 0;
+
+.dw-about-version {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--w-radius-pill);
+  background: var(--w-subtle);
+  border: 1px solid var(--w-border);
+  color: var(--w-text-2);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.dw-about-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  row-gap: 2px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--w-text-3);
+}
+
+.dw-about-meta .copy-separator {
+  margin: 0 6px;
+  font-weight: 400;
+  opacity: 0.72;
+}
+
+.dw-about-db {
+  font-size: 11.5px;
+  color: var(--w-text-2);
+}
+
+.dw-about-github-btn {
+  flex-shrink: 0;
+}
+
+.dw-about-github-btn .dw-about-ext {
+  opacity: 0.62;
+  transition: transform var(--w-dur-fast) var(--w-ease), opacity var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-about-github-btn:hover .dw-about-ext {
+  opacity: 1;
+  transform: translate(1.5px, -1.5px);
+}
+
+/* Live Update Status Banner */
+.dw-update-banner {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 14px;
+  border-radius: var(--w-radius-md);
+  border: 1px solid var(--w-border);
+  background: var(--w-banner-neutral-bg);
+  transition: background-color var(--w-dur-med) var(--w-ease), border-color var(--w-dur-med) var(--w-ease);
+}
+
+.dw-update-banner.is-busy,
+.dw-update-banner.is-available {
+  background: var(--w-banner-accent-bg);
+  border-color: var(--w-accent-border);
+}
+
+.dw-update-banner.is-ready {
+  background: var(--w-banner-success-bg);
+  border-color: var(--w-success-border);
+}
+
+.dw-update-banner.is-warning {
+  background: var(--w-banner-amber-bg);
+  border-color: var(--w-amber-border);
+}
+
+.dw-update-banner.is-error {
+  background: var(--w-banner-rose-bg);
+  border-color: var(--w-rose-border);
+}
+
+.dw-update-banner.is-disabled {
+  opacity: 0.8;
+}
+
+.dw-update-banner-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.dw-update-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--w-radius-md);
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  background: var(--w-subtle);
+  border: 1px solid var(--w-border);
+  color: var(--w-text-2);
+}
+
+.dw-update-banner.is-busy .dw-update-icon,
+.dw-update-banner.is-available .dw-update-icon {
+  background: var(--w-accent-soft);
+  border-color: var(--w-accent-border);
+  color: var(--w-accent-ink);
+}
+
+.dw-update-banner.is-current .dw-update-icon,
+.dw-update-banner.is-ready .dw-update-icon {
+  background: var(--w-success-soft);
+  border-color: var(--w-success-border);
+  color: var(--w-success-text);
+}
+
+.dw-update-banner.is-warning .dw-update-icon {
+  background: var(--w-amber-soft);
+  border-color: var(--w-amber-border);
+  color: var(--w-amber-text);
+}
+
+.dw-update-banner.is-error .dw-update-icon {
+  background: var(--w-rose-soft);
+  border-color: var(--w-rose-border);
+  color: var(--w-rose-text);
+}
+
+.dw-update-copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dw-update-headline-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dw-update-headline {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
   color: var(--w-text);
-  font-weight: 500;
+}
+
+.dw-update-ver-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: var(--w-radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  background: var(--w-accent-soft);
+  border: 1px solid var(--w-accent-border);
+  color: var(--w-accent-ink);
+}
+
+.dw-update-banner.is-ready .dw-update-ver-pill {
+  background: var(--w-success-soft);
+  border-color: var(--w-success-border);
+  color: var(--w-success-text);
+}
+
+.dw-update-banner.is-warning .dw-update-ver-pill {
+  background: var(--w-amber-soft);
+  border-color: var(--w-amber-border);
+  color: var(--w-amber-text);
+}
+
+.dw-update-banner.is-error .dw-update-ver-pill {
+  background: var(--w-rose-soft);
+  border-color: var(--w-rose-border);
+  color: var(--w-rose-text);
+}
+
+.dw-update-status {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--w-text-2);
+  overflow-wrap: anywhere;
+}
+
+.dw-update-banner.is-busy .dw-update-status,
+.dw-update-banner.is-available .dw-update-status {
+  color: var(--w-accent-ink);
+}
+
+.dw-update-banner.is-ready .dw-update-status {
+  color: var(--w-success-text);
+}
+
+.dw-update-banner.is-warning .dw-update-status {
+  color: var(--w-amber-text);
+}
+
+.dw-update-banner.is-error .dw-update-status {
+  color: var(--w-rose-text);
+}
+
+.dw-update-action {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+
+.dw-update-spin {
+  animation: dw-spin 850ms linear infinite;
+}
+
+@keyframes dw-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.dw-update-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--w-accent-soft);
+  overflow: hidden;
+}
+
+.dw-update-progress::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 38%;
+  border-radius: var(--w-radius-pill);
+  background: var(--w-accent);
+  animation: dw-update-indeterminate 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes dw-update-indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(360%);
+  }
+}
+
+/* Compact Two-Column Update Preferences */
+.dw-update-prefs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding-top: 12px;
+  border-top: 1px solid var(--w-border);
+}
+
+.dw-update-pref {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.dw-update-pref:first-child {
+  padding-right: 16px;
+}
+
+.dw-update-pref + .dw-update-pref {
+  padding-left: 16px;
+  border-left: 1px solid var(--w-border);
+}
+
+.dw-update-pref-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dw-update-modal-ver {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: var(--w-radius-pill);
+  background: var(--w-accent-soft);
+  border: 1px solid var(--w-accent-border);
+  color: var(--w-accent-ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+@media (max-width: 680px) {
+  .dw-update-prefs {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .dw-update-pref:first-child {
+    padding-right: 0;
+  }
+
+  .dw-update-pref + .dw-update-pref {
+    padding-left: 0;
+    padding-top: 12px;
+    border-left: none;
+    border-top: 1px solid var(--w-border);
+  }
 }

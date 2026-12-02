@@ -13,6 +13,8 @@
 
 前往 [GitHub Releases](https://github.com/haoyz629/dayweave/releases)，在已发布的版本中下载 Windows 安装程序（`.exe`），双击按向导安装。运行需要 Microsoft Edge WebView2 Runtime；使用安装包无需配置开发环境。
 
+启用了签名更新的版本可在「偏好设置 → 关于」选择 GitHub 或已配置的 Gitee 镜像。两种更新方式都会在启动时检查：默认自动下载并校验，手动模式只提醒，点击「下载更新」才下载。两种方式都需确认才会退出并安装。「关于」也提供 GitHub 项目主页入口。当前已发布的旧版需先手动安装一个启用了应用内更新的新版。
+
 ## 0.2.4 有什么变化
 
 - **工作台支持双主题**：从左侧导航底部切换浅色、暗色或跟随系统，启动界面也会沿用上次的外观设置。
@@ -64,7 +66,7 @@
 
 任务、草稿、重复规则和偏好设置保存在本机应用数据目录的 `dayweave.sqlite3`。记录、排程和完成任务都可离线使用，无需注册或登录。节假日功能内置 2026 年数据，可联网更新公开的年度节假日数据，不上传个人任务内容。
 
-目前不提供云端同步、外部日历集成、周视图或应用内自动更新。下载新版仍请使用 GitHub Releases。
+目前不提供云端同步、外部日历集成或周视图。应用更新仅读取所选来源的公开发布清单和签名安装包，不上传任务数据。
 
 ## 从源码运行
 
@@ -97,5 +99,6 @@ npm run tauri:build
 
 - [产品定位](PRODUCT.md) · [术语](CONTEXT.md) · [设计规范](DESIGN.md)
 - [架构决策](docs/adr/0008-unified-mica-workbench-and-three-mode-scheduling.md) · [法定节假日维护](docs/holiday-calendar-maintenance.md)
+- [GitHub / Gitee 应用更新发布流程](docs/app-update-publishing.md)
 
 本项目基于 [Apache License 2.0](LICENSE) 开源。

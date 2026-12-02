@@ -67,6 +67,13 @@
   --w-success: #10B981;
   --w-success-text: #0F7652;
   --w-success-soft: rgba(16, 185, 129, 0.12);
+  --w-success-border: rgba(16, 185, 129, 0.28);
+
+  --w-banner-neutral-bg: #F7F9FC;
+  --w-banner-accent-bg: rgba(37, 99, 235, 0.065);
+  --w-banner-success-bg: rgba(16, 185, 129, 0.075);
+  --w-banner-amber-bg: rgba(245, 158, 11, 0.085);
+  --w-banner-rose-bg: rgba(244, 63, 94, 0.075);
 
   --w-amber: #D97706;
   --w-amber-text: #B45309;
@@ -313,6 +320,13 @@
   --w-success: #30D158;
   --w-success-text: #6CE58C;
   --w-success-soft: rgba(48, 209, 88, 0.16);
+  --w-success-border: rgba(48, 209, 88, 0.34);
+
+  --w-banner-neutral-bg: #1B1B1D;
+  --w-banner-accent-bg: rgba(10, 132, 255, 0.12);
+  --w-banner-success-bg: rgba(48, 209, 88, 0.12);
+  --w-banner-amber-bg: rgba(255, 159, 10, 0.13);
+  --w-banner-rose-bg: rgba(255, 69, 58, 0.13);
 
   --w-amber: #FF9F0A;
   --w-amber-text: #FFB84D;

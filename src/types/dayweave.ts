@@ -167,6 +167,8 @@ export interface RescheduleRecurringResult {
   occurrence: RecurringOccurrence;
 }
 
+export type AppUpdateSource = "github" | "gitee";
+
 export interface AppSettings {
   themeMode: ThemeMode;
   showLunar: boolean;
@@ -177,6 +179,8 @@ export interface AppSettings {
   reminderEnabled: boolean;
   taskLeadMinutes: number;
   closeToTray: boolean;
+  appUpdateSource: AppUpdateSource;
+  autoCheckAppUpdates: boolean;
 }
 
 export interface WorkspaceSnapshot {
@@ -254,6 +258,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   reminderEnabled: true,
   taskLeadMinutes: 5,
   closeToTray: true,
+  appUpdateSource: "github",
+  autoCheckAppUpdates: true,
 };
 
 export function parseSettingsMap(map: Record<string, string>): AppSettings {
@@ -283,5 +289,7 @@ export function parseSettingsMap(map: Record<string, string>): AppSettings {
     reminderEnabled,
     taskLeadMinutes: validLead > 0 ? validLead : 5,
     closeToTray: map["ui.desktop.close_to_tray"] !== "false",
+    appUpdateSource: map["ui.app_update.source"] === "gitee" ? "gitee" : "github",
+    autoCheckAppUpdates: map["ui.app_update.auto_check"] !== "false",
   };
 }

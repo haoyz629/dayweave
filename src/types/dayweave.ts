@@ -7,7 +7,9 @@ export type CalendarView = "day" | "month";
 export type FloatingExpandedView = "today" | "month-compact" | "month-board";
 export type FloatingView = FloatingExpandedView | "capsule";
 export type FloatingLayer = "top" | "desktop";
-export type FloatingTheme = "light" | "dark";
+export type FloatingTheme = "light" | "dark" | "follow_main";
+export type ThemeMode = "system" | "light" | "dark";
+export type ResolvedTheme = "light" | "dark";
 export type FloatingDockEdge = "none" | "left" | "right" | "top";
 
 export interface FloatingState {
@@ -31,7 +33,7 @@ export const DEFAULT_FLOATING_STATE: FloatingState = {
   view: "today",
   lastExpandedView: "today",
   layer: "top",
-  theme: "light",
+  theme: "follow_main",
   opacity: 16,
   hoverClarify: true,
   locked: false,
@@ -166,6 +168,7 @@ export interface RescheduleRecurringResult {
 }
 
 export interface AppSettings {
+  themeMode: ThemeMode;
   showLunar: boolean;
   snapStep: 15 | 30;
   defaultDuration: number;
@@ -194,6 +197,14 @@ export const TAG_COLOR_HEX: Record<TagColor, string> = {
   rose: "#F43F5E",
 };
 
+export const TAG_COLOR_CSS: Record<TagColor, string> = {
+  blue: "var(--w-tag-blue, #2563EB)",
+  indigo: "var(--w-tag-indigo, #6366F1)",
+  emerald: "var(--w-tag-emerald, #10B981)",
+  amber: "var(--w-tag-amber, #F59E0B)",
+  rose: "var(--w-tag-rose, #F43F5E)",
+};
+
 export const TAG_COLOR_LABELS: Record<TagColor, string> = {
   blue: "蓝色",
   indigo: "靛紫色",
@@ -202,10 +213,42 @@ export const TAG_COLOR_LABELS: Record<TagColor, string> = {
   rose: "玫红色",
 };
 
+export const TAG_COLOR_SHORT_LABELS: Record<TagColor, string> = {
+  blue: "蓝色",
+  indigo: "靛紫",
+  emerald: "翠绿",
+  amber: "琥珀",
+  rose: "玫红",
+};
+
+export const DARK_TAG_COLOR_LABELS: Record<TagColor, string> = {
+  blue: "蓝色",
+  indigo: "靛紫",
+  emerald: "翠绿",
+  amber: "琥珀",
+  rose: "玫红",
+};
+
+export function getTagColorLabel(color: TagColor, resolvedTheme: ResolvedTheme, compact = false): string {
+  if (resolvedTheme === "dark") {
+    return DARK_TAG_COLOR_LABELS[color];
+  }
+  return compact ? TAG_COLOR_SHORT_LABELS[color] : TAG_COLOR_LABELS[color];
+}
+
+export const DEFAULT_DURATION_ALL_DAY = 0;
+
+export function resolveTimedDuration(defaultDuration: number): number {
+  return Number.isFinite(defaultDuration) && defaultDuration >= 15 && defaultDuration <= 240
+    ? defaultDuration
+    : 60;
+}
+
 export const DEFAULT_SETTINGS: AppSettings = {
+  themeMode: "light",
   showLunar: true,
   snapStep: 15,
-  defaultDuration: 60,
+  defaultDuration: DEFAULT_DURATION_ALL_DAY,
   enableDragCreate: true,
   autoDraft: true,
   reminderEnabled: true,
@@ -214,16 +257,27 @@ export const DEFAULT_SETTINGS: AppSettings = {
 };
 
 export function parseSettingsMap(map: Record<string, string>): AppSettings {
+  const rawThemeMode = map["ui.theme_mode"];
+  const themeMode: ThemeMode =
+    rawThemeMode === "dark" ? "dark" : rawThemeMode === "system" ? "system" : "light";
   const snapRaw = Number(map["ui.snap_step"]);
-  const durRaw = Number(map["ui.default_duration"]);
+  const rawDur = map["ui.default_duration"];
+  const durNum = Number(rawDur);
+  const defaultDuration =
+    rawDur === undefined || rawDur === "" || rawDur === "0" || rawDur === "all_day"
+      ? DEFAULT_DURATION_ALL_DAY
+      : Number.isFinite(durNum) && durNum >= 15 && durNum <= 240
+        ? durNum
+        : DEFAULT_DURATION_ALL_DAY;
   const leadRaw = Number(map["ui.reminder.task_lead"]);
   const validLead = Number.isInteger(leadRaw) && leadRaw >= 0 && leadRaw <= 60 ? leadRaw : 5;
   const rawEnabled = map["ui.reminder.enabled"];
   const reminderEnabled = rawEnabled === undefined ? validLead > 0 : rawEnabled !== "false";
   return {
+    themeMode,
     showLunar: map["ui.show_lunar"] !== "false",
     snapStep: snapRaw === 30 ? 30 : 15,
-    defaultDuration: Number.isFinite(durRaw) && durRaw >= 15 && durRaw <= 240 ? durRaw : 60,
+    defaultDuration,
     enableDragCreate: map["ui.enable_drag_create"] !== "false",
     autoDraft: map["ui.auto_draft"] !== "false",
     reminderEnabled,

@@ -30,7 +30,7 @@ export function extractTagFromText(text: string, tags: Tag[]): { tagId: string; 
 export function parseQuickCapture(
   rawInput: string,
   tags: Tag[],
-  defaultDuration = 60,
+  defaultDuration = 0,
   snapStep = 15,
 ): ParsedQuickCapture {
   const raw = rawInput.trim();
@@ -42,7 +42,8 @@ export function parseQuickCapture(
   const isFlex = /#(?:全天|不限时)(?=\s|$)/.test(raw);
   const { tagId, cleaned } = extractTagFromText(raw, tags);
 
-  let duration = defaultDuration;
+  const isAllDayDefault = defaultDuration === 0;
+  let duration = defaultDuration > 0 ? defaultDuration : 60;
   if (durH) {
     duration = Math.max(15, Math.min(24 * 60, Math.round((parseFloat(durH[1]) * 60) / snapStep) * snapStep));
   } else if (durM) {
@@ -67,7 +68,7 @@ export function parseQuickCapture(
     const h = Math.max(0, Math.min(23, parseInt(timeMatch[1], 10)));
     const m = Math.max(0, Math.min(59, parseInt(timeMatch[2], 10)));
     startMin = Math.min(24 * 60 - 15, h * 60 + Math.round(m / snapStep) * snapStep);
-  } else if (isFlex) {
+  } else if (isFlex || (isAllDayDefault && !durH && !durM)) {
     mode = "flex";
   }
 

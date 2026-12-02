@@ -10,7 +10,7 @@
   padding: 0 10px;
   border-radius: var(--w-radius-md);
   border: 1px solid var(--w-border-strong);
-  background: var(--w-surface);
+  background: var(--w-input);
   color: var(--w-text);
   font-size: 13px;
   line-height: 1;
@@ -33,7 +33,7 @@
 }
 .dw-fselect-trigger.is-open,
 .dw-fselect-trigger:focus-visible {
-  background: var(--w-surface);
+  background: var(--w-input-focus);
   border-color: var(--w-accent);
   box-shadow: 0 0 0 2px var(--w-accent-ring);
 }
@@ -154,18 +154,19 @@
   padding: 0 4px 0 10px;
   border-radius: var(--w-radius-md);
   border: 1px solid var(--w-border-strong);
-  background: var(--w-surface);
+  background: var(--w-input);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 4px;
-  transition: border-color var(--w-dur-fast) var(--w-ease), box-shadow var(--w-dur-fast) var(--w-ease);
+  transition: border-color var(--w-dur-fast) var(--w-ease), box-shadow var(--w-dur-fast) var(--w-ease), background-color var(--w-dur-fast) var(--w-ease);
 }
 .dw-time-field:hover {
   border-color: var(--w-text-3);
 }
 .dw-time-field:focus-within,
 .dw-time-field.is-open {
+  background: var(--w-input-focus);
   border-color: var(--w-accent);
   box-shadow: 0 0 0 2px var(--w-accent-ring);
 }
@@ -205,7 +206,7 @@
   padding: 0 8px 0 10px;
   border-radius: var(--w-radius-md);
   border: 1px solid var(--w-border-strong);
-  background: var(--w-surface);
+  background: var(--w-input);
   color: var(--w-text);
   font-family: var(--w-font-mono);
   font-size: 13px;
@@ -216,13 +217,15 @@
   gap: 6px;
   cursor: pointer;
   outline: none;
-  transition: border-color var(--w-dur-fast) var(--w-ease), box-shadow var(--w-dur-fast) var(--w-ease);
+  transition: border-color var(--w-dur-fast) var(--w-ease), box-shadow var(--w-dur-fast) var(--w-ease), background-color var(--w-dur-fast) var(--w-ease);
 }
 .dw-date-trigger:hover {
+  background: var(--w-card-hover);
   border-color: var(--w-text-3);
 }
 .dw-date-trigger.is-open,
 .dw-date-trigger:focus-visible {
+  background: var(--w-input-focus);
   border-color: var(--w-accent);
   box-shadow: 0 0 0 2px var(--w-accent-ring);
 }
@@ -290,7 +293,7 @@
 }
 .dw-date-pop-btn.is-selected {
   background: var(--w-accent);
-  color: #FFFFFF;
+  color: var(--w-accent-on);
   font-weight: 600;
 }
 

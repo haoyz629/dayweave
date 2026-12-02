@@ -1,4 +1,6 @@
-import type { AppModule } from "../types/dayweave";
+import type { AppModule, ResolvedTheme, ThemeMode } from "../types/dayweave";
+import { nextThemeMode, THEME_MODE_LABELS } from "../utils/theme";
+import { ThemeModeIcon } from "./ThemeModeIcon";
 import { tip } from "./TooltipHost";
 
 interface IconRailProps {
@@ -7,8 +9,12 @@ interface IconRailProps {
   totalTasksCount: number;
   draftsCount: number;
   trashCount: number;
+  themeMode: ThemeMode;
+  resolvedTheme: ResolvedTheme;
+  savingTheme: boolean;
   onSelectModule: (mod: AppModule) => void;
   onToggleDrafts: () => void;
+  onQuickToggleTheme: () => void;
 }
 
 export function IconRail({
@@ -17,9 +23,20 @@ export function IconRail({
   totalTasksCount,
   draftsCount,
   trashCount,
+  themeMode,
+  resolvedTheme,
+  savingTheme,
   onSelectModule,
   onToggleDrafts,
+  onQuickToggleTheme,
 }: IconRailProps) {
+  const isDark = resolvedTheme === "dark";
+  const nextMode = nextThemeMode(themeMode);
+  const themeTipTitle = `切换为${THEME_MODE_LABELS[nextMode]}`;
+  const themeTipSub =
+    themeMode === "system"
+      ? `当前：跟随系统 · ${isDark ? "暗色" : "浅色"}`
+      : `当前：${THEME_MODE_LABELS[themeMode]}`;
   return (
     <aside className="dw-rail" aria-label="主功能导航">
       <div className="dw-rail-group">
@@ -107,8 +124,19 @@ export function IconRail({
         </button>
       </div>
 
-      {/* Bottom: Preferences & Tag Manager */}
+      {/* Bottom: 3-State Theme Cycle + Preferences & Tag Manager */}
       <div className="dw-rail-group">
+        <button
+          type="button"
+          aria-label={themeTipTitle}
+          disabled={savingTheme}
+          onClick={onQuickToggleTheme}
+          className="dw-rail-btn"
+          {...tip(themeTipTitle, { sub: themeTipSub, side: "right" })}
+        >
+          <ThemeModeIcon mode={themeMode} size={18} />
+        </button>
+
         <button
           type="button"
           aria-label="设置"

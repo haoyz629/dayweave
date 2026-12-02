@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { applyTimeWheelSelection } from "../time-range-control";
-import { TAG_COLOR_HEX } from "../types/dayweave";
+import { TAG_COLOR_CSS } from "../types/dayweave";
 import type { Priority, ScheduleMode, Tag, Task } from "../types/dayweave";
 import {
   calcDaySpan,
@@ -272,7 +272,7 @@ export function InspectorDrawer({
                   >
                     <span
                       className="dw-section-dot"
-                      style={{ background: TAG_COLOR_HEX[tg.color] ?? TAG_COLOR_HEX.blue }}
+                      style={{ background: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue }}
                     />
                     {tg.name}
                   </button>

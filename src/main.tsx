@@ -13,7 +13,11 @@ import "./styles/modules.css";
 import "./styles/floating.css";
 
 function detectFloatingWindow(): boolean {
-  if (new URLSearchParams(window.location.search).get("window") === "floating") {
+  if (
+    (typeof window !== "undefined" &&
+      (window as unknown as { __DAYWEAVE_FLOATING_WINDOW__?: boolean }).__DAYWEAVE_FLOATING_WINDOW__) ||
+    new URLSearchParams(window.location.search).get("window") === "floating"
+  ) {
     return true;
   }
   try {
@@ -37,6 +41,7 @@ window.addEventListener(
 );
 
 if (isFloatingWindow) {
+  document.documentElement.removeAttribute("data-theme");
   document.documentElement.classList.add("dw-floating-doc");
   document.body.classList.add("dw-floating-doc");
 }

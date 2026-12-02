@@ -9,6 +9,14 @@ import { formatTrashRetentionCountdown } from "./trashRetention.ts";
 import { getMaxVisibleSubtasks, selectSubtaskWindow } from "./timelineSubtasks.ts";
 import { formatUpcomingWhen, selectUpcomingTasks } from "./floatingUpcoming.ts";
 import { buildFloatingOccurrenceRanges, mergeFloatingOccurrences } from "./floatingOccurrenceRanges.ts";
+import {
+  normalizeFloatingTheme,
+  normalizeThemeMode,
+  nextThemeMode,
+  resolveFloatingTheme,
+  resolveThemeMode,
+} from "./theme.ts";
+import { getTagColorLabel, parseSettingsMap } from "../types/dayweave.ts";
 
 const sampleTags = [
   { id: "work", name: "工作", color: "blue" },
@@ -36,6 +44,20 @@ test("parseQuickCapture defaults untimed tasks to pool and #不限时 to flex", 
   assert.equal(flex.mode, "flex");
   assert.equal(flex.priority, "P2");
   assert.equal(flex.title, "整理季度材料");
+
+  const allDayDefault = parseQuickCapture("整理周报 #工作", sampleTags, 0, 15);
+  assert.equal(allDayDefault.mode, "flex");
+  assert.equal(allDayDefault.duration, 60);
+  assert.equal(allDayDefault.tagId, "work");
+
+  const allDayTimed = parseQuickCapture("16:30 评审", sampleTags, 0, 15);
+  assert.equal(allDayTimed.mode, "timeline");
+  assert.equal(allDayTimed.startMin, 16 * 60 + 30);
+  assert.equal(allDayTimed.duration, 60);
+
+  const allDayExplicitDur = parseQuickCapture("阅读设计文档 45m", sampleTags, 0, 15);
+  assert.equal(allDayExplicitDur.mode, "pool");
+  assert.equal(allDayExplicitDur.duration, 45);
 });
 
 test("quick entry removes only a complete registered tag", () => {
@@ -446,4 +468,49 @@ test("mergeFloatingOccurrences deduplicates, drops skipped records, and sorts by
     merged.map((o) => o.id),
     ["a", "b"],
   );
+});
+
+test("theme mode and floating theme normalization/resolution follow light, dark, system and follow_main", () => {
+  assert.equal(normalizeThemeMode("dark"), "dark");
+  assert.equal(normalizeThemeMode("system"), "system");
+  assert.equal(normalizeThemeMode("light"), "light");
+  assert.equal(normalizeThemeMode("unexpected"), "light");
+
+  assert.equal(normalizeFloatingTheme("dark"), "dark");
+  assert.equal(normalizeFloatingTheme("follow_main"), "follow_main");
+  assert.equal(normalizeFloatingTheme("light"), "light");
+  assert.equal(normalizeFloatingTheme("unknown"), "light");
+
+  assert.equal(resolveThemeMode("light", true), "light");
+  assert.equal(resolveThemeMode("dark", false), "dark");
+  assert.equal(resolveThemeMode("system", true), "dark");
+  assert.equal(resolveThemeMode("system", false), "light");
+
+  assert.equal(resolveFloatingTheme("light", "dark"), "light");
+  assert.equal(resolveFloatingTheme("dark", "light"), "dark");
+  assert.equal(resolveFloatingTheme("follow_main", "dark"), "dark");
+  assert.equal(resolveFloatingTheme("follow_main", "light"), "light");
+
+  assert.equal(nextThemeMode("system"), "light");
+  assert.equal(nextThemeMode("light"), "dark");
+  assert.equal(nextThemeMode("dark"), "system");
+
+  assert.equal(parseSettingsMap({}).themeMode, "light");
+  assert.equal(parseSettingsMap({ "ui.theme_mode": "dark" }).themeMode, "dark");
+  assert.equal(parseSettingsMap({ "ui.theme_mode": "system" }).themeMode, "system");
+  assert.equal(parseSettingsMap({ "ui.theme_mode": "invalid" }).themeMode, "light");
+
+  assert.equal(parseSettingsMap({}).defaultDuration, 0);
+  assert.equal(parseSettingsMap({ "ui.default_duration": "0" }).defaultDuration, 0);
+  assert.equal(parseSettingsMap({ "ui.default_duration": "all_day" }).defaultDuration, 0);
+  assert.equal(parseSettingsMap({ "ui.default_duration": "45" }).defaultDuration, 45);
+  assert.equal(parseSettingsMap({ "ui.default_duration": "invalid" }).defaultDuration, 0);
+
+  assert.equal(getTagColorLabel("blue", "light"), "蓝色");
+  assert.equal(getTagColorLabel("blue", "light", true), "蓝色");
+  assert.equal(getTagColorLabel("blue", "dark"), "蓝色");
+  assert.equal(getTagColorLabel("indigo", "dark"), "靛紫");
+  assert.equal(getTagColorLabel("emerald", "dark"), "翠绿");
+  assert.equal(getTagColorLabel("amber", "dark"), "琥珀");
+  assert.equal(getTagColorLabel("rose", "dark"), "玫红");
 });

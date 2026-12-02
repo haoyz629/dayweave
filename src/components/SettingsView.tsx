@@ -13,22 +13,26 @@ import {
   setFloatingView,
   setFloatingVisible,
 } from "../tauri";
-import { TAG_COLOR_HEX, TAG_COLOR_LABELS } from "../types/dayweave";
+import { getTagColorLabel, TAG_COLOR_CSS } from "../types/dayweave";
 import type {
   AppSettings,
   FloatingLayer,
   FloatingState,
   FloatingTheme,
   FloatingView,
+  ResolvedTheme,
   Tag,
   TagColor,
   Task,
+  ThemeMode,
 } from "../types/dayweave";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
 import { FluentSelect } from "./FluentSelect";
+import { ThemeModeIcon } from "./ThemeModeIcon";
 
 interface SettingsViewProps {
   settings: AppSettings;
+  resolvedTheme: ResolvedTheme;
   floatingState: FloatingState;
   savingSettings: boolean;
   tags: Tag[];
@@ -42,6 +46,7 @@ interface SettingsViewProps {
 
 export function SettingsView({
   settings,
+  resolvedTheme,
   floatingState,
   savingSettings,
   tags,
@@ -117,9 +122,57 @@ export function SettingsView({
 
       <div className="dw-module-body win-scroll">
         <div className="dw-settings-stack">
-          {/* 1. Calendar Display */}
+          {/* 1. Appearance & Calendar Display */}
           <div className="dw-settings-card">
-            <div className="dw-settings-card-title">日历显示</div>
+            <div className="dw-settings-card-title">外观与显示</div>
+
+            <div className="dw-settings-row">
+              <div>
+                <div className="dw-settings-row-title">主应用外观</div>
+                <div className="dw-settings-row-sub">
+                  {settings.themeMode === "system"
+                    ? `跟随 Windows 系统浅色与暗色外观（当前：${resolvedTheme === "dark" ? "暗色" : "浅色"}）`
+                    : settings.themeMode === "dark"
+                      ? "固定使用柔和黑灰暗色外观，夜间排程舒适护眼"
+                      : "固定使用浅色天蓝云母外观"}
+                </div>
+              </div>
+              <div className="dw-theme-seg" role="group" aria-label="主应用外观">
+                <span
+                  className="dw-theme-seg-thumb"
+                  aria-hidden="true"
+                  style={{
+                    transform: `translateX(${
+                      settings.themeMode === "system" ? "0%" : settings.themeMode === "light" ? "100%" : "200%"
+                    })`,
+                  }}
+                />
+                {(
+                  [
+                    { value: "system", label: "跟随系统" },
+                    { value: "light", label: "浅色" },
+                    { value: "dark", label: "暗色" },
+                  ] as const satisfies readonly { value: ThemeMode; label: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={settings.themeMode === opt.value}
+                    disabled={savingSettings}
+                    onClick={() => {
+                      if (settings.themeMode !== opt.value) {
+                        onUpdateSetting("themeMode", opt.value);
+                      }
+                    }}
+                    className={`dw-theme-seg-btn${settings.themeMode === opt.value ? " is-active" : ""}`}
+                  >
+                    <ThemeModeIcon mode={opt.value} size={13} />
+                    <span>{opt.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="dw-settings-row">
               <div>
                 <div className="dw-settings-row-title">显示农历与二十四节气</div>
@@ -158,14 +211,14 @@ export function SettingsView({
                           width: 10,
                           height: 10,
                           borderRadius: 999,
-                          background: TAG_COLOR_HEX[tg.color] ?? TAG_COLOR_HEX.blue,
+                          background: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue,
                           flexShrink: 0,
                         }}
                         aria-hidden="true"
                       />
                       <span style={{ fontWeight: 500 }}>#{tg.name}</span>
                       <span style={{ fontSize: 12, color: "var(--w-text-3)" }} className="tabular-nums">
-                        {TAG_COLOR_LABELS[tg.color]} · {count} 项任务
+                        {getTagColorLabel(tg.color, resolvedTheme)} · {count} 项任务
                       </span>
                     </div>
                     <button
@@ -206,17 +259,15 @@ export function SettingsView({
               />
               <FluentSelect<TagColor>
                 ariaLabel="选择标签颜色"
-                style={{ width: 108 }}
+                style={{ width: 118 }}
                 value={newTagColor}
                 disabled={createTagAttempt.saving}
                 onChange={setNewTagColor}
-                options={[
-                  { value: "blue", label: "蓝色", dotColor: TAG_COLOR_HEX.blue },
-                  { value: "indigo", label: "靛紫", dotColor: TAG_COLOR_HEX.indigo },
-                  { value: "emerald", label: "翠绿", dotColor: TAG_COLOR_HEX.emerald },
-                  { value: "amber", label: "琥珀", dotColor: TAG_COLOR_HEX.amber },
-                  { value: "rose", label: "玫红", dotColor: TAG_COLOR_HEX.rose },
-                ]}
+                options={(["blue", "indigo", "emerald", "amber", "rose"] as const).map((color) => ({
+                  value: color,
+                  label: getTagColorLabel(color, resolvedTheme, true),
+                  dotColor: TAG_COLOR_CSS[color],
+                }))}
               />
               <button type="submit" className="dw-btn-primary" disabled={createTagAttempt.saving}>
                 + 新增标签
@@ -249,7 +300,7 @@ export function SettingsView({
             <div className="dw-settings-row">
               <div>
                 <div className="dw-settings-row-title">新建任务默认预计耗时</div>
-                <div className="dw-settings-row-sub">快速创建或双击空白处新建时的默认持续时长</div>
+                <div className="dw-settings-row-sub">选择「全天」时，快速创建与弹窗新建默认归入全天安排；双击时间轴空白处默认按 1 小时创建</div>
               </div>
               <FluentSelect<number>
                 ariaLabel="新建任务默认预计耗时"
@@ -258,9 +309,10 @@ export function SettingsView({
                 disabled={savingSettings}
                 onChange={(v) => onUpdateSetting("defaultDuration", v)}
                 options={[
+                  { value: 0, label: "全天（推荐）" },
                   { value: 30, label: "30 分钟" },
                   { value: 45, label: "45 分钟" },
-                  { value: 60, label: "1 小时（推荐）" },
+                  { value: 60, label: "1 小时" },
                   { value: 90, label: "1.5 小时" },
                   { value: 120, label: "2 小时" },
                 ]}
@@ -408,7 +460,7 @@ export function SettingsView({
             <div className="dw-settings-row">
               <div>
                 <div className="dw-settings-row-title">浮窗外观模式</div>
-                <div className="dw-settings-row-sub">在浅色通透玻璃与黑色暗夜玻璃间切换，仅作用于桌面浮窗</div>
+                <div className="dw-settings-row-sub">独立设置桌面浮窗玻璃外观，或自动跟随主应用深浅模式</div>
               </div>
               <FluentSelect<FloatingTheme>
                 ariaLabel="浮窗外观模式"
@@ -418,14 +470,21 @@ export function SettingsView({
                   try {
                     const next = await setFloatingTheme(v);
                     onFloatingStateChange(next);
-                    onNotify(v === "dark" ? "桌面浮窗已切换为黑色模式" : "桌面浮窗已切换为浅色模式");
+                    onNotify(
+                      v === "follow_main"
+                        ? "桌面浮窗已设为跟随主应用外观"
+                        : v === "dark"
+                          ? "桌面浮窗已切换为暗色模式"
+                          : "桌面浮窗已切换为浅色模式",
+                    );
                   } catch (err) {
                     onNotify(`切换浮窗外观模式失败：${String(err)}`, true);
                   }
                 }}
                 options={[
+                  { value: "follow_main", label: "跟随主应用" },
                   { value: "light", label: "浅色模式" },
-                  { value: "dark", label: "黑色模式" },
+                  { value: "dark", label: "暗色模式" },
                 ]}
               />
             </div>

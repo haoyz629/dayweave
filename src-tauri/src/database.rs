@@ -549,9 +549,10 @@ impl Database {
             }
         }
         let default_settings = [
+            ("ui.theme_mode", "light"),
             ("ui.show_lunar", "true"),
             ("ui.snap_step", "15"),
-            ("ui.default_duration", "60"),
+            ("ui.default_duration", "0"),
             ("ui.enable_drag_create", "true"),
             ("ui.auto_draft", "true"),
             ("ui.reminder.enabled", "true"),

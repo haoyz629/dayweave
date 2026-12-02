@@ -2,15 +2,22 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Logo } from "../logo";
 import { isDesktopRuntime } from "../tauri";
-import { TAG_COLOR_HEX } from "../types/dayweave";
+import { TAG_COLOR_CSS } from "../types/dayweave";
 import type { AppModule, CalendarView, Tag } from "../types/dayweave";
+import { fmtMinutes } from "../utils/dateUtils";
+import { snapMinutes } from "../utils/timelineLayout";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
 import { tip } from "./TooltipHost";
 
 interface TitleBarProps {
   activeModule: AppModule;
   calendarView: CalendarView;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  onStepHistory: (step: -1 | 1) => void;
   tags: Tag[];
+  nowMinutes: number;
+  snapStep: number;
   floatingVisible: boolean;
   onToggleFloating: () => void;
   onSwitchCalendarView: (view: CalendarView) => void;
@@ -22,7 +29,12 @@ interface TitleBarProps {
 export function TitleBar({
   activeModule,
   calendarView,
+  canGoBack,
+  canGoForward,
+  onStepHistory,
   tags,
+  nowMinutes,
+  snapStep,
   floatingVisible,
   onToggleFloating,
   onSwitchCalendarView,
@@ -36,6 +48,7 @@ export function TitleBar({
   const [maximized, setMaximized] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const quickWrapRef = useRef<HTMLDivElement>(null);
+  const suggestedTime = fmtMinutes(Math.min(24 * 60 - snapStep, snapMinutes(nowMinutes, snapStep)));
 
   useEffect(() => {
     if (!isDesktopRuntime()) return;
@@ -134,6 +147,30 @@ export function TitleBar({
           <Logo />
         </div>
         <span className="dw-brand-name">今序 · Dayweave</span>
+        <div className="dw-history-nav" role="group" aria-label="浏览历史">
+          <button
+            type="button"
+            aria-label="后退"
+            disabled={!canGoBack}
+            onClick={() => onStepHistory(-1)}
+            {...tip("后退", { side: "bottom" })}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m12 4-8 8 8 8M4 12h16" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            aria-label="前进"
+            disabled={!canGoForward}
+            onClick={() => onStepHistory(1)}
+            {...tip("前进", { side: "bottom" })}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m12 4 8 8-8 8M4 12h16" />
+            </svg>
+          </button>
+        </div>
       </div>
 
       {/* Center: Quiet Smart Quick-Capture Bar (on-demand syntax helper) */}
@@ -200,8 +237,8 @@ export function TitleBar({
             </div>
             <div className="dw-quick-hint-row">
               <span className="dw-quick-hint-label">时间与属性</span>
-              <button type="button" onClick={() => appendToken("17:00 ")} className="dw-hint-chip font-mono">
-                17:00
+              <button type="button" onClick={() => appendToken(`${suggestedTime} `)} className="dw-hint-chip font-mono">
+                {suggestedTime}
               </button>
               <button type="button" onClick={() => appendToken("45m ")} className="dw-hint-chip font-mono">
                 45m
@@ -228,7 +265,7 @@ export function TitleBar({
                   >
                     <span
                       className="dw-hint-chip-dot"
-                      style={{ background: TAG_COLOR_HEX[tg.color] ?? TAG_COLOR_HEX.blue }}
+                      style={{ background: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue }}
                     />
                     #{tg.name}
                   </button>

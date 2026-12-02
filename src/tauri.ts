@@ -16,6 +16,7 @@ import type {
   RecurringRuleInput,
   RescheduleRecurringOccurrenceInput,
   RescheduleRecurringResult,
+  ResolvedTheme,
   Tag,
   TagColor,
   Task,
@@ -373,7 +374,7 @@ function createInitialDevStore(): DevStore {
     settings: {
       "ui.show_lunar": "true",
       "ui.snap_step": "15",
-      "ui.default_duration": "60",
+      "ui.default_duration": "0",
       "ui.enable_drag_create": "true",
       "ui.auto_draft": "true",
       "ui.reminder.enabled": "true",
@@ -844,6 +845,12 @@ export async function setUiSetting(key: string, value: string): Promise<void> {
   writeDevStore(s);
 }
 
+export async function syncMainWindowTheme(resolvedTheme: ResolvedTheme): Promise<void> {
+  if (isDesktopRuntime()) {
+    return invokeDesktop<void>("sync_main_window_theme", { resolvedTheme });
+  }
+}
+
 export async function getAutostartEnabled(): Promise<boolean> {
   if (isDesktopRuntime()) return invokeDesktop<boolean>("get_autostart_enabled");
   return readDevStore().autostart;
@@ -917,7 +924,8 @@ function normalizeFloatingState(raw: unknown): FloatingState {
   const edgeSnap = partial.edgeSnap !== false;
   const dockedEdge = edgeSnap ? normalizeDockEdge(partial.dockedEdge) : "none";
   const layer: FloatingLayer = partial.layer === "desktop" ? "desktop" : "top";
-  const theme: FloatingTheme = partial.theme === "dark" ? "dark" : "light";
+  const theme: FloatingTheme =
+    partial.theme === "dark" ? "dark" : partial.theme === "follow_main" ? "follow_main" : "light";
   return {
     visible: Boolean(partial.visible),
     view,
@@ -1032,7 +1040,8 @@ export async function setFloatingAppearance(opacity: number, hoverClarify: boole
 }
 
 export async function setFloatingTheme(theme: FloatingTheme): Promise<FloatingState> {
-  const normalized: FloatingTheme = theme === "dark" ? "dark" : "light";
+  const normalized: FloatingTheme =
+    theme === "dark" ? "dark" : theme === "follow_main" ? "follow_main" : "light";
   if (isDesktopRuntime()) {
     return normalizeFloatingState(
       await invokeDesktop<FloatingState>("set_floating_theme", { theme: normalized }),
@@ -1164,6 +1173,13 @@ export interface MainFocusRequestPayload {
 export async function onMainFocusRequest(handler: (payload: MainFocusRequestPayload) => void): Promise<() => void> {
   if (isDesktopRuntime()) {
     return listen<MainFocusRequestPayload>("main-focus-request", (ev) => handler(ev.payload));
+  }
+  return () => {};
+}
+
+export async function onMainThemeSynced(handler: (isDark: boolean) => void): Promise<() => void> {
+  if (isDesktopRuntime()) {
+    return listen<boolean>("main-theme-synced", (ev) => handler(Boolean(ev.payload)));
   }
   return () => {};
 }

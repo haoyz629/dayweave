@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { applyTimeWheelSelection } from "../time-range-control";
-import { TAG_COLOR_HEX } from "../types/dayweave";
+import { DEFAULT_DURATION_ALL_DAY, resolveTimedDuration, TAG_COLOR_CSS } from "../types/dayweave";
 import type { Draft, DraftInput, Priority, ScheduleMode, Tag, TaskInput } from "../types/dayweave";
 import { fmtDuration, fmtMinutes, parseTimeToMinutes } from "../utils/dateUtils";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
@@ -41,10 +41,14 @@ export function CreateModal({
   const [draftId, setDraftId] = useState<string>(initialDraft?.id ?? "");
   const [title, setTitle] = useState(initialDraft?.title ?? "");
   const [note, setNote] = useState(initialDraft?.note ?? "");
-  const [mode, setMode] = useState<ScheduleMode>(initialDraft?.mode ?? "pool");
+  const [mode, setMode] = useState<ScheduleMode>(
+    initialDraft?.mode ?? (defaultDuration === DEFAULT_DURATION_ALL_DAY ? "flex" : "pool"),
+  );
   const [tagId, setTagId] = useState(initialDraft?.tagId ?? "");
   const [priority, setPriority] = useState<Priority>(initialDraft?.priority ?? "");
-  const [duration, setDuration] = useState<number>(initialDraft?.duration ?? defaultDuration);
+  const [duration, setDuration] = useState<number>(
+    initialDraft?.duration ?? resolveTimedDuration(defaultDuration),
+  );
   const [startStr, setStartStr] = useState<string>(
     initialDraft ? fmtMinutes(initialDraft.startMin) : "15:00",
   );
@@ -63,11 +67,11 @@ export function CreateModal({
 
   const tagOptions = useMemo(
     () => [
-      { value: "", label: "无标签（默认蓝）", dotColor: TAG_COLOR_HEX.blue },
+      { value: "", label: "无标签（默认）", dotColor: TAG_COLOR_CSS.blue },
       ...tags.map((tg) => ({
         value: tg.id,
         label: tg.name,
-        dotColor: TAG_COLOR_HEX[tg.color] ?? TAG_COLOR_HEX.blue,
+        dotColor: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue,
       })),
     ],
     [tags],
@@ -400,7 +404,7 @@ export function CreateModal({
                 <FluentSelect
                   ariaLabel="任务标签"
                   value={selectedTagId}
-                  placeholder="无标签（默认蓝）"
+                  placeholder="无标签（默认）"
                   onChange={setTagId}
                   options={tagOptions}
                 />
@@ -416,9 +420,9 @@ export function CreateModal({
                     value={priority}
                     onChange={setPriority}
                     options={[
-                      { value: "", label: "普通", dotColor: "#64748B" },
-                      { value: "P1", label: "P1 紧急", dotColor: "#DC4C64" },
-                      { value: "P2", label: "P2 重要", dotColor: "#D97706" },
+                      { value: "", label: "普通", dotColor: "var(--w-prio-dot-normal)" },
+                      { value: "P1", label: "P1 紧急", dotColor: "var(--w-prio-dot-p1)" },
+                      { value: "P2", label: "P2 重要", dotColor: "var(--w-prio-dot-p2)" },
                     ]}
                   />
                 </div>
@@ -449,9 +453,9 @@ export function CreateModal({
                     value={priority}
                     onChange={setPriority}
                     options={[
-                      { value: "", label: "普通", dotColor: "#64748B" },
-                      { value: "P1", label: "P1 紧急", dotColor: "#DC4C64" },
-                      { value: "P2", label: "P2 重要", dotColor: "#D97706" },
+                      { value: "", label: "普通", dotColor: "var(--w-prio-dot-normal)" },
+                      { value: "P1", label: "P1 紧急", dotColor: "var(--w-prio-dot-p1)" },
+                      { value: "P2", label: "P2 重要", dotColor: "var(--w-prio-dot-p2)" },
                     ]}
                   />
                 </div>
@@ -478,9 +482,9 @@ export function CreateModal({
                   value={priority}
                   onChange={setPriority}
                   options={[
-                    { value: "", label: "普通", dotColor: "#64748B" },
-                    { value: "P1", label: "P1 紧急", dotColor: "#DC4C64" },
-                    { value: "P2", label: "P2 重要", dotColor: "#D97706" },
+                    { value: "", label: "普通", dotColor: "var(--w-prio-dot-normal)" },
+                    { value: "P1", label: "P1 紧急", dotColor: "var(--w-prio-dot-p1)" },
+                    { value: "P2", label: "P2 重要", dotColor: "var(--w-prio-dot-p2)" },
                   ]}
                 />
               </div>

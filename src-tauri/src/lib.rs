@@ -306,6 +306,12 @@ fn set_ui_setting(
     with_database_emit(&app, &state, |db| db.set_ui_setting(&key, &value))
 }
 
+#[tauri::command]
+fn sync_main_window_theme(app: AppHandle, resolved_theme: String) -> Result<(), String> {
+    floating_window::sync_main_window_theme(&app, &resolved_theme);
+    Ok(())
+}
+
 // ---- Desktop Floating Window ----
 
 #[tauri::command]
@@ -722,6 +728,7 @@ pub fn run() {
             application.manage(taskbar_icon::TaskbarIcons::new().map_err(std::io::Error::other)?);
             setup_tray(application)?;
             let app_handle = application.handle().clone();
+            floating_window::initialize_main_window_theme(&app_handle);
             initialize_app_logo(app_handle.clone()).map_err(std::io::Error::other)?;
             floating_window::initialize_on_startup(&app_handle);
             #[cfg(windows)]
@@ -805,6 +812,7 @@ pub fn run() {
             reschedule_recurring_occurrence,
             get_ui_setting,
             set_ui_setting,
+            sync_main_window_theme,
             get_autostart_enabled,
             set_autostart_enabled,
             send_test_notification,

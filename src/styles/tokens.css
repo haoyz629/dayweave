@@ -1,22 +1,41 @@
 /* =========================================================================
-   今序 · Dayweave — Refined Win11 Fluent Light Craft Design Tokens
-   Luminous Cool-Skylight Mica · Sculpted White Cards · Crisp Sapphire Accent
+   今序 · Dayweave — Unified Win11 Fluent Light & Soft Charcoal Dark Tokens
+   Light: Luminous Cool-Skylight Mica · Sculpted White Cards · Crisp Sapphire
+   Dark:  Soft Neutral Charcoal-Black · Crisp Dark Surface · Sapphire Blue
    ========================================================================= */
 
 :root {
+  color-scheme: light;
+
   --w-font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
   --w-font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
 
   /* Refined Cool-Skylight Mica Surface Ramp */
   --w-bg-base: #EEF3F9;
+  --w-mica-bg:
+    radial-gradient(ellipse 46% 52% at 0% 0%, rgba(108, 172, 255, 0.42) 0%, rgba(154, 202, 255, 0.24) 42%, rgba(208, 229, 255, 0.08) 72%, transparent 100%),
+    radial-gradient(ellipse 42% 48% at 14% 78%, rgba(158, 214, 255, 0.16) 0%, transparent 72%),
+    radial-gradient(ellipse 40% 38% at 94% 100%, rgba(198, 224, 255, 0.12) 0%, transparent 68%),
+    #F3F6FB;
+  --w-shell-bar: rgba(255, 255, 255, 0.22);
+  --w-shell-bar-border: rgba(148, 163, 184, 0.22);
+  --w-shell-rail: rgba(255, 255, 255, 0.12);
+  --w-shell-rail-border: rgba(148, 163, 184, 0.20);
+  --w-shell-panel: rgba(255, 255, 255, 0.36);
+  --w-shell-panel-border: rgba(148, 163, 184, 0.22);
+  --w-shell-panel-inset: inset -1px 0 0 rgba(255, 255, 255, 0.65);
+  --w-canvas: rgba(255, 255, 255, 0.92);
+
   --w-panel: rgba(255, 255, 255, 0.62);
   --w-surface: #FFFFFF;
   --w-surface-float: rgba(255, 255, 255, 0.94);
   --w-card: #FFFFFF;
   --w-card-hover: #FFFFFF;
   --w-input: rgba(255, 255, 255, 0.92);
+  --w-input-focus: #FFFFFF;
   --w-subtle: #F1F5F9;
   --w-hover: rgba(148, 163, 184, 0.13);
+  --w-rim-top: none;
 
   /* Typography Ink Roles (WCAG AA >= 4.5:1) */
   --w-text: #0F172A;      /* 17.4:1 */
@@ -26,21 +45,25 @@
   /* Delicate Translucent Borders & Grid */
   --w-border: rgba(148, 163, 184, 0.24);
   --w-border-strong: rgba(148, 163, 184, 0.40);
+  --w-card-border: rgba(148, 163, 184, 0.22);
   --w-grid-line: rgba(226, 232, 240, 0.85);
   --w-grid-half: rgba(241, 245, 249, 0.90);
 
   /* Confident Sapphire Brand Accent */
   --w-accent: #2563EB;
   --w-accent-hover: #1D4ED8;
+  --w-accent-on: #FFFFFF;
   --w-accent-grad: linear-gradient(180deg, #3474F6 0%, #2563EB 100%);
   --w-accent-soft: rgba(37, 99, 235, 0.10);
   --w-accent-border: rgba(37, 99, 235, 0.24);
   --w-accent-ink: #1D4ED8;
   --w-accent-ring: rgba(37, 99, 235, 0.20);
   --w-accent-shadow: 0 3px 10px rgba(37, 99, 235, 0.26);
+  --w-focus-outline: var(--w-accent);
 
   /* Semantic Status Tones */
   --w-now: #2563EB;
+  --w-now-line: rgba(37, 99, 235, 0.58);
   --w-success: #10B981;
   --w-success-text: #0F7652;
   --w-success-soft: rgba(16, 185, 129, 0.12);
@@ -61,6 +84,135 @@
 
   --w-indigo: #6366F1;
   --w-slate: #64748B;
+
+  /* Tag & Priority Color Dots */
+  --w-tag-blue: #2563EB;
+  --w-tag-indigo: #6366F1;
+  --w-tag-emerald: #10B981;
+  --w-tag-amber: #F59E0B;
+  --w-tag-rose: #F43F5E;
+  --w-prio-dot-p1: #DC4C64;
+  --w-prio-dot-p2: #D97706;
+  --w-prio-dot-normal: #64748B;
+
+  /* Shared Controls & Shell Semantic Tokens */
+  --w-quick-bg: rgba(255, 255, 255, 0.88);
+  --w-quick-hover: #FFFFFF;
+  --w-quick-border: rgba(148, 163, 184, 0.30);
+  --w-hint-chip-bg: rgba(255, 255, 255, 0.90);
+  --w-control-bg: #FFFFFF;
+  --w-btn-ghost-bg: rgba(255, 255, 255, 0.86);
+  --w-btn-ghost-hover: #FFFFFF;
+  --w-btn-danger-bg: rgba(255, 255, 255, 0.90);
+  --w-btn-danger-soft-hover: rgba(244, 63, 94, 0.18);
+  --w-btn-text-danger-hover: #BE123C;
+  --w-floating-btn-hover: rgba(255, 255, 255, 0.72);
+  --w-floating-btn-hover-border: rgba(148, 163, 184, 0.24);
+  --w-floating-btn-active-hover: rgba(37, 99, 235, 0.16);
+
+  /* Segmented Switchers & Tabs */
+  --w-seg-track: rgba(148, 163, 184, 0.12);
+  --w-seg-track-border: rgba(148, 163, 184, 0.22);
+  --w-seg-thumb: #FFFFFF;
+  --w-seg-thumb-border: rgba(37, 99, 235, 0.18);
+  --w-seg-hover: rgba(255, 255, 255, 0.55);
+  --w-seg-active-text: var(--w-accent-ink);
+
+  /* Icon Rail */
+  --w-rail-divider: rgba(59, 130, 246, 0.18);
+  --w-rail-btn-color: #475569;
+  --w-rail-btn-hover: rgba(255, 255, 255, 0.72);
+  --w-rail-btn-hover-border: rgba(148, 163, 184, 0.22);
+  --w-rail-btn-active: rgba(255, 255, 255, 0.92);
+  --w-rail-btn-active-border: rgba(37, 99, 235, 0.20);
+  --w-rail-btn-active-color: var(--w-accent);
+  --w-rail-pill-color: var(--w-accent);
+  --w-rail-count-bg: #F59E0B;
+  --w-rail-count-ink: #FFFFFF;
+  --w-rail-count-ring: rgba(255, 255, 255, 0.92);
+  --w-rail-count-shadow: 0 1px 3px rgba(217, 119, 6, 0.32);
+  --w-rail-count-slate-bg: #64748B;
+  --w-rail-count-slate-ink: #FFFFFF;
+  --w-rail-count-slate-shadow: 0 1px 3px rgba(71, 85, 105, 0.25);
+  --w-brand-logo-ring: none;
+
+  /* Checkbox, Switch & Scrollbar */
+  --w-checkbox-bg: #FFFFFF;
+  --w-checkbox-border: rgba(100, 116, 139, 0.52);
+  --w-checkbox-hover-bg: #F5F9FF;
+  --w-checkbox-shadow: inset 0 1px 1px rgba(15, 23, 42, 0.04);
+  --w-checkbox-checked-shadow: 0 1px 4px rgba(37, 99, 235, 0.28);
+  --w-sw-track-bg: rgba(148, 163, 184, 0.42);
+  --w-scrollbar-thumb: rgba(100, 116, 139, 0.24);
+  --w-scrollbar-thumb-hover: rgba(100, 116, 139, 0.44);
+
+  /* Workbench, Timeline & Month Semantics */
+  --w-minical-sep: rgba(59, 130, 246, 0.12);
+  --w-minical-handle: rgba(148, 163, 184, 0.48);
+  --w-masthead-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(235, 243, 255, 0.55) 100%);
+  --w-upcoming-bg: rgba(255, 255, 255, 0.72);
+  --w-upcoming-border: rgba(148, 163, 184, 0.20);
+  --w-upcoming-border-hover: rgba(148, 163, 184, 0.34);
+  --w-pool-tab-hover: rgba(255, 255, 255, 0.56);
+  --w-pool-tab-active-border: rgba(37, 99, 235, 0.18);
+  --w-count-pill-bg: rgba(148, 163, 184, 0.16);
+  --w-prio-p1-bg: rgba(244, 63, 94, 0.13);
+  --w-prio-p1-text: #BE123C;
+  --w-prio-p2-bg: rgba(245, 158, 11, 0.14);
+  --w-prio-p2-text: #B45309;
+  --w-return-btn-bg: rgba(255, 255, 255, 0.92);
+  --w-return-btn-hover: #FFFFFF;
+  --w-woven-note-sep: rgba(15, 23, 42, 0.05);
+  --w-woven-selected-ring: rgba(37, 99, 235, 0.22);
+  --w-chip-bg: rgba(255, 255, 255, 0.78);
+  --w-chip-cue-bg: rgba(255, 255, 255, 0.76);
+  --w-chip-border: rgba(15, 23, 42, 0.08);
+  --w-chip-hover: #FFFFFF;
+  --w-chip-complete-bg: rgba(16, 185, 129, 0.14);
+  --w-chip-complete-border: rgba(16, 185, 129, 0.24);
+  --w-sub-check-bg: rgba(255, 255, 255, 0.94);
+  --w-sub-check-hover: #FFFFFF;
+  --w-sub-more-bg: rgba(255, 255, 255, 0.86);
+  --w-sub-more-border: rgba(15, 23, 42, 0.11);
+  --w-combo-sep: rgba(15, 23, 42, 0.14);
+  --w-note-lead-bg: rgba(15, 23, 42, 0.055);
+  --w-note-sep: rgba(15, 23, 42, 0.11);
+  --w-note-box-bg: rgba(255, 255, 255, 0.68);
+  --w-progress-bg: rgba(248, 250, 252, 0.90);
+  --w-progress-track: rgba(148, 163, 184, 0.24);
+  --w-ghost-bg: rgba(235, 245, 255, 0.96);
+  --w-ghost-selecting-bg: rgba(235, 245, 255, 0.92);
+  --w-ghost-shadow: 0 4px 14px rgba(37, 99, 235, 0.14);
+  --w-ghost-selecting-shadow: 0 6px 18px rgba(37, 99, 235, 0.18);
+  --w-empty-card-bg: rgba(248, 250, 252, 0.88);
+  --w-event-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --w-event-selected-ring: 0 0 0 2px rgba(37, 99, 235, 0.18);
+  --w-event-pending-ring: 0 0 0 2px rgba(37, 99, 235, 0.22);
+  --w-event-pulse-ring: 0 0 0 3px rgba(37, 99, 235, 0.34);
+  --w-inline-create-bg: rgba(255, 255, 255, 0.97);
+  --w-inline-create-border: rgba(59, 130, 246, 0.28);
+  --w-inline-create-shadow: 0 12px 32px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(37, 99, 235, 0.08);
+  --w-month-weekdays-bg: rgba(248, 250, 252, 0.85);
+  --w-month-cell-bg: #FFFFFF;
+  --w-month-cell-hover: rgba(37, 99, 235, 0.03);
+  --w-month-cell-outside: rgba(244, 247, 251, 0.85);
+  --w-month-cell-selected: rgba(37, 99, 235, 0.055);
+  --w-month-cell-selected-ring: rgba(37, 99, 235, 0.55);
+  --w-bar-hover-filter: brightness(0.97);
+  --w-bar-item-hover-filter: brightness(0.98);
+  --w-bar-hover-ring: rgba(37, 99, 235, 0.14);
+  --w-bar-selected-ring: rgba(37, 99, 235, 0.28);
+
+  /* Modules & Overlays */
+  --w-archived-bg: rgba(241, 245, 249, 0.62);
+  --w-scrim-drawer: rgba(15, 23, 42, 0.08);
+  --w-scrim-modal: rgba(15, 23, 42, 0.24);
+  --w-reschedule-hover: #F8FBFF;
+  --w-reschedule-primary: rgba(37, 99, 235, 0.04);
+  --w-draft-current-bg: rgba(255, 255, 255, 0.72);
+  --w-toast-error-bg: var(--w-rose-soft);
+  --w-toast-error-border: var(--w-rose-border);
+  --w-toast-error-text: var(--w-rose-text);
 
   /* Harmonious Radius Scale */
   --w-radius-sm: 6px;
@@ -98,6 +250,227 @@
   --w-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --w-dur-fast: 140ms;
   --w-dur-med: 180ms;
+}
+
+/* =========================================================================
+   Dark Mode — Soft Neutral Charcoal-Black + Sapphire Blue (Zero Blue Cast)
+   All text & interactive contrast ratios verified WCAG AA >= 4.5:1
+   ========================================================================= */
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Apple HIG Neutral Dark Ramp (#111113 rail → #161618 canvas → #1C1C1E bar/side → #242426 card → #2C2C2E ctrl → #3A3A3C seg) */
+  --w-bg-base: #111113;
+  --w-mica-bg: #111113;
+  --w-shell-bar: #1C1C1E;
+  --w-shell-bar-border: rgba(255, 255, 255, 0.075);
+  --w-shell-rail: #111113;
+  --w-shell-rail-border: rgba(255, 255, 255, 0.075);
+  --w-shell-panel: #1C1C1E;
+  --w-shell-panel-border: rgba(255, 255, 255, 0.08);
+  --w-shell-panel-inset: inset -1px 0 0 rgba(255, 255, 255, 0.045);
+  --w-canvas: #161618;
+
+  --w-panel: rgba(255, 255, 255, 0.04);
+  --w-surface: #242426;
+  --w-surface-float: rgba(36, 36, 38, 0.97);
+  --w-card: #242426;
+  --w-card-hover: #2C2C2E;
+  --w-input: #18181A;
+  --w-input-focus: #141416;
+  --w-subtle: #2C2C2E;
+  --w-hover: rgba(255, 255, 255, 0.075);
+  --w-rim-top: inset 0 1px 0 rgba(255, 255, 255, 0.055);
+
+  /* Typography Ink Roles */
+  --w-text: #F5F5F7;      /* 10.4–17.3:1 */
+  --w-text-2: #AEAEB2;    /* 5.1–8.5:1 */
+  --w-text-3: #8E8E93;    /* 4.75–5.78:1 on canvas/card */
+
+  /* Neutral Hairline Borders & Subtle Grid */
+  --w-border: rgba(255, 255, 255, 0.085);
+  --w-border-strong: rgba(255, 255, 255, 0.15);
+  --w-card-border: rgba(255, 255, 255, 0.085);
+  --w-grid-line: rgba(255, 255, 255, 0.07);
+  --w-grid-half: rgba(255, 255, 255, 0.036);
+
+  /* Blue-on-White Primary Button (#286DF2 = 4.61:1) + Crisp #64B5FF Text/Icon Highlight (7.08:1 on Card) */
+  --w-accent: #286DF2;
+  --w-accent-hover: #3478FA;
+  --w-accent-on: #FFFFFF;
+  --w-accent-grad: linear-gradient(180deg, #3A82FF 0%, #266CEF 100%);
+  --w-accent-soft: rgba(10, 132, 255, 0.18);
+  --w-accent-border: rgba(100, 181, 255, 0.36);
+  --w-accent-ink: #64B5FF;
+  --w-accent-ring: rgba(10, 132, 255, 0.34);
+  --w-accent-shadow: 0 3px 12px rgba(0, 0, 0, 0.40);
+  --w-focus-outline: #64B5FF;
+
+  /* Semantic Status Tones */
+  --w-now: #64B5FF;
+  --w-now-line: rgba(100, 181, 255, 0.78);
+  --w-success: #30D158;
+  --w-success-text: #6CE58C;
+  --w-success-soft: rgba(48, 209, 88, 0.16);
+
+  --w-amber: #FF9F0A;
+  --w-amber-text: #FFB84D;
+  --w-amber-soft: rgba(255, 159, 10, 0.16);
+  --w-amber-border: rgba(255, 159, 10, 0.34);
+
+  /* Coral-Red Alert/Danger/P1 (#FF453A) — Distinct from Rose Tag (#FF375F) */
+  --w-rose: #FF453A;
+  --w-rose-text: #FF8A80;
+  --w-rose-soft: rgba(255, 69, 58, 0.18);
+  --w-rose-border: rgba(255, 69, 58, 0.36);
+
+  --w-emerald: #30D158;
+  --w-emerald-text: #6CE58C;
+  --w-emerald-soft: rgba(48, 209, 88, 0.16);
+
+  --w-indigo: #5E5CE6;
+  --w-slate: #8E8E93;
+
+  /* 5-Color Tag & Priority Dots */
+  --w-tag-blue: #0A84FF;
+  --w-tag-indigo: #BF5AF2;
+  --w-tag-emerald: #30D158;
+  --w-tag-amber: #FF9F0A;
+  --w-tag-rose: #FF375F;
+  --w-prio-dot-p1: #FF453A;
+  --w-prio-dot-p2: #FF9F0A;
+  --w-prio-dot-normal: #8E8E93;
+
+  /* Shared Controls & Shell Semantic Tokens */
+  --w-quick-bg: #18181A;
+  --w-quick-hover: #1E1E21;
+  --w-quick-border: rgba(255, 255, 255, 0.11);
+  --w-hint-chip-bg: rgba(255, 255, 255, 0.065);
+  --w-control-bg: #2C2C2E;
+  --w-btn-ghost-bg: rgba(255, 255, 255, 0.065);
+  --w-btn-ghost-hover: rgba(255, 255, 255, 0.12);
+  --w-btn-danger-bg: rgba(255, 69, 58, 0.12);
+  --w-btn-danger-soft-hover: rgba(255, 69, 58, 0.24);
+  --w-btn-text-danger-hover: #FFB4AE;
+  --w-floating-btn-hover: rgba(255, 255, 255, 0.085);
+  --w-floating-btn-hover-border: rgba(255, 255, 255, 0.16);
+  --w-floating-btn-active-hover: rgba(10, 132, 255, 0.24);
+
+  /* Segmented Switchers & Tabs */
+  --w-seg-track: #161618;
+  --w-seg-track-border: rgba(255, 255, 255, 0.09);
+  --w-seg-thumb: #3A3A3C;
+  --w-seg-thumb-border: rgba(255, 255, 255, 0.14);
+  --w-seg-hover: rgba(255, 255, 255, 0.065);
+  --w-seg-active-text: #F5F5F7;
+
+  /* Icon Rail */
+  --w-rail-divider: #2C2C2E;
+  --w-rail-btn-color: #AEAEB2;
+  --w-rail-btn-hover: rgba(255, 255, 255, 0.08);
+  --w-rail-btn-hover-border: rgba(255, 255, 255, 0.12);
+  --w-rail-btn-active: rgba(255, 255, 255, 0.11);
+  --w-rail-btn-active-border: rgba(255, 255, 255, 0.16);
+  --w-rail-btn-active-color: #64B5FF;
+  --w-rail-pill-color: #0A84FF;
+  --w-rail-count-bg: #FF9F0A;
+  --w-rail-count-ink: #111112;
+  --w-rail-count-ring: #111113;
+  --w-rail-count-shadow: 0 1px 4px rgba(0, 0, 0, 0.42);
+  --w-rail-count-slate-bg: #48484A;
+  --w-rail-count-slate-ink: #F5F5F7;
+  --w-rail-count-slate-shadow: 0 1px 4px rgba(0, 0, 0, 0.38);
+  --w-brand-logo-ring: 0 0 0 1px rgba(255, 255, 255, 0.12);
+
+  /* Checkbox, Switch & Scrollbar */
+  --w-checkbox-bg: #18181A;
+  --w-checkbox-border: rgba(255, 255, 255, 0.34);
+  --w-checkbox-hover-bg: rgba(10, 132, 255, 0.18);
+  --w-checkbox-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
+  --w-checkbox-checked-shadow: 0 1px 4px rgba(0, 0, 0, 0.36);
+  --w-sw-track-bg: rgba(255, 255, 255, 0.24);
+  --w-scrollbar-thumb: rgba(142, 142, 147, 0.30);
+  --w-scrollbar-thumb-hover: rgba(174, 174, 178, 0.48);
+
+  /* Workbench, Timeline & Month Semantics */
+  --w-minical-sep: rgba(255, 255, 255, 0.085);
+  --w-minical-handle: rgba(255, 255, 255, 0.24);
+  --w-masthead-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.045) 0%, rgba(255, 255, 255, 0.015) 100%);
+  --w-upcoming-bg: #242426;
+  --w-upcoming-border: rgba(255, 255, 255, 0.085);
+  --w-upcoming-border-hover: rgba(255, 255, 255, 0.17);
+  --w-pool-tab-hover: rgba(255, 255, 255, 0.065);
+  --w-pool-tab-active-border: rgba(255, 255, 255, 0.14);
+  --w-count-pill-bg: rgba(255, 255, 255, 0.105);
+  --w-prio-p1-bg: rgba(255, 69, 58, 0.20);
+  --w-prio-p1-text: #FF8A80;
+  --w-prio-p1-border: rgba(255, 69, 58, 0.36);
+  --w-prio-p2-bg: rgba(255, 159, 10, 0.20);
+  --w-prio-p2-text: #FFB84D;
+  --w-prio-p2-border: rgba(255, 159, 10, 0.34);
+  --w-return-btn-bg: #2C2C2E;
+  --w-return-btn-hover: #3A3A3C;
+  --w-woven-note-sep: rgba(255, 255, 255, 0.08);
+  --w-woven-selected-ring: rgba(100, 181, 255, 0.38);
+  --w-chip-bg: rgba(0, 0, 0, 0.20);
+  --w-chip-cue-bg: rgba(0, 0, 0, 0.20);
+  --w-chip-border: rgba(255, 255, 255, 0.10);
+  --w-chip-hover: rgba(0, 0, 0, 0.34);
+  --w-chip-complete-bg: rgba(48, 209, 88, 0.18);
+  --w-chip-complete-border: rgba(48, 209, 88, 0.32);
+  --w-sub-check-bg: #18181A;
+  --w-sub-check-hover: #222225;
+  --w-sub-more-bg: rgba(0, 0, 0, 0.22);
+  --w-sub-more-border: rgba(255, 255, 255, 0.14);
+  --w-combo-sep: rgba(255, 255, 255, 0.16);
+  --w-note-lead-bg: rgba(255, 255, 255, 0.075);
+  --w-note-sep: rgba(255, 255, 255, 0.11);
+  --w-note-box-bg: rgba(0, 0, 0, 0.14);
+  --w-progress-bg: rgba(255, 255, 255, 0.05);
+  --w-progress-track: rgba(255, 255, 255, 0.14);
+  --w-ghost-bg: rgba(28, 32, 40, 0.92);
+  --w-ghost-selecting-bg: rgba(28, 32, 40, 0.88);
+  --w-ghost-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+  --w-ghost-selecting-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
+  --w-empty-card-bg: #242426;
+  --w-event-shadow: 0 1px 3px rgba(0, 0, 0, 0.30);
+  --w-event-selected-ring: 0 0 0 2px rgba(100, 181, 255, 0.40);
+  --w-event-pending-ring: 0 0 0 2px rgba(100, 181, 255, 0.48);
+  --w-event-pulse-ring: 0 0 0 3px rgba(100, 181, 255, 0.52);
+  --w-inline-create-bg: rgba(36, 36, 38, 0.97);
+  --w-inline-create-border: rgba(100, 181, 255, 0.38);
+  --w-inline-create-shadow: 0 16px 40px rgba(0, 0, 0, 0.52);
+  --w-month-weekdays-bg: #1C1C1E;
+  --w-month-cell-bg: #161618;
+  --w-month-cell-hover: rgba(255, 255, 255, 0.05);
+  --w-month-cell-outside: #111113;
+  --w-month-cell-selected: rgba(10, 132, 255, 0.12);
+  --w-month-cell-selected-ring: rgba(10, 132, 255, 0.58);
+  --w-bar-hover-filter: brightness(1.09);
+  --w-bar-item-hover-filter: brightness(1.08);
+  --w-bar-hover-ring: rgba(100, 181, 255, 0.30);
+  --w-bar-selected-ring: rgba(100, 181, 255, 0.46);
+
+  /* Modules & Overlays */
+  --w-archived-bg: #141416;
+  --w-scrim-drawer: rgba(0, 0, 0, 0.42);
+  --w-scrim-modal: rgba(0, 0, 0, 0.64);
+  --w-reschedule-hover: rgba(10, 132, 255, 0.13);
+  --w-reschedule-primary: rgba(10, 132, 255, 0.11);
+  --w-draft-current-bg: rgba(255, 255, 255, 0.065);
+  --w-toast-error-bg: rgba(54, 24, 24, 0.96);
+  --w-toast-error-border: rgba(255, 69, 58, 0.42);
+  --w-toast-error-text: #FF8A80;
+
+  /* Tactile Multi-Layer Dark Shadows */
+  --w-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  --w-shadow-card: 0 4px 14px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.055);
+  --w-shadow-sm: 0 6px 18px rgba(0, 0, 0, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.055);
+  --w-shadow-float: 0 14px 36px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.065);
+  --w-shadow-lg: 0 22px 52px rgba(0, 0, 0, 0.60), 0 4px 14px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.065);
+  --w-shadow-drawer: -12px 0 36px rgba(0, 0, 0, 0.48);
+  --w-shadow-drawer-right: 12px 0 36px rgba(0, 0, 0, 0.48);
 }
 
 *,
@@ -139,12 +512,13 @@ button {
 input,
 textarea {
   user-select: text;
+  caret-color: var(--w-accent-ink);
 }
 
 button:focus-visible,
 [role="button"]:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid var(--w-accent);
+  outline: 2px solid var(--w-focus-outline);
   outline-offset: 2px;
 }
 
@@ -157,14 +531,14 @@ button:focus-visible,
   background: transparent;
 }
 .win-scroll::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.24);
+  background: var(--w-scrollbar-thumb);
   border-radius: var(--w-radius-pill);
 }
 .win-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.44);
+  background: var(--w-scrollbar-thumb-hover);
 }
 
-/* Luminous ceramic-pastel semantic event block tokens */
+/* Luminous ceramic-pastel semantic event block tokens (Light) */
 .ev-blue {
   --ev-bg: #F0F6FF;
   --ev-bd: #C8DDFD;
@@ -220,6 +594,44 @@ button:focus-visible,
   border-left-color: var(--ev-bar);
 }
 
+/* Dark-calibrated 5-color event block tokens (Apple HIG task fills + soft translucent hairline border) */
+:root[data-theme="dark"] .ev-blue {
+  --ev-bg: #152538;
+  --ev-bd: rgba(10, 132, 255, 0.34);
+  --ev-bar: #0A84FF;
+  --ev-ink: #64B5FF;
+}
+:root[data-theme="dark"] .ev-indigo {
+  --ev-bg: #291A33;
+  --ev-bd: rgba(191, 90, 242, 0.34);
+  --ev-bar: #BF5AF2;
+  --ev-ink: #DA8FFF;
+}
+:root[data-theme="dark"] .ev-emerald {
+  --ev-bg: #152B1D;
+  --ev-bd: rgba(48, 209, 88, 0.32);
+  --ev-bar: #30D158;
+  --ev-ink: #6CE58C;
+}
+:root[data-theme="dark"] .ev-amber {
+  --ev-bg: #2E2212;
+  --ev-bd: rgba(255, 159, 10, 0.34);
+  --ev-bar: #FF9F0A;
+  --ev-ink: #FFB84D;
+}
+:root[data-theme="dark"] .ev-rose {
+  --ev-bg: #30171E;
+  --ev-bd: rgba(255, 55, 95, 0.34);
+  --ev-bar: #FF375F;
+  --ev-ink: #FF6B8A;
+}
+:root[data-theme="dark"] .ev-slate {
+  --ev-bg: #242426;
+  --ev-bd: rgba(255, 255, 255, 0.12);
+  --ev-bar: #8E8E93;
+  --ev-ink: #AEAEB2;
+}
+
 /* Sculpted custom rounded checkbox (replaces clunky OS default square) */
 .dw-checkbox {
   appearance: none;
@@ -227,19 +639,19 @@ button:focus-visible,
   width: 16px;
   height: 16px;
   border-radius: 5px;
-  border: 1.5px solid rgba(100, 116, 139, 0.52);
-  background: #FFFFFF;
+  border: 1.5px solid var(--w-checkbox-border);
+  background: var(--w-checkbox-bg);
   cursor: pointer;
   flex-shrink: 0;
   margin: 0;
   display: inline-grid;
   place-content: center;
-  box-shadow: inset 0 1px 1px rgba(15, 23, 42, 0.04);
+  box-shadow: var(--w-checkbox-shadow);
   transition: background-color var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease), box-shadow var(--w-dur-fast) var(--w-ease), transform 90ms var(--w-ease);
 }
 .dw-checkbox:hover {
-  border-color: var(--w-accent);
-  background: #F5F9FF;
+  border-color: var(--w-accent-ink);
+  background: var(--w-checkbox-hover-bg);
 }
 .dw-checkbox:active {
   transform: scale(0.92);
@@ -251,7 +663,10 @@ button:focus-visible,
   background-repeat: no-repeat;
   background-position: center;
   background-size: 12px 12px;
-  box-shadow: 0 1px 4px rgba(37, 99, 235, 0.28);
+  box-shadow: var(--w-checkbox-checked-shadow);
+}
+:root[data-theme="dark"] .dw-checkbox:checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3.75 8.25L6.6 11.1L12.25 5.25' stroke='white' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 /* Reusable toggle switch */
@@ -259,7 +674,7 @@ button:focus-visible,
   width: 38px;
   height: 20px;
   border-radius: var(--w-radius-pill);
-  background: rgba(148, 163, 184, 0.42);
+  background: var(--w-sw-track-bg);
   position: relative;
   transition: background var(--w-dur-med) var(--w-ease);
   cursor: pointer;
@@ -283,10 +698,13 @@ button:focus-visible,
   top: 3px;
   left: 3px;
   transition: transform var(--w-dur-med) var(--w-ease);
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.20);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
 }
 .sw-track.on .sw-thumb {
   transform: translateX(18px);
+}
+:root[data-theme="dark"] .sw-track.on .sw-thumb {
+  background: var(--w-accent-on);
 }
 
 /* Shared button helpers — flat smooth Fluent craft */
@@ -296,7 +714,7 @@ button:focus-visible,
   border-radius: var(--w-radius-md);
   border: none;
   background: var(--w-accent);
-  color: #FFFFFF;
+  color: var(--w-accent-on);
   font-size: 13px;
   font-weight: 500;
   line-height: 1;
@@ -321,7 +739,7 @@ button:focus-visible,
   padding: 0 12px;
   border-radius: var(--w-radius-md);
   border: 1px solid var(--w-border-strong);
-  background: rgba(255, 255, 255, 0.86);
+  background: var(--w-btn-ghost-bg);
   color: var(--w-text);
   font-size: 12px;
   font-weight: 500;
@@ -336,7 +754,7 @@ button:focus-visible,
 }
 .dw-btn-ghost:hover:not(:disabled) {
   border-color: var(--w-accent-border);
-  background: #FFFFFF;
+  background: var(--w-btn-ghost-hover);
   color: var(--w-accent-ink);
 }
 .dw-btn-ghost:disabled {
@@ -349,7 +767,7 @@ button:focus-visible,
   padding: 0 12px;
   border-radius: var(--w-radius-md);
   border: 1px solid var(--w-rose-border);
-  background: rgba(255, 255, 255, 0.9);
+  background: var(--w-btn-danger-bg);
   color: var(--w-rose-text);
   font-size: 12px;
   font-weight: 500;
@@ -388,7 +806,7 @@ button:focus-visible,
   transition: background var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease);
 }
 .dw-btn-danger-soft:hover:not(:disabled) {
-  background: rgba(244, 63, 94, 0.18);
+  background: var(--w-btn-danger-soft-hover);
   border-color: var(--w-rose);
 }
 .dw-btn-danger-soft:disabled {
@@ -414,7 +832,7 @@ button:focus-visible,
 }
 .dw-btn-text-danger:hover:not(:disabled) {
   background: var(--w-rose-soft);
-  color: #BE123C;
+  color: var(--w-btn-text-danger-hover);
 }
 .dw-btn-text-danger:disabled {
   opacity: 0.5;
@@ -439,7 +857,7 @@ button:focus-visible,
 .dw-input:focus,
 .dw-select:focus,
 .dw-textarea:focus {
-  background: #FFFFFF;
+  background: var(--w-input-focus);
   border-color: var(--w-accent);
   box-shadow: 0 0 0 3px var(--w-accent-ring);
 }
@@ -500,7 +918,7 @@ button:focus-visible,
   flex-shrink: 0;
 }
 
-/* Unified White-Card Portal Tooltip — Frosted Acrylic Polish */
+/* Unified Frosted Card Portal Tooltip */
 .dw-tooltip {
   position: fixed;
   z-index: var(--z-tooltip);

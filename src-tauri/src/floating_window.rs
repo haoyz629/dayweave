@@ -18,6 +18,7 @@ pub const KEY_VISIBLE: &str = "ui.floating.visible";
 pub const KEY_VIEW: &str = "ui.floating.view";
 pub const KEY_LAST_EXPANDED_VIEW: &str = "ui.floating.last_expanded_view";
 pub const KEY_LAYER: &str = "ui.floating.layer";
+pub const KEY_MAIN_THEME_MODE: &str = "ui.theme_mode";
 pub const KEY_THEME: &str = "ui.floating.theme";
 pub const KEY_OPACITY: &str = "ui.floating.opacity_v4";
 pub const KEY_HOVER_CLARIFY: &str = "ui.floating.hover_clarify";
@@ -154,6 +155,7 @@ pub struct FloatingRuntime {
     dock_animating: AtomicBool,
     dock_grace_until_ms: AtomicU64,
     dock_watcher_started: AtomicBool,
+    main_is_dark: AtomicBool,
 }
 
 impl FloatingRuntime {
@@ -173,6 +175,7 @@ impl FloatingRuntime {
             dock_animating: AtomicBool::new(false),
             dock_grace_until_ms: AtomicU64::new(0),
             dock_watcher_started: AtomicBool::new(false),
+            main_is_dark: AtomicBool::new(false),
         }
     }
 }
@@ -581,6 +584,28 @@ pub fn normalize_layer(raw: &str) -> &'static str {
 pub fn normalize_theme(raw: &str) -> &'static str {
     match raw {
         "dark" => "dark",
+        "follow_main" => "follow_main",
+        _ => "light",
+    }
+}
+
+pub fn normalize_resolved_theme(raw: &str) -> &'static str {
+    match raw {
+        "dark" => "dark",
+        _ => "light",
+    }
+}
+
+pub fn resolve_effective_floating_theme(floating_theme: &str, main_is_dark: bool) -> &'static str {
+    match normalize_theme(floating_theme) {
+        "dark" => "dark",
+        "follow_main" => {
+            if main_is_dark {
+                "dark"
+            } else {
+                "light"
+            }
+        }
         _ => "light",
     }
 }
@@ -591,11 +616,11 @@ pub fn clamp_opacity(val: i32) -> u8 {
 
 pub fn acrylic_tint_and_alpha(opacity: u8, theme: &str) -> (u8, u8, u8, u8) {
     let clamped = clamp_opacity(i32::from(opacity));
-    if normalize_theme(theme) == "dark" {
+    if normalize_resolved_theme(theme) == "dark" {
         let alpha = (72.0 + (f32::from(clamped) / 75.0) * 148.0)
             .round()
             .clamp(72.0, 220.0) as u8;
-        (15, 20, 28, alpha)
+        (22, 22, 24, alpha)
     } else {
         let alpha = ((f32::from(clamped) / 100.0) * 255.0)
             .round()
@@ -691,7 +716,7 @@ pub fn read_state(app: &AppHandle) -> FloatingStateDto {
     let mut view = "today".to_string();
     let mut last_expanded_view = "today".to_string();
     let mut layer = "top".to_string();
-    let mut theme = "light".to_string();
+    let mut theme = "follow_main".to_string();
     let mut opacity: u8 = 16;
     let mut hover_clarify = true;
     let mut locked = false;
@@ -1126,7 +1151,7 @@ pub fn ensure_floating_window(app: &AppHandle) -> Result<WebviewWindow, String> 
     let window = tauri::WebviewWindowBuilder::new(
         app,
         FLOATING_LABEL,
-        WebviewUrl::App("index.html".into()),
+        WebviewUrl::App("index.html?window=floating".into()),
     )
     .title("今序 · 桌面浮窗")
     .decorations(false)
@@ -1136,14 +1161,61 @@ pub fn ensure_floating_window(app: &AppHandle) -> Result<WebviewWindow, String> 
     .resizable(false)
     .inner_size(w, h)
     .visible(false)
-    .initialization_script(crate::DISABLE_CONTEXT_MENU_SCRIPT)
+    .initialization_script(concat!(
+        "window.__DAYWEAVE_FLOATING_WINDOW__ = true;\n",
+        "window.addEventListener('contextmenu', function (e) { e.preventDefault(); }, true);"
+    ))
     .build()
     .map_err(|e| format!("创建桌面浮窗失败：{e}"))?;
 
     position_window_safely(app, &window, read_saved_position(app), None);
-    apply_native_backdrop(&window, state.opacity, &state.theme);
+    let effective_theme = effective_floating_theme(app, &state.theme);
+    apply_native_backdrop(&window, state.opacity, effective_theme);
     apply_layer_to_window(&window, &state.layer);
     Ok(window)
+}
+
+fn effective_floating_theme(app: &AppHandle, floating_theme: &str) -> &'static str {
+    let main_is_dark = app
+        .try_state::<FloatingRuntime>()
+        .map(|rt| rt.main_is_dark.load(Ordering::Relaxed))
+        .unwrap_or(false);
+    resolve_effective_floating_theme(floating_theme, main_is_dark)
+}
+
+pub fn initialize_main_window_theme(app: &AppHandle) {
+    let mode = app
+        .try_state::<AppState>()
+        .and_then(|s| s.database.lock().ok()?.get_ui_setting(KEY_MAIN_THEME_MODE).ok().flatten())
+        .unwrap_or_else(|| "light".to_string());
+    let is_dark = match mode.as_str() {
+        "dark" => true,
+        "system" => read_system_prefers_dark(),
+        _ => false,
+    };
+    if let Some(rt) = app.try_state::<FloatingRuntime>() {
+        rt.main_is_dark.store(is_dark, Ordering::Relaxed);
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        apply_main_window_chrome(&main_win, is_dark);
+    }
+}
+
+pub fn sync_main_window_theme(app: &AppHandle, resolved_theme: &str) {
+    let is_dark = normalize_resolved_theme(resolved_theme) == "dark";
+    if let Some(rt) = app.try_state::<FloatingRuntime>() {
+        rt.main_is_dark.store(is_dark, Ordering::Relaxed);
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        apply_main_window_chrome(&main_win, is_dark);
+    }
+    let state = read_state(app);
+    if state.theme == "follow_main" {
+        if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+            apply_native_backdrop(&win, state.opacity, if is_dark { "dark" } else { "light" });
+        }
+    }
+    let _ = app.emit("main-theme-synced", is_dark);
 }
 
 pub fn should_show_floating_on_startup(launch_on_start: bool) -> bool {
@@ -1190,7 +1262,7 @@ pub fn set_visible(app: &AppHandle, visible: bool) -> Result<FloatingStateDto, S
         position_window_safely(app, &win, read_saved_position(app), Some((w_phys, h_phys, w, h)));
         set_dock_grace(app, 1500);
         let _ = win.show();
-        apply_native_backdrop(&win, state.opacity, &state.theme);
+        apply_native_backdrop(&win, state.opacity, effective_floating_theme(app, &state.theme));
         apply_layer_to_window(&win, &state.layer);
         let _ = win.set_focus();
     } else if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
@@ -1352,7 +1424,7 @@ pub fn set_appearance(
     write_setting(app, KEY_HOVER_CLARIFY, if hover_clarify { "true" } else { "false" })?;
     let next = read_state(app);
     if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
-        apply_native_backdrop(&win, clamped, &next.theme);
+        apply_native_backdrop(&win, clamped, effective_floating_theme(app, &next.theme));
     }
     emit_floating_state(app);
     Ok(next)
@@ -1363,7 +1435,7 @@ pub fn set_theme(app: &AppHandle, theme: &str) -> Result<FloatingStateDto, Strin
     write_setting(app, KEY_THEME, normalized)?;
     let next = read_state(app);
     if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
-        apply_native_backdrop(&win, next.opacity, normalized);
+        apply_native_backdrop(&win, next.opacity, effective_floating_theme(app, normalized));
     }
     emit_floating_state(app);
     Ok(next)
@@ -2023,7 +2095,10 @@ mod win_impl {
         WINDOWPOS, WM_APP, WM_HOTKEY, WM_QUIT, WM_USER, WM_WINDOWPOSCHANGING,
     };
 
-    use super::{acrylic_tint_and_alpha, normalize_theme, parse_shortcut, trigger_quick_capture, ParsedShortcut};
+    use super::{
+        acrylic_tint_and_alpha, normalize_resolved_theme, parse_shortcut, trigger_quick_capture,
+        ParsedShortcut,
+    };
 
     const HOTKEY_ID: i32 = 0x4457; // 'DW'
     const WM_APP_REBIND: u32 = WM_APP + 7;
@@ -2126,6 +2201,40 @@ mod win_impl {
         let _ = set_wca(hwnd, &mut data);
     }
 
+    pub fn read_system_prefers_dark() -> bool {
+        use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        hkcu.open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
+            .and_then(|key| key.get_value::<u32, _>("AppsUseLightTheme"))
+            .map(|val| val == 0)
+            .unwrap_or(false)
+    }
+
+    pub fn apply_main_window_chrome(win: &WebviewWindow, is_dark: bool) {
+        let bg = if is_dark {
+            tauri::window::Color(17, 17, 19, 255)
+        } else {
+            tauri::window::Color(243, 246, 251, 255)
+        };
+        let _ = win.set_background_color(Some(bg));
+        let Ok(raw_hwnd) = win.hwnd() else {
+            return;
+        };
+        let hwnd_raw = raw_hwnd.0 as isize;
+        let _ = win.run_on_main_thread(move || {
+            let hwnd = hwnd_raw as HWND;
+            unsafe {
+                let dark_mode: i32 = if is_dark { 1 } else { 0 };
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                    &dark_mode as *const _ as *const _,
+                    std::mem::size_of::<i32>() as u32,
+                );
+            }
+        });
+    }
+
     /// Apply true alpha-controlled native Windows Acrylic frosted glass + crisp 8px DWMWCP_ROUND corners.
     /// Uses SetWindowCompositionAttribute(ACCENT_ENABLE_ACRYLICBLURBEHIND) directly instead of Win11
     /// DWMSBT_TRANSIENTWINDOW so the frosted opacity can genuinely go ultra-clear (alpha 1..220).
@@ -2134,7 +2243,7 @@ mod win_impl {
             return;
         };
         let hwnd_raw = raw_hwnd.0 as isize;
-        let is_dark = normalize_theme(theme) == "dark";
+        let is_dark = normalize_resolved_theme(theme) == "dark";
         let (r, g, b, alpha) = acrylic_tint_and_alpha(opacity, theme);
         let _ = win.run_on_main_thread(move || {
             let hwnd = hwnd_raw as HWND;
@@ -2652,6 +2761,17 @@ mod win_impl {
         }
     }
 
+    pub fn read_system_prefers_dark() -> bool {
+        false
+    }
+    pub fn apply_main_window_chrome(win: &WebviewWindow, is_dark: bool) {
+        let bg = if is_dark {
+            tauri::window::Color(17, 17, 19, 255)
+        } else {
+            tauri::window::Color(243, 246, 251, 255)
+        };
+        let _ = win.set_background_color(Some(bg));
+    }
     pub fn apply_native_backdrop(_win: &WebviewWindow, _opacity: u8, _theme: &str) {}
     pub fn apply_layer_to_window(win: &WebviewWindow, layer: &str) {
         let _ = win.set_always_on_top(layer != "desktop");
@@ -2695,11 +2815,11 @@ mod win_impl {
 }
 
 use win_impl::{
-    apply_layer_to_window, apply_native_backdrop, can_snap_outer_edges, clamp_to_monitor_work_area,
-    get_cursor_pos, get_window_rect, is_point_on_any_monitor, lift_for_quick_capture,
-    monitor_rect_and_work, monitor_work_rect, move_window_direct, move_window_hwnd_async,
-    restore_desktop_layer_after_quick, set_window_rect_direct, set_window_rect_sync, window_hwnd_raw,
-    HotkeyController,
+    apply_layer_to_window, apply_main_window_chrome, apply_native_backdrop, can_snap_outer_edges,
+    clamp_to_monitor_work_area, get_cursor_pos, get_window_rect, is_point_on_any_monitor,
+    lift_for_quick_capture, monitor_rect_and_work, monitor_work_rect, move_window_direct,
+    move_window_hwnd_async, read_system_prefers_dark, restore_desktop_layer_after_quick,
+    set_window_rect_direct, set_window_rect_sync, window_hwnd_raw, HotkeyController,
 };
 
 pub fn restore_desktop_layer_on_blur(app: &AppHandle) {
@@ -2762,11 +2882,16 @@ mod tests {
         assert_eq!(normalize_layer("weird"), "top");
         assert_eq!(normalize_theme("dark"), "dark");
         assert_eq!(normalize_theme("light"), "light");
+        assert_eq!(normalize_theme("follow_main"), "follow_main");
         assert_eq!(normalize_theme("unknown"), "light");
+        assert_eq!(resolve_effective_floating_theme("follow_main", true), "dark");
+        assert_eq!(resolve_effective_floating_theme("follow_main", false), "light");
+        assert_eq!(resolve_effective_floating_theme("dark", false), "dark");
+        assert_eq!(resolve_effective_floating_theme("light", true), "light");
         assert_eq!(acrylic_tint_and_alpha(16, "light"), (248, 251, 255, 41));
-        assert_eq!(acrylic_tint_and_alpha(16, "dark"), (15, 20, 28, 104));
-        assert_eq!(acrylic_tint_and_alpha(75, "dark"), (15, 20, 28, 220));
-        assert_eq!(acrylic_tint_and_alpha(0, "dark"), (15, 20, 28, 72));
+        assert_eq!(acrylic_tint_and_alpha(16, "dark"), (22, 22, 24, 104));
+        assert_eq!(acrylic_tint_and_alpha(75, "dark"), (22, 22, 24, 220));
+        assert_eq!(acrylic_tint_and_alpha(0, "dark"), (22, 22, 24, 72));
         assert_eq!(clamp_opacity(-5), 0);
         assert_eq!(clamp_opacity(28), 28);
         assert_eq!(clamp_opacity(100), 75);

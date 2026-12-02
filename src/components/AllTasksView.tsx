@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { TAG_COLOR_HEX } from "../types/dayweave";
+import { TAG_COLOR_CSS } from "../types/dayweave";
 import type { Priority, Tag, Task } from "../types/dayweave";
 import { fmtDuration, fmtMinutes, formatDateShortCn } from "../utils/dateUtils";
 import { FluentSelect } from "./FluentSelect";
@@ -151,7 +151,7 @@ export function AllTasksView({
                 ...tags.map((tg) => ({
                   value: tg.id,
                   label: tg.name,
-                  dotColor: TAG_COLOR_HEX[tg.color] ?? TAG_COLOR_HEX.blue,
+                  dotColor: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue,
                 })),
               ]}
             />
@@ -164,8 +164,8 @@ export function AllTasksView({
               onChange={setPrioFilter}
               options={[
                 { value: "all", label: "全部优先级" },
-                { value: "P1", label: "仅 P1 紧急", dotColor: "#DC4C64" },
-                { value: "P2", label: "仅 P2 重要", dotColor: "#D97706" },
+                { value: "P1", label: "仅 P1 紧急", dotColor: "var(--w-prio-dot-p1)" },
+                { value: "P2", label: "仅 P2 重要", dotColor: "var(--w-prio-dot-p2)" },
               ]}
             />
           </div>
@@ -229,7 +229,7 @@ export function AllTasksView({
                           <span className="dw-pool-tag-inline">
                             <span
                               className="dw-section-dot"
-                              style={{ background: TAG_COLOR_HEX[tg.color] ?? TAG_COLOR_HEX.blue }}
+                              style={{ background: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue }}
                             />
                             {tg.name}
                           </span>

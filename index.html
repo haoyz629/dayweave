@@ -6,14 +6,19 @@
     <meta name="description" content="今序 · Dayweave — Bring order to your day. 让今天，井然有序。" />
     <title>今序 · Dayweave</title>
     <link rel="icon" type="image/x-icon" href="/src/assets/logo-favicon.ico" />
+    <script src="/theme-boot.js"></script>
     <style>
       body { margin: 0; font-family: Inter, 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif; color: #172b4d; background: #f6f8fb; }
+      html[data-theme="dark"] body { color: #f5f5f7; background: #111113; }
       .startup { box-sizing: border-box; display: flex; min-height: 100vh; min-height: 100dvh; flex-direction: column; align-items: center; justify-content: center; padding: 32px 20px; text-align: center; }
       .startup-logo { display: block; width: 64px; height: 64px; margin-bottom: 16px; }
       .startup h1 { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.5; }
       .startup-copy { margin: 10px 0 0; color: #4a5c75; font-size: 13px; line-height: 1.8; }
       .startup-status { display: flex; align-items: center; gap: 8px; margin: 28px 0 0; color: #4a5c75; font-size: 12px; line-height: 20px; }
       .startup-spinner { box-sizing: border-box; width: 14px; height: 14px; border: 1.5px solid #bdc9d8; border-top-color: #4a5c75; border-radius: 50%; animation: startup-spin 1s linear infinite; }
+      html[data-theme="dark"] .startup-copy,
+      html[data-theme="dark"] .startup-status { color: #8e8e93; }
+      html[data-theme="dark"] .startup-spinner { border-color: rgba(255, 255, 255, 0.18); border-top-color: #64b5ff; }
       @keyframes startup-spin { to { transform: rotate(360deg); } }
       @media (prefers-reduced-motion: reduce) { .startup-spinner { animation: none; } }
     </style>

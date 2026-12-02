@@ -16,7 +16,7 @@ const {pathToFileURL} = require('node:url');
 function fixture(mode) {
   const ls = [];
   const calls = [];
-  const fixedNow = Date.parse('2026-10-01T01:00:00Z');
+  let fixedNow = Date.parse('2026-10-01T01:00:00Z');
   window.Date = class extends Date {
     constructor(...args) { super(...(args.length ? args : [fixedNow])); }
     static now() { return fixedNow; }
@@ -26,6 +26,22 @@ function fixture(mode) {
   const state = {snap:{tasks:[task],drafts:[],recurringRules:[],archivedRecurringRules:[],trash:[],tags:[],settings:{'ui.show_lunar':'true','ui.auto_draft':'true'}}, fail:new Set(), defer:new Set(), pending:[], calls, ls, occurrences:[]};
   window.audit = state;
   if (mode === 'subtasks' && location.search === '?all-day') task.mode = 'flex';
+  if (mode === 'calendar') {
+    const setInterval = window.setInterval.bind(window);
+    window.setInterval = (fn, delay, ...args) => {
+      if (delay === 30_000) state.tickClock = iso => { fixedNow = Date.parse(iso); fn(); };
+      return setInterval(fn, delay, ...args);
+    };
+    if (location.search === '?recurring-only') {
+      state.snap.tasks = [];
+      state.occurrences = [{...task,id:'early-occ',ruleId:'daily',occurrenceDate:day,title:'Early occurrence',startMin:450,skipped:false}];
+      state.defer.add('list_recurring_occurrences_range');
+    } else if (location.search === '?empty-day') {
+      state.snap.tasks = [];
+    } else if (location.search === '?snap-30') {
+      state.snap.settings['ui.snap_step'] = '30';
+    }
+  }
   if (mode === 'subtasks') {
     task.subtasks = JSON.parse(sessionStorage.getItem('test-subtasks')) ?? ['A','B','C'].map(id => ({id, text:id, done:id === 'B'}));
     if (task.mode === 'flex') task.subtasks.find(s => s.id === 'C').text = 'VeryLongSubtaskName'.repeat(12);
@@ -145,6 +161,82 @@ async function run() {
     const retryTwice=selector=>js(s=>{const form=document.querySelector(s);form.requestSubmit();form.requestSubmit();},selector);
     const count=selector=>js(s=>document.querySelectorAll(s).length,selector);
     if(mode==='core') {
+      const history = label => `.dw-history-nav button[aria-label="${label}"]`;
+      const step = label => pointerByText(`${history(label)}:enabled`, '');
+      const historyState = () => js(() => [...document.querySelectorAll('.dw-history-nav button')].map(b => b.disabled));
+      const monthDate = date => `document.querySelector('.dw-month-cell.is-selected')?.dataset.date === '${date}'`;
+      const navigationWrites = () => js(() => audit.calls.filter(({cmd}) => /^(create_|update_|set_ui_setting|upsert_|delete_)|start_dragging/.test(cmd)));
+      await rpc('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
+      const before = await navigationWrites();
+      assert.deepEqual(await historyState(), [true, true]);
+      await byText('.dw-view-switch button','日');
+      assert.deepEqual(await historyState(), [true, true], 'same location does not add history');
+
+      await click('[aria-label="后一天"]');
+      await byText('.dw-view-switch button','月');
+      await wait(monthDate('2026-10-02'));
+      await click('.dw-month-cell[data-date="2026-10-04"]');
+      await wait(monthDate('2026-10-04'));
+      await click('[aria-label="全部任务管理"]');
+      await wait('document.querySelector(".dw-task-row")');
+      assert.deepEqual(await historyState(), [false, true]);
+      await js(() => document.querySelector('.dw-quick-input').focus());
+      await press('Tab',8);
+      assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), '后退');
+      assert.equal(await evaluate('getComputedStyle(document.activeElement).outlineStyle'), 'solid');
+      await press('Enter');
+      await wait(monthDate('2026-10-04'));
+
+      for (const [width,height] of [[960,640],[1280,800]]) {
+        await rpc('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+        assert.ok(await js(() => {
+          const [brand, back, forward, quick, controls] = ['.dw-brand-name','.dw-history-nav button:first-child','.dw-history-nav button:last-child','.dw-quick-input','.dw-win-controls']
+            .map(selector => document.querySelector(selector).getBoundingClientRect());
+          return brand.right < back.left && back.right < forward.left && forward.right < quick.left && quick.right < controls.left
+            && controls.right <= innerWidth && back.width === 32 && back.height === 32 && back.top === forward.top;
+        }), `history buttons fit at ${width}×${height}`);
+      }
+      await rpc('Emulation.setDeviceMetricsOverride',{width:960,height:640,deviceScaleFactor:1,mobile:false});
+      await step('后退');
+      await wait(monthDate('2026-10-02'));
+      await step('后退');
+      await wait('document.querySelector(".dw-timeline-scroll") && !document.querySelector(".dw-event-title")');
+      await step('后退');
+      await wait('document.querySelector(".dw-event-title")?.textContent === "Audit initial"');
+      assert.deepEqual(await historyState(), [true, false]);
+      await byText('.dw-view-switch button','日');
+      assert.deepEqual(await historyState(), [true, false], 'same location preserves forward history');
+      await step('前进');
+      await step('前进');
+      await wait(monthDate('2026-10-02'));
+      await click('[aria-label="全部任务管理"]');
+      await wait('document.querySelector(".dw-task-row")');
+      assert.deepEqual(await historyState(), [false, true], 'new branch clears forward history');
+
+      await click('.dw-task-row');
+      await wait('document.querySelector(".dw-insp-title-input")');
+      await js(() => { const input = document.querySelector('.dw-insp-title-input'); input.focus(); input.select(); });
+      await type('Unsaved navigation edit');
+      await step('后退');
+      await wait('document.querySelector("dialog[open]")?.textContent.includes("放弃未保存修改")');
+      await byText('dialog[open] button','继续编辑');
+      await wait('!document.querySelector("dialog[open]")');
+      assert.equal(await evaluate('document.querySelector(".dw-insp-title-input").value'), 'Unsaved navigation edit');
+      assert.deepEqual(await historyState(), [false, true]);
+      await step('后退');
+      await byText('dialog[open] button','放弃修改');
+      await wait(monthDate('2026-10-02'));
+      assert.equal(await count('.dw-drawer-right'), 0);
+      await step('前进');
+      await wait('document.querySelector(".dw-task-row")?.textContent.includes("Audit initial")');
+      await step('后退');
+      await step('后退');
+      await step('后退');
+      assert.deepEqual(await historyState(), [true, false]);
+      assert.deepEqual(await navigationWrites(), before);
+      assert.deepEqual(await js(() => [...document.querySelectorAll('.dw-history-nav button')].map(b => getComputedStyle(b).opacity)), ['0.4','1']);
+      log('WORKSPACE_HISTORY',{layout:[960,1280],module:true,view:true,date:true,keyboard:true,disabledEdges:true,branchReset:true,unsavedProtection:true,navigationWrites:0});
+
       await open('escape preserves draft');
       await click('.dw-modal button[aria-label="安排方式"]');
       await wait('!!document.querySelector("[role=listbox]")');
@@ -305,6 +397,66 @@ async function run() {
       await click('button[aria-label="前一天"]');
       await wait('[...document.querySelectorAll(".dw-event-title")].some(el=>el.textContent.includes("calendar retry"))');
       log('INLINE_PINNED_DATE',{openedOn:day,submittedOn:actual.date,startMin:actual.startMin,retry:true,duplicateWrites:0});
+
+      const enterToday = async () => {
+        await byText('.dw-view-switch button','月');
+        await wait('document.querySelector(".dw-month-day-num.is-today")');
+        await js(()=>document.querySelector('.dw-month-day-num.is-today').closest('.dw-month-cell').dispatchEvent(new MouseEvent('dblclick',{bubbles:true})));
+        await wait('document.querySelector(".dw-timeline-scroll")');
+      };
+      const scrollTop = () => evaluate('document.querySelector(".dw-timeline-scroll").scrollTop');
+      const assertVisibleBlock = title => js(title=>{
+        const scroll = document.querySelector('.dw-timeline-scroll').getBoundingClientRect();
+        const block = [...document.querySelectorAll('.dw-event-block')].find(el=>el.innerText.includes(title)).getBoundingClientRect();
+        if (block.top < scroll.top || block.bottom > scroll.bottom) throw Error(`Block not in view: ${title}`);
+      },title);
+      const beforeNavigation = await writes('create_task');
+      await enterToday();
+      assert.ok(await scrollTop() > 400, 'month entry should scroll toward the earliest task, not 09:00');
+      await assertVisibleBlock('Audit initial');
+      assert.equal(await writes('create_task'),beforeNavigation);
+
+      const showQuickTime = async () => {
+        await click('.dw-quick-help-btn');
+        await wait('document.querySelector(".dw-quick-hint-row .dw-hint-chip")');
+      };
+      const quickTime = () => evaluate('document.querySelector(".dw-quick-hint-row .dw-hint-chip").textContent.trim()');
+      await showQuickTime();
+      assert.equal(await quickTime(),'09:00');
+      await js(()=>audit.tickClock('2026-10-01T01:22:00Z'));
+      await wait('document.querySelector(".dw-quick-hint-row .dw-hint-chip").textContent.trim() === "09:15"');
+      await js(()=>document.querySelector('.dw-quick-input').focus());
+      await type('Dynamic time /');
+      await click('.dw-quick-hint-row .dw-hint-chip');
+      assert.equal(await evaluate('document.querySelector(".dw-quick-input").value.trim()'),'Dynamic time 09:15');
+      await js(()=>document.querySelector('.dw-quick-form').requestSubmit());
+      await wait('audit.snap.tasks.some(t=>t.title==="Dynamic time" && t.mode==="timeline" && t.startMin===555)');
+
+      const reload = async query => {
+        await rpc('Page.navigate',{url:`http://127.0.0.1:${port}/${query}`});
+        await wait('window.audit?.calls.some(x=>x.cmd==="list_recurring_occurrences_range") && document.querySelector(".dw-workbench")');
+      };
+      await reload('?snap-30');
+      await showQuickTime();
+      await js(()=>audit.tickClock('2026-10-01T01:22:00Z'));
+      await wait('document.querySelector(".dw-quick-hint-row .dw-hint-chip").textContent.trim() === "09:30"');
+      await js(()=>audit.tickClock('2026-10-01T15:59:00Z'));
+      await wait('document.querySelector(".dw-quick-hint-row .dw-hint-chip").textContent.trim() === "23:30"');
+
+      await reload('?recurring-only');
+      await enterToday();
+      await release('list_recurring_occurrences_range');
+      await wait('[...document.querySelectorAll(".dw-event-block")].some(el=>el.innerText.includes("Early occurrence"))');
+      assert.ok(await scrollTop() < 400, 'late-arriving recurring block should override the time fallback');
+      await assertVisibleBlock('Early occurrence');
+      assert.equal(await writes('create_task'),0);
+
+      await reload('?empty-day');
+      await byText('.dw-view-switch button','月');
+      await byText('.dw-view-switch button','日');
+      await wait('document.querySelector(".dw-timeline-scroll")?.scrollTop === 400');
+      assert.equal(await writes('create_task'),0);
+      log('QUICK_TIME_AND_MONTH_ENTRY',{liveTime:true,snap15:true,snap30:true,noMidnightRollover:true,task:true,delayedRecurring:true,emptyFallback:true,navigationWrites:0});
     }
     if(mode==='trash') {
       await wait('!!document.querySelector(".dw-event-title")');
@@ -463,7 +615,7 @@ async function run() {
       await js(()=>document.querySelector('.dw-quick-input').focus());
       await type('send #workshop');
       await press('Enter');
-      await wait('audit.snap.tasks.some(t=>t.title==="send" && t.tagId==="shop")');
+      await wait('audit.snap.tasks.some(t=>t.title==="send" && t.tagId==="shop" && t.mode==="flex")');
       await js(()=>[...document.querySelectorAll('.dw-settings-card span')].find(el=>el.textContent==='#work').parentElement.parentElement.querySelector('button').click());
       await wait('!!document.querySelector("dialog.dw-modal[open]")');
       assert.equal(await evaluate('document.activeElement?.textContent?.trim()'),'取消');
@@ -559,10 +711,10 @@ async function run() {
           && tabs[1].getBoundingClientRect().left > tabs[0].getBoundingClientRect().left;
       }), true, '未来安排 tab must appear to the right of 待安排');
       await click('.dw-pool-tabs [role=tab]:nth-child(2)');
-      await wait('document.querySelectorAll(".dw-upcoming-row").length === 2');
+      await wait('document.querySelectorAll(".dw-upcoming-row").length === 3');
       assert.equal(await count('.dw-pool-toolbar'), 0);
-      assert.deepEqual(await js(() => [...document.querySelectorAll('.dw-upcoming-title')].map(e => e.textContent)), ['Mini calendar drop', 'Month drop']);
-      assert.deepEqual(await js(() => [...document.querySelectorAll('.dw-upcoming-when')].map(e => e.textContent)), ['明天 09:30', '后天 09:30']);
+      assert.deepEqual(await js(() => [...document.querySelectorAll('.dw-upcoming-title')].map(e => e.textContent)), ['Mini calendar drop', 'Month drop', 'send']);
+      assert.deepEqual(await js(() => [...document.querySelectorAll('.dw-upcoming-when')].map(e => e.textContent)), ['明天 09:30', '后天 09:30', '2027/1/1 全天']);
       await click('.dw-upcoming-row');
       assert.equal(await count('.dw-drawer-right'), 0);
       assert.equal(await writes('update_task'), 6);

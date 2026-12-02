@@ -1,5 +1,5 @@
 /* =========================================================================
-   Application Shell: Luminous Cool-Skylight Mica 48px Titlebar + 56px Rail
+   Application Shell: Light Skylight / Soft Charcoal Mica 48px Titlebar + Rail
    ========================================================================= */
 
 .win-app {
@@ -9,25 +9,21 @@
   flex-direction: column;
   position: relative;
   overflow: hidden;
-  /* Single Continuous Win11 Fluent Sky-Blue Mica Layer (Organic Top-Left Concentration) */
-  background:
-    radial-gradient(ellipse 46% 52% at 0% 0%, rgba(108, 172, 255, 0.42) 0%, rgba(154, 202, 255, 0.24) 42%, rgba(208, 229, 255, 0.08) 72%, transparent 100%),
-    radial-gradient(ellipse 42% 48% at 14% 78%, rgba(158, 214, 255, 0.16) 0%, transparent 72%),
-    radial-gradient(ellipse 40% 38% at 94% 100%, rgba(198, 224, 255, 0.12) 0%, transparent 68%),
-    #F3F6FB;
+  /* Single Continuous Win11 Fluent Mica Layer (Organic Top-Left Concentration) */
+  background: var(--w-mica-bg);
 }
 
 /* 48px Translucent Title Bar — Reveals Unified Top-Left Mica Seamlessly */
 .dw-titlebar {
   height: 48px;
   padding: 0 8px 0 14px;
-  background: rgba(255, 255, 255, 0.22);
+  background: var(--w-shell-bar);
   backdrop-filter: blur(14px);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+  border-bottom: 1px solid var(--w-shell-bar-border);
   flex-shrink: 0;
   position: relative;
   z-index: var(--z-titlebar);
@@ -50,6 +46,7 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  box-shadow: var(--w-brand-logo-ring);
 }
 
 .dw-brand-logo .dayweave-logo,
@@ -64,6 +61,34 @@
   font-weight: 600;
   color: var(--w-text);
   white-space: nowrap;
+}
+
+.dw-history-nav {
+  display: flex;
+  gap: 4px;
+  margin-inline-start: 4px;
+}
+
+.dw-history-nav button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--w-radius-sm);
+  background: transparent;
+  color: var(--w-text-2);
+}
+
+.dw-history-nav button:enabled:hover {
+  background: var(--w-hover);
+  color: var(--w-text);
+}
+
+.dw-history-nav button:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 /* Centered Smart Quick-Capture Bar (max 560px) */
@@ -82,7 +107,7 @@
 .dw-quick-plus {
   position: absolute;
   left: 11px;
-  color: var(--w-accent);
+  color: var(--w-accent-ink);
   pointer-events: none;
   display: flex;
   align-items: center;
@@ -94,8 +119,8 @@
   padding: 0 96px 0 34px;
   font-size: 13px;
   border-radius: 10px;
-  border: 1px solid rgba(148, 163, 184, 0.30);
-  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid var(--w-quick-border);
+  background: var(--w-quick-bg);
   color: var(--w-text);
   box-shadow: var(--w-shadow-xs);
   outline: none;
@@ -106,10 +131,10 @@
 }
 .dw-quick-input:hover {
   border-color: var(--w-border-strong);
-  background: #FFFFFF;
+  background: var(--w-quick-hover);
 }
 .dw-quick-input:focus {
-  background: #FFFFFF;
+  background: var(--w-input-focus);
   border-color: var(--w-accent);
   box-shadow: 0 0 0 3px var(--w-accent-ring);
 }
@@ -204,7 +229,7 @@
   padding: 0 9px;
   border-radius: 7px;
   border: 1px solid var(--w-border);
-  background: rgba(255, 255, 255, 0.9);
+  background: var(--w-hint-chip-bg);
   color: var(--w-text);
   font-size: 12px;
   cursor: pointer;
@@ -244,8 +269,8 @@
   grid-template-columns: repeat(2, 1fr);
   padding: 2px;
   border-radius: 9px;
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid var(--w-seg-track-border);
+  background: var(--w-seg-track);
 }
 
 .dw-view-thumb {
@@ -255,8 +280,8 @@
   left: 2px;
   width: calc(50% - 2px);
   border-radius: 7px;
-  background: #FFFFFF;
-  border: 1px solid rgba(37, 99, 235, 0.18);
+  background: var(--w-seg-thumb);
+  border: 1px solid var(--w-seg-thumb-border);
   transition: transform 200ms var(--w-ease);
   pointer-events: none;
   z-index: 0;
@@ -284,7 +309,7 @@
   color: var(--w-text);
 }
 .dw-view-btn.is-active {
-  color: var(--w-accent-ink);
+  color: var(--w-seg-active-text);
   font-weight: 600;
 }
 
@@ -304,8 +329,8 @@
   transition: background var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease), transform 90ms var(--w-ease);
 }
 .dw-floating-toggle-btn:hover {
-  background: rgba(255, 255, 255, 0.72);
-  border-color: rgba(148, 163, 184, 0.24);
+  background: var(--w-floating-btn-hover);
+  border-color: var(--w-floating-btn-hover-border);
   color: var(--w-text);
 }
 .dw-floating-toggle-btn:active {
@@ -317,7 +342,7 @@
   border-color: var(--w-accent-border);
 }
 .dw-floating-toggle-btn.is-active:hover {
-  background: rgba(37, 99, 235, 0.16);
+  background: var(--w-floating-btn-active-hover);
 }
 
 .dw-win-controls {
@@ -363,8 +388,8 @@
 .dw-rail {
   width: 56px;
   flex-shrink: 0;
-  background: rgba(255, 255, 255, 0.12);
-  border-right: 1px solid rgba(148, 163, 184, 0.20);
+  background: var(--w-shell-rail);
+  border-right: 1px solid var(--w-shell-rail-border);
   padding: 12px 8px;
   display: flex;
   flex-direction: column;
@@ -384,7 +409,7 @@
 .dw-rail-divider {
   width: 24px;
   height: 1px;
-  background: rgba(59, 130, 246, 0.18);
+  background: var(--w-rail-divider);
   margin: 4px 0;
 }
 
@@ -395,7 +420,7 @@
   border-radius: 10px;
   border: 1px solid transparent;
   background: transparent;
-  color: #475569;
+  color: var(--w-rail-btn-color);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -406,14 +431,18 @@
     border-color 180ms var(--w-ease);
 }
 .dw-rail-btn:hover {
-  background: rgba(255, 255, 255, 0.72);
-  border-color: rgba(148, 163, 184, 0.22);
+  background: var(--w-rail-btn-hover);
+  border-color: var(--w-rail-btn-hover-border);
   color: var(--w-accent-ink);
 }
 .dw-rail-btn.is-active {
-  background: rgba(255, 255, 255, 0.92);
-  border-color: rgba(37, 99, 235, 0.20);
-  color: var(--w-accent);
+  background: var(--w-rail-btn-active);
+  border-color: var(--w-rail-btn-active-border);
+  color: var(--w-rail-btn-active-color);
+}
+.dw-rail-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .dw-rail-pill {
@@ -423,7 +452,7 @@
   bottom: 9px;
   width: 3px;
   border-radius: 0 999px 999px 0;
-  background: var(--w-accent);
+  background: var(--w-rail-pill-color);
   transform-origin: center;
   animation: dw-rail-pill-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -470,8 +499,8 @@
   height: 15px;
   padding: 0 4px;
   border-radius: var(--w-radius-pill);
-  background: #F59E0B;
-  color: #FFFFFF;
+  background: var(--w-rail-count-bg);
+  color: var(--w-rail-count-ink);
   font-family: var(--w-font-mono);
   font-size: 9.5px;
   font-weight: 700;
@@ -479,9 +508,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 1px 3px rgba(217, 119, 6, 0.32), 0 0 0 1.5px rgba(255, 255, 255, 0.92);
+  box-shadow: var(--w-rail-count-shadow), 0 0 0 1.5px var(--w-rail-count-ring);
 }
 .dw-rail-count.is-slate {
-  background: #64748B;
-  box-shadow: 0 1px 3px rgba(71, 85, 105, 0.25), 0 0 0 1.5px rgba(255, 255, 255, 0.92);
+  background: var(--w-rail-count-slate-bg);
+  color: var(--w-rail-count-slate-ink);
+  box-shadow: var(--w-rail-count-slate-shadow), 0 0 0 1.5px var(--w-rail-count-ring);
 }

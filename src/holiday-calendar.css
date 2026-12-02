@@ -55,18 +55,19 @@
   height: 32px;
   padding: 0 12px;
   border-radius: var(--w-radius-md);
-  border: 1px solid var(--w-border);
-  background: var(--w-surface);
+  border: 1px solid var(--w-border-strong);
+  background: var(--w-btn-ghost-bg);
   color: var(--w-text);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: border-color var(--w-dur-fast) var(--w-ease), background var(--w-dur-fast) var(--w-ease);
+  transition: border-color var(--w-dur-fast) var(--w-ease), background var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease);
 }
 .holiday-calendar-settings .quiet-button:hover:not(:disabled) {
-  border-color: var(--w-border-strong);
-  background: var(--w-card-hover);
+  border-color: var(--w-accent-border);
+  background: var(--w-btn-ghost-hover);
+  color: var(--w-accent-ink);
 }
 .holiday-calendar-settings .quiet-button:disabled {
   opacity: 0.5;

@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { applyTimeWheelSelection } from "../time-range-control";
-import { TAG_COLOR_HEX } from "../types/dayweave";
+import { TAG_COLOR_CSS } from "../types/dayweave";
 import type { Priority, RecurrenceFrequency, RecurringRule, RecurringRuleInput, Tag } from "../types/dayweave";
 import {
   fmtDuration,
@@ -275,13 +275,7 @@ export function RecurringView({
           <h2 className="dw-module-title">重复规则</h2>
           <p className="dw-module-desc">为固定例会、日常习惯和周期事项自动生成日程</p>
         </div>
-        <button type="button" className="dw-btn-primary" onClick={openNewModal}>
-          + 新建重复规则
-        </button>
-      </div>
-
-      <div className="dw-module-toolbar">
-        <div className="dw-module-toolbar-inner">
+        <div className="dw-recurring-header-actions">
           <div className="dw-tab-group" role="tablist" aria-label="重复规则分栏">
             <button
               type="button"
@@ -304,6 +298,9 @@ export function RecurringView({
               <span className="dw-tab-count tabular-nums">{archivedRules.length}</span>
             </button>
           </div>
+          <button type="button" className="dw-btn-primary" onClick={openNewModal}>
+            + 新建重复规则
+          </button>
         </div>
       </div>
 
@@ -317,7 +314,7 @@ export function RecurringView({
             {visibleRules.map((r) => {
               const isArchived = tab === "archived";
               const tg = tagMap.get(r.tagId);
-              const dotColor = !isArchived && r.active && tg ? TAG_COLOR_HEX[tg.color] ?? TAG_COLOR_HEX.blue : "#64748B";
+              const dotColor = !isArchived && r.active && tg ? TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue : "var(--w-prio-dot-normal)";
               const timeText =
                 r.mode === "timeline" && r.startMin !== null
                   ? `${fmtMinutes(r.startMin)}–${fmtMinutes(r.startMin + r.duration)} · ${fmtDuration(r.duration)}`
@@ -478,11 +475,11 @@ export function RecurringView({
                       value={tagId}
                       onChange={setTagId}
                       options={[
-                        { value: "", label: "无标签（默认蓝）", dotColor: "#2F66D8" },
+                        { value: "", label: "无标签（默认）", dotColor: TAG_COLOR_CSS.blue },
                         ...tags.map((tg) => ({
                           value: tg.id,
                           label: tg.name,
-                          dotColor: TAG_COLOR_HEX[tg.color] ?? TAG_COLOR_HEX.blue,
+                          dotColor: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue,
                         })),
                       ]}
                     />
@@ -546,9 +543,9 @@ export function RecurringView({
                       value={priority}
                       onChange={setPriority}
                       options={[
-                        { value: "", label: "普通", dotColor: "#64748B" },
-                        { value: "P1", label: "P1 紧急", dotColor: "#DC4C64" },
-                        { value: "P2", label: "P2 重要", dotColor: "#D97706" },
+                        { value: "", label: "普通", dotColor: "var(--w-prio-dot-normal)" },
+                        { value: "P1", label: "P1 紧急", dotColor: "var(--w-prio-dot-p1)" },
+                        { value: "P2", label: "P2 重要", dotColor: "var(--w-prio-dot-p2)" },
                       ]}
                     />
                   </div>

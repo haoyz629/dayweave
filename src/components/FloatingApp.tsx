@@ -13,6 +13,7 @@ import {
   listRecurringOccurrencesRange,
   onFloatingQuickCapture,
   onFloatingStateUpdated,
+  onMainThemeSynced,
   onWorkspaceUpdated,
   openMainWindowFocus,
   rescheduleRecurringOccurrence,
@@ -26,12 +27,13 @@ import {
   setFloatingView,
   setFloatingVisible,
   setRecurringOccurrenceState,
+  syncMainWindowTheme,
   updateFloatingDrag,
   updateFloatingResize,
   updateTask,
 } from "../tauri";
 import type { FloatingResizeEdge } from "../tauri";
-import { DEFAULT_FLOATING_STATE, DEFAULT_SETTINGS, parseSettingsMap, TAG_COLOR_HEX } from "../types/dayweave";
+import { DEFAULT_FLOATING_STATE, DEFAULT_SETTINGS, parseSettingsMap, resolveTimedDuration, TAG_COLOR_CSS } from "../types/dayweave";
 import type {
   AppSettings,
   FloatingDockEdge,
@@ -41,10 +43,12 @@ import type {
   FloatingView,
   Priority,
   RecurringOccurrence,
+  ResolvedTheme,
   Tag,
   TagColor,
   Task,
   TaskInput,
+  ThemeMode,
 } from "../types/dayweave";
 import {
   buildMonthGrid,
@@ -63,12 +67,20 @@ import {
   weekdayIndexSun0,
 } from "../utils/dateUtils";
 import { buildMiniCalDotMap } from "../utils/miniCalDots";
+import {
+  readThemeBootCache,
+  resolveFloatingTheme,
+  resolveThemeMode,
+  THEME_BOOT_STORAGE_KEY,
+  useSystemPrefersDark,
+} from "../utils/theme";
 import { layoutWeekMultiDayBars } from "../utils/monthSpanLayout";
 import { parseQuickCapture } from "../utils/quickCapture";
 import { findAvailableSlot } from "../utils/timelineLayout";
 import { formatUpcomingTooltip, formatUpcomingWhen, selectUpcomingTasks } from "../utils/floatingUpcoming";
 import { buildFloatingOccurrenceRanges, mergeFloatingOccurrences } from "../utils/floatingOccurrenceRanges";
 import { SortableSubtasks } from "./SortableSubtasks";
+import { ThemeModeIcon } from "./ThemeModeIcon";
 
 const WEEKDAY_TINY = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 const BOARD_SPAN_HEIGHT = 16;
@@ -121,6 +133,8 @@ export function FloatingApp() {
   const [tags, setTags] = useState<Tag[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [liveMainTheme, setLiveMainTheme] = useState<ResolvedTheme | null>(() => readThemeBootCache());
   const [occurrences, setOccurrences] = useState<RecurringOccurrence[]>([]);
 
   const [monthAnchor, setMonthAnchor] = useState(() => shanghaiNowParts().date);
@@ -179,6 +193,8 @@ export function FloatingApp() {
       setTags(snap.tags);
       setTasks(snap.tasks);
       setSettings(parseSettingsMap(snap.settings));
+      setSettingsLoaded(true);
+      setLiveMainTheme(null);
       setOccurrences(mergeFloatingOccurrences(occBatches));
     } catch (err) {
       if (seq !== refreshSeqRef.current) return;
@@ -211,6 +227,7 @@ export function FloatingApp() {
     let timer: number | null = null;
     let stopWorkspace: (() => void) | undefined;
     let stopFlState: (() => void) | undefined;
+    let stopMainTheme: (() => void) | undefined;
     let stopQuick: (() => void) | undefined;
 
     void onWorkspaceUpdated(() => {
@@ -221,6 +238,19 @@ export function FloatingApp() {
     }).then((fn) => {
       stopWorkspace = fn;
     });
+
+    void onMainThemeSynced((isDark) => {
+      setLiveMainTheme(isDark ? "dark" : "light");
+    }).then((fn) => {
+      stopMainTheme = fn;
+    });
+
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key !== THEME_BOOT_STORAGE_KEY) return;
+      const next = readThemeBootCache();
+      if (next) setLiveMainTheme(next);
+    };
+    window.addEventListener("storage", onStorage);
 
     void onFloatingStateUpdated((next) => {
       setFlState(next);
@@ -251,7 +281,9 @@ export function FloatingApp() {
 
     return () => {
       if (timer) window.clearTimeout(timer);
+      window.removeEventListener("storage", onStorage);
       stopWorkspace?.();
+      stopMainTheme?.();
       stopFlState?.();
       stopQuick?.();
     };
@@ -784,7 +816,7 @@ export function FloatingApp() {
       const preferredStartMin = targetDate === clock.date ? Math.max(clock.minutes, 9 * 60) : 9 * 60;
       const slot = findAvailableSlot(
         existingBlocks,
-        task.duration || settings.defaultDuration,
+        task.duration || resolveTimedDuration(settings.defaultDuration),
         {
           preferredStartMin,
           snapStep: settings.snapStep,
@@ -900,11 +932,30 @@ export function FloatingApp() {
     ],
   );
 
+  const systemPrefersDark = useSystemPrefersDark();
+  const mainResolvedTheme = useMemo(
+    () => liveMainTheme ?? resolveThemeMode(settings.themeMode, systemPrefersDark),
+    [liveMainTheme, settings.themeMode, systemPrefersDark],
+  );
+  const effectiveTheme = useMemo(
+    () => resolveFloatingTheme(flState.theme, mainResolvedTheme),
+    [flState.theme, mainResolvedTheme],
+  );
+
+  useEffect(() => {
+    document.documentElement.style.colorScheme = effectiveTheme;
+  }, [effectiveTheme]);
+
+  useEffect(() => {
+    if (!settingsLoaded || flState.theme !== "follow_main") return;
+    void syncMainWindowTheme(mainResolvedTheme).catch(() => {});
+  }, [settingsLoaded, flState.theme, mainResolvedTheme]);
+
   // On desktop, native Windows SWCA Acrylic directly controls real frosted blur;
   // layer a delicate veil that scales with opacity so both light and dark modes stay crisp over any wallpaper.
   const rootStyle = useMemo(() => {
     const desktop = isDesktopRuntime();
-    const isDark = flState.theme === "dark";
+    const isDark = effectiveTheme === "dark";
     const base = isDark
       ? desktop
         ? 0.34 + (flState.opacity / 75) * 0.34
@@ -923,7 +974,7 @@ export function FloatingApp() {
       "--fl-base-alpha": base.toFixed(2),
       "--fl-hover-alpha": hover.toFixed(2),
     } as CSSProperties;
-  }, [flState.opacity, flState.theme]);
+  }, [flState.opacity, effectiveTheme]);
 
   // Compact month grid uses 5 rows if last row is entirely next month, else 6 rows
   const displayMonthCells = useMemo(() => {
@@ -1053,7 +1104,7 @@ export function FloatingApp() {
 
   const isMonthView = flState.view === "month-compact" || flState.view === "month-board";
   const todayHeaderTitle = `${formatDateShortCn(clock.date)} ${WEEKDAY_TINY[weekdayIndexSun0(clock.date)]}`;
-  const activeAccentHex = activeNowEntry ? TAG_COLOR_HEX[colorOf(activeNowEntry.tagId)] : undefined;
+  const activeAccentHex = activeNowEntry ? TAG_COLOR_CSS[colorOf(activeNowEntry.tagId)] : undefined;
 
   const renderDockOverlays = (isCapsule: boolean, pillAccent?: string) => (
     <>
@@ -1240,7 +1291,7 @@ export function FloatingApp() {
         : restoreTarget === "month-compact"
           ? "展开紧凑月历"
           : "展开今日轻单";
-    const capColor = capsuleFocus.entry ? TAG_COLOR_HEX[colorOf(capsuleFocus.entry.tagId)] : "#10B981";
+    const capColor = capsuleFocus.entry ? TAG_COLOR_CSS[colorOf(capsuleFocus.entry.tagId)] : "var(--w-emerald, #10B981)";
     const capEndLabel =
       capsuleFocus.isNow && capsuleFocus.entry?.startMin != null
         ? fmtMinutes(capsuleFocus.entry.startMin + capsuleFocus.entry.duration)
@@ -1261,7 +1312,7 @@ export function FloatingApp() {
       <div
         className={`dw-fl-root${interacting ? " is-interacting" : ""}`}
         style={rootStyle}
-        data-theme={flState.theme}
+        data-theme={effectiveTheme}
         data-layer={flState.layer}
         data-locked={String(flState.locked)}
         data-hover-clarify={String(flState.hoverClarify)}
@@ -1556,7 +1607,7 @@ export function FloatingApp() {
     <div
       className={`dw-fl-root${popoverOpen ? " is-popover-open" : ""}${interacting ? " is-interacting" : ""}`}
       style={rootStyle}
-      data-theme={flState.theme}
+      data-theme={effectiveTheme}
       data-layer={flState.layer}
       data-locked={String(flState.locked)}
       data-hover-clarify={String(flState.hoverClarify)}
@@ -1696,22 +1747,36 @@ export function FloatingApp() {
               <div>
                 <div className="dw-fl-pop-head">
                   <span>外观模式</span>
+                  <span className="dw-fl-pop-status">
+                    {flState.theme === "follow_main"
+                      ? `随主应用 · ${effectiveTheme === "dark" ? "暗色" : "浅色"}`
+                      : effectiveTheme === "dark"
+                        ? "固定暗色"
+                        : "固定浅色"}
+                  </span>
                 </div>
-                <div className="dw-fl-seg">
-                  <button
-                    type="button"
-                    className={`dw-fl-seg-btn${flState.theme === "light" ? " is-active" : ""}`}
-                    onClick={() => void handleUpdateTheme("light")}
-                  >
-                    浅色
-                  </button>
-                  <button
-                    type="button"
-                    className={`dw-fl-seg-btn${flState.theme === "dark" ? " is-active" : ""}`}
-                    onClick={() => void handleUpdateTheme("dark")}
-                  >
-                    黑色
-                  </button>
+                <div className="dw-fl-seg cols-3">
+                  {(
+                    [
+                      { value: "follow_main", iconMode: "system", label: "跟随" },
+                      { value: "light", iconMode: "light", label: "浅色" },
+                      { value: "dark", iconMode: "dark", label: "暗色" },
+                    ] as const satisfies readonly {
+                      value: FloatingTheme;
+                      iconMode: ThemeMode;
+                      label: string;
+                    }[]
+                  ).map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      className={`dw-fl-seg-btn${flState.theme === opt.value ? " is-active" : ""}`}
+                      onClick={() => void handleUpdateTheme(opt.value)}
+                    >
+                      <ThemeModeIcon mode={opt.iconMode} size={11} />
+                      <span>{opt.label}</span>
+                    </button>
+                  ))}
                 </div>
               </div>
 

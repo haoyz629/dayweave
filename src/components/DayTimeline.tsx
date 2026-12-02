@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { TAG_COLOR_HEX } from "../types/dayweave";
+import { resolveTimedDuration, TAG_COLOR_CSS } from "../types/dayweave";
 import type { AppSettings, Priority, RecurringOccurrence, Tag, Task } from "../types/dayweave";
 import {
   fmtDuration,
@@ -34,6 +34,7 @@ interface DayTimelineProps {
   selectedDate: string;
   todayDate: string;
   nowMinutes: number;
+  monthEntry?: { waiting: boolean; finish: () => void };
   settings: AppSettings;
   tags: Tag[];
   tasks: Task[];
@@ -149,6 +150,7 @@ export function DayTimeline({
   selectedDate,
   todayDate,
   nowMinutes,
+  monthEntry,
   settings,
   tags,
   tasks,
@@ -321,11 +323,11 @@ export function DayTimeline({
 
   const inlineTagOptions = useMemo(
     () => [
-      { value: "", label: "无标签（默认蓝）", dotColor: TAG_COLOR_HEX.blue },
+      { value: "", label: "无标签（默认）", dotColor: TAG_COLOR_CSS.blue },
       ...tags.map((tg) => ({
         value: tg.id,
         label: tg.name,
-        dotColor: TAG_COLOR_HEX[tg.color] ?? TAG_COLOR_HEX.blue,
+        dotColor: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue,
       })),
     ],
     [tags],
@@ -333,9 +335,9 @@ export function DayTimeline({
 
   const inlinePriorityOptions = useMemo(
     () => [
-      { value: "" as Priority, label: "普通", dotColor: "#64748B" },
-      { value: "P1" as Priority, label: "P1 紧急", dotColor: "#DC4C64" },
-      { value: "P2" as Priority, label: "P2 重要", dotColor: "#D97706" },
+      { value: "" as Priority, label: "普通", dotColor: "var(--w-prio-dot-normal)" },
+      { value: "P1" as Priority, label: "P1 紧急", dotColor: "var(--w-prio-dot-p1)" },
+      { value: "P2" as Priority, label: "P2 重要", dotColor: "var(--w-prio-dot-p2)" },
     ],
     [],
   );
@@ -349,13 +351,16 @@ export function DayTimeline({
     [occurrences, selectedDate],
   );
 
-  // Initial scroll to ~08:00 (or 1.5h before current time if within working hours)
   useEffect(() => {
-    if (didInitialScrollRef.current || !scrollRef.current) return;
+    if (didInitialScrollRef.current || !scrollRef.current || monthEntry?.waiting) return;
     didInitialScrollRef.current = true;
-    const target = nowMinutes >= 8 * 60 && nowMinutes <= 22 * 60 ? Math.max(0, nowMinutes - 140) : 8 * 60 - 20;
-    scrollRef.current.scrollTop = target;
-  }, [nowMinutes]);
+    const firstStart = monthEntry
+      ? Math.min(...dayTasks.map((task) => task.startMin), ...dayOccs.map((occ) => occ.startMin ?? 9 * 60 + 30))
+      : Infinity;
+    const timeFallback = nowMinutes >= 8 * 60 && nowMinutes <= 22 * 60 ? Math.max(0, nowMinutes - 140) : 8 * 60 - 20;
+    scrollRef.current.scrollTop = Number.isFinite(firstStart) ? Math.max(0, firstStart - 120) : timeFallback;
+    monthEntry?.finish();
+  }, [dayTasks, dayOccs, monthEntry, nowMinutes]);
 
   // Auto-scroll smoothly to a freshly woven task so it never disappears offscreen
   useEffect(() => {
@@ -658,7 +663,7 @@ export function DayTimeline({
     if (!gridRef.current) return;
     const rect = gridRef.current.getBoundingClientRect();
     const relY = Math.max(0, Math.min(TOTAL_MINS, e.clientY - rect.top));
-    const dur = settings.defaultDuration;
+    const dur = resolveTimedDuration(settings.defaultDuration);
     const startMin = Math.max(0, Math.min(TOTAL_MINS - dur, snapMinutes(relY, settings.snapStep)));
     setInlineRange({
       date: selectedDate,
@@ -706,6 +711,8 @@ export function DayTimeline({
   }
 
   function locateToday() {
+    didInitialScrollRef.current = true;
+    monthEntry?.finish();
     onSelectDate(todayDate);
     if (scrollRef.current) {
       scrollRef.current.scrollTo({ top: Math.max(0, nowMinutes - 140), behavior: "smooth" });
@@ -796,11 +803,11 @@ export function DayTimeline({
             <div className="dw-now-bar" />
           </div>
 
-          {/* Hour Labels with <16px Anti-Overlap Fade */}
+          {/* Hour Labels with Anti-Overlap Fade Whenever Intersecting Current Time Pill */}
           <div className="dw-hour-labels">
             {Array.from({ length: 25 }, (_, h) => {
               const y = h * 60;
-              const hiddenByNow = isToday && Math.abs(y - nowMinutes) < 16;
+              const hiddenByNow = Math.abs(y - nowMinutes) < 22;
               return (
                 <div
                   key={h}
@@ -820,13 +827,27 @@ export function DayTimeline({
             onMouseDown={handleGridMouseDown}
             onDoubleClick={handleGridDoubleClick}
           >
-            {/* Hour & Half-Hour Lines */}
-            {Array.from({ length: 25 }, (_, h) => (
-              <div key={h}>
-                <div className="dw-grid-line-hour" style={{ top: `${h * 60}px` }} />
-                {h < 24 && <div className="dw-grid-line-half" style={{ top: `${h * 60 + 30}px` }} />}
-              </div>
-            ))}
+            {/* Hour & Half-Hour Lines (Hide Lines Intersecting Current Time Bar) */}
+            {Array.from({ length: 25 }, (_, h) => {
+              const hourY = h * 60;
+              const halfY = hourY + 30;
+              const hourHiddenByNow = Math.abs(hourY - nowMinutes) <= 4;
+              const halfHiddenByNow = Math.abs(halfY - nowMinutes) <= 4;
+              return (
+                <div key={h}>
+                  <div
+                    className={`dw-grid-line-hour${hourHiddenByNow ? " is-hidden-by-now" : ""}`}
+                    style={{ top: `${hourY}px` }}
+                  />
+                  {h < 24 && (
+                    <div
+                      className={`dw-grid-line-half${halfHiddenByNow ? " is-hidden-by-now" : ""}`}
+                      style={{ top: `${halfY}px` }}
+                    />
+                  )}
+                </div>
+              );
+            })}
 
             {/* Dashed Drag / Select / Inline Preview Ghost (side-by-side non-overlapping column) */}
             {activeGhost && (
@@ -885,7 +906,7 @@ export function DayTimeline({
                 const widthPct = 100 / pos.totalCols;
                 const leftPct = pos.col * widthPct;
                 const tg = getTag(ev.tagId);
-                const tagHex = tg ? TAG_COLOR_HEX[tg.color] ?? TAG_COLOR_HEX.blue : TAG_COLOR_HEX.blue;
+                const tagHex = tg ? TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue : TAG_COLOR_CSS.blue;
                 const subDone = ev.subtasks.filter((s) => s.done).length;
                 const allSubDone = ev.subtasks.length > 0 && subDone === ev.subtasks.length;
                 const firstUndoneIdx = ev.subtasks.findIndex((s) => !s.done);
@@ -1338,7 +1359,7 @@ export function DayTimeline({
                 const widthPct = 100 / pos.totalCols;
                 const leftPct = pos.col * widthPct;
                 const tg = getTag(occ.tagId);
-                const tagHex = tg ? TAG_COLOR_HEX[tg.color] ?? TAG_COLOR_HEX.blue : TAG_COLOR_HEX.blue;
+                const tagHex = tg ? TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue : TAG_COLOR_CSS.blue;
                 const noteText = occ.note.trim();
                 const hasNote = noteText.length > 0;
                 const hudAbove = startMin + duration > 22 * 60;
@@ -1632,7 +1653,7 @@ export function DayTimeline({
                       <FluentSelect
                         compact
                         ariaLabel="任务标签"
-                        placeholder="无标签（默认蓝）"
+                        placeholder="无标签（默认）"
                         value={inlineResolvedTagId}
                         disabled={saving}
                         options={inlineTagOptions}
@@ -1667,7 +1688,7 @@ export function DayTimeline({
       {subPopover && activeSubPopoverTask && activeSubPopoverTask.subtasks.length > 0 && (() => {
         const popTask = activeSubPopoverTask;
         const popTg = getTag(popTask.tagId);
-        const popHex = popTg ? TAG_COLOR_HEX[popTg.color] ?? TAG_COLOR_HEX.blue : TAG_COLOR_HEX.blue;
+        const popHex = popTg ? TAG_COLOR_CSS[popTg.color] ?? TAG_COLOR_CSS.blue : TAG_COLOR_CSS.blue;
         const popDone = popTask.subtasks.filter((s) => s.done).length;
         const popAllDone = popDone === popTask.subtasks.length;
         return createPortal(

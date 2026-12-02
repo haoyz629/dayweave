@@ -40,12 +40,13 @@ import {
   setRecurringOccurrenceState,
   setUiSetting,
   softDeleteTask,
+  syncMainWindowTheme,
   toggleRecurringRule,
   updateRecurringRule,
   updateTask,
   upsertDraft,
 } from "./tauri";
-import { DEFAULT_FLOATING_STATE, DEFAULT_SETTINGS, parseSettingsMap, TAG_COLOR_HEX } from "./types/dayweave";
+import { DEFAULT_FLOATING_STATE, DEFAULT_SETTINGS, parseSettingsMap, TAG_COLOR_CSS } from "./types/dayweave";
 import type {
   AppModule,
   AppSettings,
@@ -71,6 +72,14 @@ import {
   shanghaiNowParts,
 } from "./utils/dateUtils";
 import { parseQuickCapture } from "./utils/quickCapture";
+import {
+  applyDocumentTheme,
+  nextThemeMode,
+  resolveThemeMode,
+  THEME_MODE_LABELS,
+  useSystemPrefersDark,
+  writeThemeBootCache,
+} from "./utils/theme";
 import { findAvailableSlot, snapMinutes } from "./utils/timelineLayout";
 
 function toTaskInput(task: Task): TaskInput {
@@ -104,20 +113,42 @@ interface PoolPointerDrag {
 
 const NO_OCCURRENCES: RecurringOccurrence[] = [];
 
+interface WorkspaceLocation {
+  activeModule: AppModule;
+  calendarView: CalendarView;
+  selectedDate: string;
+}
+
+type HistoryStep = -1 | 1;
+
 type InspectorLeaveAction =
   | { kind: "close" }
   | { kind: "switchTask"; taskId: string }
   | { kind: "openDrafts" }
   | { kind: "switchModule"; module: AppModule }
+  | { kind: "stepHistory"; step: HistoryStep }
   | { kind: "inspectRule"; ruleId: string };
 
 export default function App() {
   const holidayKey = useHolidayCalendarSync();
 
   const [clock, setClock] = useState(() => shanghaiNowParts());
-  const [selectedDate, setSelectedDate] = useState(() => shanghaiNowParts().date);
-  const [activeModule, setActiveModule] = useState<AppModule>("workbench");
-  const [calendarView, setCalendarView] = useState<CalendarView>("day");
+  const [navigation, setNavigation] = useState(() => ({
+    entries: [{ activeModule: "workbench", calendarView: "day", selectedDate: clock.date }] as WorkspaceLocation[],
+    index: 0,
+  }));
+  const { activeModule, calendarView, selectedDate } = navigation.entries[navigation.index];
+  const navigate = useCallback((change: Partial<WorkspaceLocation>) => {
+    setNavigation((prev) => {
+      const current = prev.entries[prev.index];
+      const next = { ...current, ...change };
+      if (next.activeModule === current.activeModule && next.calendarView === current.calendarView && next.selectedDate === current.selectedDate) {
+        return prev;
+      }
+      return { entries: [...prev.entries.slice(0, prev.index + 1), next], index: prev.index + 1 };
+    });
+  }, []);
+  const [monthEntryDate, setMonthEntryDate] = useState<string | null>(null);
 
   const [tags, setTags] = useState<Tag[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -137,6 +168,19 @@ export default function App() {
   const subtaskOrderPending = useRef(new Set<string>());
   const settingsVersion = useRef(0);
   const [loaded, setLoaded] = useState(false);
+
+  const systemPrefersDark = useSystemPrefersDark();
+  const resolvedTheme = useMemo(
+    () => resolveThemeMode(settings.themeMode, systemPrefersDark),
+    [settings.themeMode, systemPrefersDark],
+  );
+
+  useEffect(() => {
+    if (!loaded) return;
+    applyDocumentTheme(resolvedTheme);
+    writeThemeBootCache(settings.themeMode, resolvedTheme);
+    void syncMainWindowTheme(resolvedTheme).catch(() => {});
+  }, [loaded, settings.themeMode, resolvedTheme]);
 
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [inspectorPreview, setInspectorPreview] = useState<Task | null>(null);
@@ -231,9 +275,7 @@ export default function App() {
         void refreshWorkspace();
         showToast("已通过提醒快捷完成任务");
       } else {
-        setActiveModule("workbench");
-        setCalendarView("day");
-        setSelectedDate(ev.target.date);
+        navigate({ activeModule: "workbench", calendarView: "day", selectedDate: ev.target.date });
         setSelectedTaskId(ev.target.taskId);
       }
     }).then((unlisten) => {
@@ -257,10 +299,8 @@ export default function App() {
     });
 
     void onMainFocusRequest((payload) => {
-      setActiveModule("workbench");
       const nextView = payload.calendarView === "month" ? "month" : "day";
-      setCalendarView(nextView);
-      if (payload.date) setSelectedDate(payload.date);
+      navigate({ activeModule: "workbench", calendarView: nextView, ...(payload.date ? { selectedDate: payload.date } : {}) });
       if (payload.taskId) {
         setDraftsOpen(false);
         setSelectedTaskId(payload.taskId);
@@ -278,7 +318,7 @@ export default function App() {
       stopFloating?.();
       stopFocus?.();
     };
-  }, [refreshWorkspace, showToast]);
+  }, [refreshWorkspace, showToast, navigate]);
 
   useEffect(() => {
     setInspectorPreview(null);
@@ -312,17 +352,23 @@ export default function App() {
     } else if (action.kind === "openDrafts") {
       setSelectedTaskId(null);
       setDraftsOpen(true);
-    } else if (action.kind === "switchModule") {
+    } else if (action.kind === "switchModule" || action.kind === "inspectRule" || action.kind === "stepHistory") {
       setSelectedTaskId(null);
       setDraftsOpen(false);
-      setActiveModule(action.module);
-    } else if (action.kind === "inspectRule") {
-      setSelectedTaskId(null);
-      setDraftsOpen(false);
-      setFocusRuleId(action.ruleId);
-      setActiveModule("recurring");
+      if (action.kind === "switchModule") {
+        navigate({ activeModule: action.module });
+      } else if (action.kind === "inspectRule") {
+        setFocusRuleId(action.ruleId);
+        navigate({ activeModule: "recurring" });
+      } else {
+        setMonthEntryDate(null);
+        setNavigation((prev) => {
+          const index = prev.index + action.step;
+          return prev.entries[index] ? { ...prev, index } : prev;
+        });
+      }
     }
-  }, []);
+  }, [navigate]);
 
   const requestInspectorLeave = useCallback(
     (action: InspectorLeaveAction) => {
@@ -532,15 +578,14 @@ export default function App() {
 
       const prevSnapshot = { mode: task.mode, date: task.date, startMin: task.startMin, dateStart: task.dateStart, dateEnd: task.dateEnd };
       handleUpdateTask(task, { mode: "timeline", date, startMin, dateStart: date, dateEnd: date });
-      if (targetDate) setSelectedDate(date);
-      if (activeModule !== "workbench") setActiveModule("workbench");
+      navigate({ activeModule: "workbench", ...(targetDate ? { selectedDate: date } : {}) });
       flashWovenTask(task.id);
       showToast(`已排入 ${formatDateShortCn(date)} ${fmtMinutes(startMin)}（${fmtDuration(task.duration)}）`, false, () => {
         handleUpdateTask({ ...task, mode: "timeline", date, startMin }, prevSnapshot);
         showToast("已撤销排入，任务返回待安排");
       });
     },
-    [selectedDate, tasks, occurrences, occurrenceStatus, from, to, clock.date, clock.minutes, settings.snapStep, handleUpdateTask, activeModule, showToast, flashWovenTask],
+    [selectedDate, tasks, occurrences, occurrenceStatus, from, to, clock.date, clock.minutes, settings.snapStep, handleUpdateTask, navigate, showToast, flashWovenTask],
   );
 
   const handleDropPoolTaskAt = useCallback(
@@ -1134,6 +1179,7 @@ export default function App() {
     async <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
       if (!loaded || settingWritePending.current) return;
       const keyMap: Record<keyof AppSettings, string> = {
+        themeMode: "ui.theme_mode",
         showLunar: "ui.show_lunar",
         snapStep: "ui.snap_step",
         defaultDuration: "ui.default_duration",
@@ -1161,6 +1207,14 @@ export default function App() {
         }));
         if (key === "reminderEnabled") {
           showToast(value ? "已开启任务桌面通知" : "已关闭任务桌面通知");
+        } else if (key === "themeMode") {
+          showToast(
+            value === "system"
+              ? "主应用外观已设为跟随系统"
+              : value === "dark"
+                ? "主应用已切换为暗色模式"
+                : "主应用已切换为浅色模式",
+          );
         } else {
           showToast("偏好设置已生效");
         }
@@ -1174,12 +1228,49 @@ export default function App() {
     [loaded, settings.taskLeadMinutes, showToast],
   );
 
+  const handleQuickToggleTheme = useCallback(async () => {
+    if (!loaded || settingWritePending.current) return;
+    const nextMode = nextThemeMode(settings.themeMode);
+    settingWritePending.current = true;
+    setSavingSettings(true);
+    try {
+      await setUiSetting("ui.theme_mode", nextMode);
+      settingsVersion.current += 1;
+      setSettings((prev) => ({ ...prev, themeMode: nextMode }));
+      const nextResolved = resolveThemeMode(nextMode, systemPrefersDark);
+      const label =
+        nextMode === "system"
+          ? `跟随系统（当前${nextResolved === "dark" ? "暗色" : "浅色"}）`
+          : THEME_MODE_LABELS[nextMode];
+      showToast(`外观已切换为：${label}`);
+    } catch (error) {
+      showToast(`切换外观失败：${String(error)}`, true);
+    } finally {
+      settingWritePending.current = false;
+      setSavingSettings(false);
+    }
+  }, [loaded, settings.themeMode, systemPrefersDark, showToast]);
+
+  const selectWorkbenchDate = (date: string) => {
+    setMonthEntryDate(null);
+    navigate({ selectedDate: date });
+  };
+  const enterDayView = (date: string) => {
+    setMonthEntryDate(calendarView === "month" && date === clock.date ? date : null);
+    navigate({ activeModule: "workbench", selectedDate: date, calendarView: "day" });
+  };
+
   return (
     <div className={`win-app${poolDrag?.moved ? " is-pool-dragging" : ""}`}>
       <TitleBar
         activeModule={activeModule}
         calendarView={calendarView}
+        canGoBack={navigation.index > 0}
+        canGoForward={navigation.index < navigation.entries.length - 1}
+        onStepHistory={(step) => requestInspectorLeave({ kind: "stepHistory", step })}
         tags={tags}
+        nowMinutes={clock.minutes}
+        snapStep={settings.snapStep}
         floatingVisible={floatingState.visible}
         onToggleFloating={() => {
           void setFloatingVisible(true)
@@ -1194,8 +1285,8 @@ export default function App() {
             .catch((err) => showToast(`切换桌面浮窗失败：${String(err)}`, true));
         }}
         onSwitchCalendarView={(v) => {
-          setCalendarView(v);
-          setActiveModule("workbench");
+          if (v === "day" && calendarView === "month") enterDayView(selectedDate);
+          else navigate({ activeModule: "workbench", calendarView: v });
         }}
         onQuickCapture={handleQuickCapture}
         onOpenCreateModal={() => {
@@ -1214,11 +1305,14 @@ export default function App() {
           totalTasksCount={tasks.length}
           draftsCount={drafts.length}
           trashCount={trash.length}
+          themeMode={settings.themeMode}
+          resolvedTheme={resolvedTheme}
+          savingTheme={!loaded || savingSettings}
           onSelectModule={(mod) => {
             if (selectedTaskId) {
               requestInspectorLeave({ kind: "switchModule", module: mod });
             } else {
-              setActiveModule(mod);
+              navigate({ activeModule: mod });
               setDraftsOpen(false);
             }
           }}
@@ -1231,6 +1325,7 @@ export default function App() {
               setDraftsOpen(true);
             }
           }}
+          onQuickToggleTheme={() => void handleQuickToggleTheme()}
         />
 
         {/* MODULE 1: WORKBENCH (Day / Month) */}
@@ -1245,8 +1340,8 @@ export default function App() {
               tasks={displayedTasks}
               occurrences={occurrences}
               selectedTaskId={selectedTaskId}
-              onSelectDate={setSelectedDate}
-              onEnterDayView={() => setCalendarView("day")}
+              onSelectDate={selectWorkbenchDate}
+              onEnterDayView={() => enterDayView(selectedDate)}
               onOpenInspector={(id) => requestInspectorLeave({ kind: "switchTask", taskId: id })}
               onInspectRecurringRule={handleInspectRecurringRule}
               onToggleTaskDone={handleToggleTaskDone}
@@ -1280,6 +1375,10 @@ export default function App() {
                     selectedDate={selectedDate}
                     todayDate={clock.date}
                     nowMinutes={clock.minutes}
+                    monthEntry={selectedDate === monthEntryDate ? {
+                      waiting: loaded && occurrenceStatus === "loading",
+                      finish: () => setMonthEntryDate(null),
+                    } : undefined}
                     settings={settings}
                     tags={tags}
                     tasks={displayedTasks}
@@ -1296,7 +1395,7 @@ export default function App() {
                         : null
                     }
                     pendingOccReschedule={pendingOccReschedule}
-                    onSelectDate={setSelectedDate}
+                    onSelectDate={selectWorkbenchDate}
                     onOpenInspector={(id) => requestInspectorLeave({ kind: "switchTask", taskId: id })}
                     onInspectRecurringRule={handleInspectRecurringRule}
                     onToggleTaskDone={handleToggleTaskDone}
@@ -1322,11 +1421,8 @@ export default function App() {
                     occurrences={occurrences}
                     selectedTaskId={selectedTaskId}
                     pointerDropDate={poolDrag?.moved ? poolDrag.hoverMonthDate : null}
-                    onSelectDate={setSelectedDate}
-                    onEnterDayView={(date) => {
-                      setSelectedDate(date);
-                      setCalendarView("day");
-                    }}
+                    onSelectDate={selectWorkbenchDate}
+                    onEnterDayView={enterDayView}
                     onOpenInspector={(id) => requestInspectorLeave({ kind: "switchTask", taskId: id })}
                     onInspectRecurringRule={handleInspectRecurringRule}
                   />
@@ -1390,6 +1486,7 @@ export default function App() {
         {activeModule === "settings" && (
           <SettingsView
             settings={settings}
+            resolvedTheme={resolvedTheme}
             floatingState={floatingState}
             savingSettings={!loaded || savingSettings}
             tags={tags}
@@ -1560,7 +1657,7 @@ export default function App() {
       {/* FLOATING POINTER DRAG PREVIEW FOR POOL TASKS */}
       {poolDrag?.moved && (() => {
         const tg = tags.find((t) => t.id === poolDrag.task.tagId);
-        const dotHex = tg ? TAG_COLOR_HEX[tg.color] ?? TAG_COLOR_HEX.blue : TAG_COLOR_HEX.blue;
+        const dotHex = tg ? TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue : TAG_COLOR_CSS.blue;
         const targetBadge =
           poolDrag.hoverTimelineStartMin !== null
             ? `排入 ${fmtMinutes(poolDrag.hoverTimelineStartMin)}`

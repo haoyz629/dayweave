@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { TAG_COLOR_HEX } from "../types/dayweave";
+import { TAG_COLOR_CSS } from "../types/dayweave";
 import type { CalendarView, RecurringOccurrence, Tag, Task } from "../types/dayweave";
 import {
   buildMonthGrid,
@@ -144,7 +144,7 @@ export function WorkbenchLeftPanel({
 
   const getTag = (tagId: string) => tagMap.get(tagId) ?? null;
   const getTaskColor = (tagId: string) => getTag(tagId)?.color ?? "blue";
-  const getTaskDotHex = (tagId: string) => TAG_COLOR_HEX[getTaskColor(tagId)] ?? TAG_COLOR_HEX.blue;
+  const getTaskDotHex = (tagId: string) => TAG_COLOR_CSS[getTaskColor(tagId)] ?? TAG_COLOR_CSS.blue;
 
   const tagFilterOptions = useMemo(
     () => [
@@ -152,7 +152,7 @@ export function WorkbenchLeftPanel({
       ...tags.map((tg) => ({
         value: tg.id,
         label: tg.name,
-        dotColor: TAG_COLOR_HEX[tg.color] ?? TAG_COLOR_HEX.blue,
+        dotColor: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue,
       })),
     ],
     [tags],
@@ -953,7 +953,7 @@ export function WorkbenchLeftPanel({
                           <span className="dw-pool-tag-inline">
                             <span
                               className="dw-section-dot"
-                              style={{ background: TAG_COLOR_HEX[tg.color] ?? TAG_COLOR_HEX.blue }}
+                              style={{ background: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue }}
                               aria-hidden="true"
                             />
                             {tg.name}

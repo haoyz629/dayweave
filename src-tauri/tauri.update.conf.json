@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM3Rjk5MDYxOEUwNUQ1MDEKUldRQjFRV09ZWkQ1TnlWdTlrVkZNaHZtcnpkUnF2emZvR2l0TU5tWHZ5RWJ3alFxcWVDbnc1SGgK"
+    }
+  }
+}

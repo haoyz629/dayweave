@@ -33,7 +33,7 @@ function fixture(mode) {
     const setTimeout = window.setTimeout.bind(window);
     window.setTimeout = (fn, delay, ...args) => setTimeout(fn, delay === 4000 ? 25 : delay, ...args);
   }
-  if (mode === 'subtasks' && location.search === '?all-day') task.mode = 'flex';
+  if (mode === 'subtasks' && ['?all-day', '?flex-locate'].includes(location.search)) task.mode = 'flex';
   if (mode === 'calendar') {
     const setInterval = window.setInterval.bind(window);
     window.setInterval = (fn, delay, ...args) => {
@@ -54,6 +54,13 @@ function fixture(mode) {
     task.subtasks = JSON.parse(sessionStorage.getItem('test-subtasks')) ?? ['A','B','C'].map(id => ({id, text:id, done:id === 'B'}));
     if (task.mode === 'flex') task.subtasks.find(s => s.id === 'C').text = 'VeryLongSubtaskName'.repeat(12);
     if (location.search === '?long-subtasks') task.subtasks.push(...Array.from({length: 14}, (_,i) => ({id:`extra-${i}`, text:`Extra ${i}`, done:false})));
+    if (location.search === '?flex-locate') {
+      task.dateEnd = '2026-10-03';
+      task.subtasks = task.subtasks.filter(s => ['A', 'B', 'C'].includes(s.id));
+      task.subtasks.find(s => s.id === 'B').done = true;
+      const sibling = i => ({...task, id:`flex-${i}`, title:`Flex ${i}`, subtasks:[]});
+      state.snap.tasks = [...Array.from({length:5}, (_, i) => sibling(i)), task, sibling(5), sibling(6)];
+    }
   }
   if (mode === 'trash') state.snap.trash=[{...task,id:'trash-a',deletedAt:day},{...task,id:'trash-b',deletedAt:day}];
   if (mode === 'consistency') {
@@ -1046,6 +1053,95 @@ async function run() {
       await wait('audit.snap.tasks[0].subtasks.at(-1).id === "B"');
       assert.equal(await writes('update_task'),1);
       log('SUBTASK_SCROLL',{autoScroll:true,moveToLast:true});
+
+      await switchWindow('?flex-locate');
+      const flexToggle = '.dw-flex-list [aria-label="Audit initial 子任务"] > button';
+      await wait(`document.querySelector('${flexToggle}')`);
+      const listTop = await js(s => {
+        const trigger = document.querySelector(s);
+        const list = trigger.closest('.dw-flex-list');
+        list.scrollTop += trigger.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom + 5;
+        trigger.focus({preventScroll:true});
+        if (trigger.getBoundingClientRect().bottom < list.getBoundingClientRect().bottom - 10) {
+          throw Error('Multi-day expand trigger must start near the bottom of the list');
+        }
+        return list.scrollTop;
+      }, flexToggle);
+      await press('Enter');
+      await wait(`document.querySelector('${flexToggle}').getAttribute('aria-expanded') === 'true'`);
+      assert.equal(await js((s, from) => {
+        const trigger = document.querySelector(s);
+        const card = trigger.closest('.dw-flex-card');
+        const list = card.parentElement;
+        const inset = parseFloat(getComputedStyle(list).paddingTop);
+        const top = list.getBoundingClientRect().top;
+        return list.scrollTop > from && Math.abs(card.getBoundingClientRect().top - top - inset) <= 1
+          && trigger === document.activeElement && Boolean(card.querySelector('.dw-all-task-subtasks-list'));
+      }, flexToggle, listTop), true, 'expanding a multi-day card must align the active card inside its own list without moving focus');
+      assert.equal(await count('.dw-drawer-right'), 0);
+      assert.equal(await writes('update_task'), 0);
+      log('FLEX_EXPAND_LOCATION',{multiDay:true,keyboardFocus:true,writes:0});
+
+      const openFlexDrawer = async () => {
+        await pointerByText('.dw-flex-card-title','Audit initial');
+        await wait('document.querySelector(".dw-subtask-list")');
+      };
+      await openFlexDrawer();
+      const longText = 'VeryLongSubtaskName'.repeat(12);
+      for (const theme of ['light', 'dark']) {
+        await mouse('mouseMoved',{x:0,y:0},0);
+        const titlePoint = await js(async (theme, text) => {
+          document.documentElement.dataset.theme = theme;
+          const title = [...document.querySelectorAll('.dw-subtask-text')].find(el => el.textContent === text);
+          title.scrollIntoView({block:'center', behavior:'instant'});
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          if (title.scrollWidth <= title.clientWidth) throw Error('Long subtask must be truncated in its row');
+          const r = title.getBoundingClientRect();
+          const x = Math.floor(r.left + r.width/2), y = Math.floor(r.top + r.height/2);
+          if (document.elementFromPoint(x, y) !== title) throw Error(`Subtask title not hit at ${x},${y}`);
+          return {x,y};
+        }, theme, longText);
+        await mouse('mouseMoved',titlePoint,0);
+        await wait(`document.querySelector('.dw-tooltip.is-visible .dw-tooltip-text')?.textContent === ${JSON.stringify(longText)}`);
+        await wait(`(() => {
+          const tip = document.querySelector('.dw-tooltip.is-visible');
+          const r = tip?.getBoundingClientRect();
+          return r?.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight
+            && tip.scrollWidth <= tip.clientWidth;
+        })()`);
+      }
+      const edit = text => click(`[aria-label="编辑子任务：${text}"]`);
+      const replace = async value => {
+        await wait('document.activeElement?.matches(".dw-subtask-edit-input")');
+        await evaluate('document.activeElement.select()');
+        await type(value);
+      };
+      const beforeEdit = await evaluate('audit.snap.tasks.find(t=>t.id==="audit-task").subtasks');
+      const originalTitles = beforeEdit.map(s => s.text);
+      await edit('B');
+      await replace('取消这次改名');
+      await press('Escape');
+      assert.deepEqual(await order('.dw-subtask-text'), originalTitles);
+      assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), '编辑子任务：B');
+      await edit('B');
+      await replace('   ');
+      await press('Enter');
+      assert.deepEqual(await order('.dw-subtask-text'), originalTitles, 'blank edits must keep the original title');
+      await edit('B');
+      await replace('  已改名的子任务  ');
+      await press('Enter');
+      assert.ok((await order('.dw-subtask-text')).includes('已改名的子任务'));
+      assert.equal(await writes('update_task'), 0);
+      await edit('已改名的子任务');
+      await replace('  最终标题  ');
+      await press('s',2);
+      await wait('!document.querySelector(".dw-drawer-right")');
+      const savedSubtasks = beforeEdit.map(s => s.id === 'B' ? {...s, text:'最终标题'} : s);
+      assert.deepEqual(await evaluate('audit.snap.tasks.find(t=>t.id==="audit-task").subtasks'), savedSubtasks);
+      assert.equal(await writes('update_task'), 1);
+      await openFlexDrawer();
+      assert.deepEqual(await order('.dw-subtask-text'), savedSubtasks.map(s => s.text));
+      log('DRAWER_SUBTASK_EDIT',{tooltipLightAndDark:true,escape:true,blankPreserved:true,shortcutSave:true,reopen:true});
     }
     assert.deepEqual(errors.map(e=>e.exception?.description||e.text),[]);
   } finally {if(ws)ws.close();if(chrome)chrome.kill();await vite.close();}

@@ -380,6 +380,13 @@ async fn expand_floating_dock(app: AppHandle) -> Result<FloatingStateDto, String
 }
 
 #[tauri::command]
+async fn undock_floating_window(app: AppHandle) -> Result<FloatingStateDto, String> {
+    tauri::async_runtime::spawn_blocking(move || floating_window::undock(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn set_floating_appearance(
     app: AppHandle,
     opacity: u8,
@@ -834,6 +841,7 @@ pub fn run() {
             set_floating_edge_snap,
             set_floating_dock_hold,
             expand_floating_dock,
+            undock_floating_window,
             set_floating_appearance,
             set_floating_theme,
             set_floating_launch_on_start,

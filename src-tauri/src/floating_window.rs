@@ -35,6 +35,7 @@ pub const KEY_HEIGHT_MONTH_BOARD: &str = "ui.floating.height_month_board";
 pub const KEY_WIDTH_MONTH_BOARD: &str = "ui.floating.width_month_board";
 
 const DOCK_SNAP_THRESHOLD_LOGICAL: f64 = 24.0;
+const DOCK_UNDOCK_OFFSET_LOGICAL: f64 = 32.0;
 const DOCK_PEEK_WIDTH_LOGICAL: f64 = 10.0;
 const DOCK_ANIM_DURATION_MS: u64 = 180;
 const DOCK_ANIM_FRAME_MS: u64 = 12;
@@ -279,6 +280,29 @@ pub fn docked_collapsed_pos(
         "left" => Some((work_left - w + peek_h, cur_y.clamp(work_top + 4, max_y))),
         "right" => Some((work_right - peek_h, cur_y.clamp(work_top + 4, max_y))),
         "top" => Some((cur_x.clamp(work_left + 4, max_x), work_top - h + peek_v)),
+        _ => None,
+    }
+}
+
+pub fn undocked_pos(
+    edge: &str,
+    cur_x: i32,
+    cur_y: i32,
+    w: i32,
+    h: i32,
+    work_rect: (i32, i32, i32, i32),
+    offset_px: i32,
+) -> Option<(i32, i32)> {
+    let (work_left, work_top, work_right, work_bottom) = work_rect;
+    let min_x = work_left + 4;
+    let max_x = (work_right - w - 4).max(min_x);
+    let min_y = work_top + 4;
+    let max_y = (work_bottom - h - 4).max(min_y);
+    let gap = offset_px.max(4);
+    match normalize_docked_edge(edge) {
+        "left" => Some(((work_left + gap).clamp(min_x, max_x), cur_y.clamp(min_y, max_y))),
+        "right" => Some(((work_right - w - gap).clamp(min_x, max_x), cur_y.clamp(min_y, max_y))),
+        "top" => Some((cur_x.clamp(min_x, max_x), (work_top + gap).clamp(min_y, max_y))),
         _ => None,
     }
 }
@@ -1412,6 +1436,49 @@ pub fn expand_dock(app: &AppHandle) -> Result<FloatingStateDto, String> {
         trigger_dock_collapse(app, false, DOCK_ANIM_DURATION_MS);
     }
     Ok(read_state(app))
+}
+
+pub fn undock(app: &AppHandle) -> Result<FloatingStateDto, String> {
+    let prev_edge = app
+        .try_state::<AppState>()
+        .and_then(|s| s.database.lock().ok()?.get_ui_setting(KEY_DOCKED_EDGE).ok().flatten())
+        .unwrap_or_default();
+    let normalized = normalize_docked_edge(&prev_edge);
+    clear_view_anchor(app);
+    let _ = write_setting(app, KEY_DOCKED_EDGE, "");
+    if let Some(rt) = app.try_state::<FloatingRuntime>() {
+        rt.dock_hold.store(false, Ordering::SeqCst);
+    }
+    if normalized != "none" {
+        if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+            if let (Some((win_left, win_top, win_right, win_bottom)), Some(work_rect)) = (
+                get_window_rect(&win).or_else(|| {
+                    let p = win.outer_position().ok()?;
+                    let s = win.outer_size().ok()?;
+                    Some((p.x, p.y, p.x + s.width as i32, p.y + s.height as i32))
+                }),
+                monitor_work_rect_for_window(&win, normalized),
+            ) {
+                let w = (win_right - win_left).max(1);
+                let h = (win_bottom - win_top).max(1);
+                let scale = win.scale_factor().unwrap_or(1.0);
+                let offset_px = (DOCK_UNDOCK_OFFSET_LOGICAL * scale).round() as i32;
+                let (target_x, target_y) =
+                    undocked_pos(normalized, win_left, win_top, w, h, work_rect, offset_px)
+                        .unwrap_or_else(|| clamp_to_monitor_work_area(win_left, win_top, w, h));
+                save_window_position(app, target_x, target_y);
+                animate_window_pos_to(app, &win, target_x, target_y, false, DOCK_ANIM_DURATION_MS);
+                return Ok(read_state(app));
+            }
+        }
+    }
+    if let Some(rt) = app.try_state::<FloatingRuntime>() {
+        cancel_dock_animation(app);
+        rt.dock_collapsed.store(false, Ordering::SeqCst);
+    }
+    let next = read_state(app);
+    emit_floating_state(app);
+    Ok(next)
 }
 
 pub fn set_appearance(
@@ -2954,6 +3021,12 @@ mod tests {
         assert_eq!(docked_collapsed_pos("right", 1588, 120, 332, 480, work, 10), Some((1910, 120)));
         assert_eq!(docked_collapsed_pos("top", 400, 0, 332, 480, work, 10), Some((400, -470)));
         assert_eq!(docked_collapsed_pos("none", 400, 120, 332, 480, work, 10), None);
+
+        // Undock steps clear of the 24px snap zone without altering Y/X axis
+        assert_eq!(undocked_pos("left", 0, 120, 332, 480, work, 32), Some((32, 120)));
+        assert_eq!(undocked_pos("right", 1588, 120, 332, 480, work, 32), Some((1556, 120)));
+        assert_eq!(undocked_pos("top", 400, 0, 332, 480, work, 32), Some((400, 32)));
+        assert_eq!(undocked_pos("none", 400, 120, 332, 480, work, 32), None);
     }
 
     #[test]

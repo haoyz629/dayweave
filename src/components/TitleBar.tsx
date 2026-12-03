@@ -18,8 +18,6 @@ interface TitleBarProps {
   tags: Tag[];
   nowMinutes: number;
   snapStep: number;
-  floatingVisible: boolean;
-  onToggleFloating: () => void;
   onSwitchCalendarView: (view: CalendarView) => void;
   onQuickCapture: (rawText: string) => Promise<boolean>;
   quickText: string;
@@ -37,8 +35,6 @@ export function TitleBar({
   tags,
   nowMinutes,
   snapStep,
-  floatingVisible,
-  onToggleFloating,
   onSwitchCalendarView,
   onQuickCapture,
   quickText,
@@ -305,39 +301,6 @@ export function TitleBar({
             </button>
           </div>
         )}
-
-        <button
-          type="button"
-          className={`dw-floating-toggle-btn${floatingVisible ? " is-active" : ""}`}
-          aria-pressed={floatingVisible}
-          aria-label="最小化并切换到桌面浮窗"
-          onClick={onToggleFloating}
-          {...tip("最小化并切换到桌面浮窗", { side: "bottom" })}
-        >
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.45"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M10.5 13.5H4.25A1.75 1.75 0 0 1 2.5 11.75V5.5" opacity="0.65" />
-            <rect
-              x="5.25"
-              y="2.25"
-              width="8.5"
-              height="8.75"
-              rx="1.8"
-              fill="currentColor"
-              fillOpacity={floatingVisible ? "0.24" : "0.12"}
-            />
-            <path d="M7.5 5.25h4" strokeWidth="1.3" />
-          </svg>
-        </button>
 
         <div className="dw-win-controls" role="group" aria-label="窗口控制">
           <button

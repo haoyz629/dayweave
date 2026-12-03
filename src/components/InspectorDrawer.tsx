@@ -80,6 +80,8 @@ export function InspectorDrawer({
   onNotify,
 }: InspectorDrawerProps) {
   const [newSubText, setNewSubText] = useState("");
+  const [editingSubtask, setEditingSubtask] = useState<{ id: string; text: string } | null>(null);
+  const subtaskEditButtonRef = useRef<HTMLButtonElement>(null);
   const { pending, saving, save } = useSaveAttempt();
   const trashDialogRef = useRef<HTMLDialogElement>(null);
   const leaveDialogRef = useRef<HTMLDialogElement>(null);
@@ -90,6 +92,7 @@ export function InspectorDrawer({
 
   useEffect(() => {
     setNewSubText("");
+    setEditingSubtask(null);
     setConfirmTrashOpen(false);
     setTrashFailed(false);
   }, [task?.id]);
@@ -197,6 +200,13 @@ export function InspectorDrawer({
       subtasks: [...draft.subtasks, { id: `st-${Date.now()}`, text, done: false }],
     });
     setNewSubText("");
+  }
+
+  function updateSubtaskText(id: string, text: string) {
+    if (!draft) return;
+    applyPatch({
+      subtasks: draft.subtasks.map((s) => (s.id === id ? { ...s, text } : s)),
+    });
   }
 
   function handleToggleSubtask(id: string) {
@@ -541,21 +551,59 @@ export function InspectorDrawer({
             {draft.subtasks.length > 0 && (
               <SortableSubtasks className="dw-subtask-list" subtasks={draft.subtasks} disabled={saving}
                 rowClassName={() => "dw-subtask-item"} onReorder={(subtasks) => applyPatch({ subtasks })}>
-                {(s) => <>
-                    <label className="dw-subtask-label">
+                {(s) => {
+                  const editing = editingSubtask?.id === s.id ? editingSubtask : null;
+                  return <>
+                    <label className={`dw-subtask-label${editing ? " is-editing" : ""}`}>
                       <input
                         type="checkbox"
                         className="dw-checkbox"
                         disabled={saving}
                         checked={s.done}
+                        aria-label={s.text}
                         onChange={() => handleToggleSubtask(s.id)}
                       />
-                      <span className={`dw-subtask-text${s.done ? " is-done" : ""}`}>{s.text}</span>
+                      {!editing && (
+                        <span className={`dw-subtask-text${s.done ? " is-done" : ""}`} {...tip(s.text, { side: "left" })}>
+                          {s.text}
+                        </span>
+                      )}
                     </label>
+                    {editing && (
+                      <input
+                        type="text"
+                        className="dw-input dw-subtask-edit-input"
+                        aria-label="子任务标题"
+                        autoFocus
+                        disabled={saving}
+                        defaultValue={editing.text}
+                        onChange={(event) => updateSubtaskText(s.id, event.currentTarget.value.trim() || editing.text)}
+                        onBlur={() => setEditingSubtask(null)}
+                        onKeyDown={(event) => {
+                          if (event.nativeEvent.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          if (event.key === "Escape") updateSubtaskText(s.id, editing.text);
+                          subtaskEditButtonRef.current?.focus({ preventScroll: true });
+                        }}
+                      />
+                    )}
+                    <button
+                      ref={editing ? subtaskEditButtonRef : undefined}
+                      type="button"
+                      className="dw-drawer-close dw-subtask-action"
+                      disabled={saving}
+                      onClick={() => setEditingSubtask({ id: s.id, text: s.text })}
+                      aria-label={`编辑子任务：${s.text}`}
+                      {...tip("编辑子任务", { side: "left" })}
+                    >
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M14.5 5.5l4 4M4 20l4.5-1 12-12a2.8 2.8 0 0 0-4-4l-12 12L4 20Z" />
+                      </svg>
+                    </button>
                     <button
                       type="button"
-                      className="dw-drawer-close"
-                      style={{ width: 24, height: 24 }}
+                      className="dw-drawer-close dw-subtask-action"
                       disabled={saving}
                       onClick={() => handleRemoveSubtask(s.id)}
                       aria-label="删除子任务"
@@ -563,7 +611,8 @@ export function InspectorDrawer({
                     >
                       <CloseIcon size={13} />
                     </button>
-                </>}
+                  </>;
+                }}
               </SortableSubtasks>
             )}
             <form onSubmit={handleAddSubtask} style={{ display: "flex", gap: 6 }}>

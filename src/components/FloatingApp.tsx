@@ -1,4 +1,14 @@
-import { CSSProperties, FormEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  CSSProperties,
+  FormEvent,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useHolidayCalendarSync } from "../holiday-calendar-sync";
 import {
   beginFloatingDrag,
@@ -28,6 +38,7 @@ import {
   setFloatingVisible,
   setRecurringOccurrenceState,
   syncMainWindowTheme,
+  undockFloatingWindow,
   updateFloatingDrag,
   updateFloatingResize,
   updateTask,
@@ -143,6 +154,7 @@ export function FloatingApp() {
   const [poolOpen, setPoolOpen] = useState(false);
   const [footerTab, setFooterTab] = useState<"pool" | "upcoming">("pool");
   const [popoverOpen, setPopoverOpen] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const [capsuleQuickOpen, setCapsuleQuickOpen] = useState(false);
   const [expandedSubs, setExpandedSubs] = useState<Record<string, boolean>>({});
   const [savingSubtasks, setSavingSubtasks] = useState(false);
@@ -158,9 +170,12 @@ export function FloatingApp() {
   const toastTimerRef = useRef<number | null>(null);
   const refreshSeqRef = useRef(0);
   const dockHoldSeqRef = useRef(0);
+  const suppressClickAfterDragRef = useRef(false);
   const quickInputRef = useRef<HTMLInputElement>(null);
   const capInputRef = useRef<HTMLInputElement>(null);
+  const surfaceRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const ctxMenuRef = useRef<HTMLDivElement>(null);
   const boardRef = useRef<HTMLDivElement>(null);
 
   const showToast = useCallback((text: string, isError = false, undo?: () => void | Promise<void>) => {
@@ -266,6 +281,7 @@ export function FloatingApp() {
 
     void onFloatingQuickCapture(() => {
       setPopoverOpen(false);
+      setCtxMenu(null);
       setFlState((prev) => {
         if (prev.view === "capsule") {
           setCapsuleQuickOpen(true);
@@ -314,10 +330,36 @@ export function FloatingApp() {
     };
   }, [popoverOpen]);
 
-  // Clear stale input focus when switching views or losing window focus (unmounted inputs skip onBlur)
+  // Close header context menu on outside pointerdown, Escape key, or window blur
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement;
+      if (ctxMenuRef.current?.contains(target)) return;
+      setCtxMenu(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setCtxMenu(null);
+      }
+    };
+    const onWinBlur = () => setCtxMenu(null);
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onWinBlur);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onWinBlur);
+    };
+  }, [ctxMenu]);
+
+  // Clear stale input focus & overlays when switching views or losing window focus
   useEffect(() => {
     setInputFocused(false);
     setPopoverOpen(false);
+    setCtxMenu(null);
   }, [flState.view]);
 
   useEffect(() => {
@@ -326,19 +368,20 @@ export function FloatingApp() {
     return () => window.removeEventListener("blur", onWinBlur);
   }, []);
 
-  // Hold side-docked window open while user has popover/capsule quick-capture open or input focused
+  // Hold side-docked window open while user has popover/context menu/capsule quick-capture open or input focused
   // (drag/resize sessions are tracked directly in Rust, avoiding pointer-release IPC races)
   useEffect(() => {
-    const hold = popoverOpen || capsuleQuickOpen || inputFocused;
+    const hold = popoverOpen || ctxMenu !== null || capsuleQuickOpen || inputFocused;
     const seq = ++dockHoldSeqRef.current;
     void setFloatingDockHold(hold, seq).catch(() => {});
-  }, [popoverOpen, capsuleQuickOpen, inputFocused]);
+  }, [popoverOpen, ctxMenu, capsuleQuickOpen, inputFocused]);
 
   useEffect(() => {
-    if (flState.dockCollapsed && popoverOpen) {
-      setPopoverOpen(false);
+    if (flState.dockCollapsed) {
+      if (popoverOpen) setPopoverOpen(false);
+      if (ctxMenu) setCtxMenu(null);
     }
-  }, [flState.dockCollapsed, popoverOpen]);
+  }, [flState.dockCollapsed, popoverOpen, ctxMenu]);
 
   const tagMap = useMemo(() => {
     const m = new Map<string, Tag>();
@@ -439,7 +482,8 @@ export function FloatingApp() {
   const handleDragPointerDown = useCallback(
     (e: ReactPointerEvent<HTMLElement>) => {
       if (flState.locked || e.button !== 0) return;
-      if ((e.target as HTMLElement).closest("button, input, form, [role='tablist']")) return;
+      const targetEl = e.target as HTMLElement;
+      if (targetEl.closest("button:not([data-fl-drag-passthrough]), input, form, [role='tablist']")) return;
       if (!isDesktopRuntime()) return;
 
       const elTarget = e.currentTarget;
@@ -471,6 +515,7 @@ export function FloatingApp() {
         if (!started) {
           if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 3) return;
           started = true;
+          suppressClickAfterDragRef.current = true;
           setInteracting(true);
           void beginFloatingDrag().catch(() => {});
         }
@@ -493,6 +538,9 @@ export function FloatingApp() {
           started = false;
           setInteracting(false);
           void endFloatingDrag().catch(() => {});
+          window.setTimeout(() => {
+            suppressClickAfterDragRef.current = false;
+          }, 120);
         }
       };
 
@@ -563,6 +611,7 @@ export function FloatingApp() {
   // View & Preference mutations
   const switchView = useCallback(async (nextView: FloatingView) => {
     setPopoverOpen(false);
+    setCtxMenu(null);
     if (nextView === "month-compact" || nextView === "month-board") {
       setLastMonthStyle(nextView);
     }
@@ -656,32 +705,55 @@ export function FloatingApp() {
     }
   }, []);
 
+  const handleUndock = useCallback(async () => {
+    setCtxMenu(null);
+    try {
+      const updated = await undockFloatingWindow();
+      setFlState(updated);
+    } catch (err) {
+      showToast(`脱离屏幕边缘失败：${String(err)}`, true);
+    }
+  }, [showToast]);
+
   const activeTargetDate = flState.view === "month-compact" ? selectedDate : clock.date;
 
-  const handleOpenMain = useCallback(async () => {
+  const handleOpenMain = useCallback(async (taskId?: string, dateOverride?: string) => {
     setPopoverOpen(false);
+    setCtxMenu(null);
     const viewTarget = flState.view === "month-compact" || flState.view === "month-board" ? "month" : "day";
     try {
-      await openMainWindowFocus(activeTargetDate, undefined, viewTarget);
+      await openMainWindowFocus(dateOverride ?? activeTargetDate, taskId, viewTarget);
     } catch {
       // ignore
     }
   }, [activeTargetDate, flState.view]);
 
-  const handleCloseToMain = useCallback(async () => {
+  const handleHideFloating = useCallback(async () => {
     setPopoverOpen(false);
-    const viewTarget = flState.view === "month-compact" || flState.view === "month-board" ? "month" : "day";
+    setCtxMenu(null);
     try {
-      await setFloatingVisible(false);
-    } catch {
-      // ignore
+      const updated = await setFloatingVisible(false);
+      setFlState(updated);
+    } catch (err) {
+      showToast(`隐藏浮窗失败：${String(err)}`, true);
     }
-    try {
-      await openMainWindowFocus(activeTargetDate, undefined, viewTarget);
-    } catch {
-      // ignore
-    }
-  }, [activeTargetDate, flState.view]);
+  }, [showToast]);
+
+  const handleOpenCtxMenu = useCallback((e: ReactMouseEvent<HTMLElement>) => {
+    e.preventDefault();
+    setPopoverOpen(false);
+    const rect = surfaceRef.current?.getBoundingClientRect();
+    const menuW = 186;
+    const menuH = 264;
+    const rawX = rect ? e.clientX - rect.left : e.clientX;
+    const rawY = rect ? e.clientY - rect.top : e.clientY;
+    const maxX = rect ? Math.max(8, rect.width - menuW - 8) : 140;
+    const maxY = rect ? Math.max(44, rect.height - menuH - 8) : 180;
+    setCtxMenu({
+      x: Math.max(8, Math.min(rawX, maxX)),
+      y: Math.max(36, Math.min(rawY, maxY)),
+    });
+  }, []);
 
   // Floating window shortcut: Ctrl+M summons the main Dayweave window across all views
   useEffect(() => {
@@ -1310,7 +1382,7 @@ export function FloatingApp() {
 
     return (
       <div
-        className={`dw-fl-root${interacting ? " is-interacting" : ""}`}
+        className={`dw-fl-root${capsuleQuickOpen ? " is-popover-open" : ""}${interacting ? " is-interacting" : ""}`}
         style={rootStyle}
         data-theme={effectiveTheme}
         data-layer={flState.layer}
@@ -1320,7 +1392,7 @@ export function FloatingApp() {
         data-dock-collapsed={String(flState.dockCollapsed)}
         data-snap-preview={snapPreview}
       >
-        <div className="dw-fl-surface">
+        <div ref={surfaceRef} className="dw-fl-surface">
           <div
             className="dw-fl-capsule"
             onPointerDown={handleDragPointerDown}
@@ -1331,9 +1403,41 @@ export function FloatingApp() {
             title={`拖动移动，双击${restoreLabel}`}
           >
             <span className="dw-fl-cap-dot" style={{ background: capColor }} />
-            <span className="dw-fl-cap-title">
+            {flState.locked && (
+              <button
+                type="button"
+                className="dw-fl-lock-badge"
+                aria-label="位置已锁定，点击解锁"
+                title="位置已锁定，点击解锁"
+                onClick={() => void handleToggleLocked()}
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3.5" y="7.25" width="9" height="6.25" rx="1.6" />
+                  <path d="M5.5 7.25V5.5a2.5 2.5 0 0 1 5 0v1.75" />
+                </svg>
+              </button>
+            )}
+            <button
+              type="button"
+              className="dw-fl-cap-title-btn"
+              data-fl-drag-passthrough="1"
+              title={capsuleFocus.entry ? `点击在主窗口查看「${capsuleFocus.entry.title}」(Ctrl+M)` : "点击打开今序主窗口 (Ctrl+M)"}
+              onClick={() => {
+                if (suppressClickAfterDragRef.current) {
+                  suppressClickAfterDragRef.current = false;
+                  return;
+                }
+                const entry = capsuleFocus.entry;
+                const taskId = entry?.kind === "task" ? entry.id : undefined;
+                const targetDate =
+                  entry?.task?.mode === "flex"
+                    ? clock.date
+                    : entry?.task?.date || entry?.occ?.occurrenceDate || clock.date;
+                void handleOpenMain(taskId, targetDate);
+              }}
+            >
               {capsuleFocus.entry ? capsuleFocus.entry.title : "今日安排已全部完成"}
-            </span>
+            </button>
             <span className="dw-fl-cap-time">{capTimeLabel}</span>
             <div className="dw-fl-cap-acts">
               {capsuleFocus.entry && (
@@ -1351,7 +1455,7 @@ export function FloatingApp() {
               )}
               <button
                 type="button"
-                className="dw-fl-ico"
+                className={`dw-fl-ico${capsuleQuickOpen ? " is-active" : ""}`}
                 aria-label="快速记录"
                 title="快速记录"
                 onClick={() => void toggleCapsuleQuick(!capsuleQuickOpen)}
@@ -1377,6 +1481,17 @@ export function FloatingApp() {
                   aria-hidden="true"
                 >
                   <path d="M4.25 6.25 8 10l3.75-3.75" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="dw-fl-ico is-close"
+                aria-label="隐藏桌面浮窗"
+                title="隐藏桌面浮窗"
+                onClick={() => void handleHideFloating()}
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+                  <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
                 </svg>
               </button>
             </div>
@@ -1605,7 +1720,7 @@ export function FloatingApp() {
 
   return (
     <div
-      className={`dw-fl-root${popoverOpen ? " is-popover-open" : ""}${interacting ? " is-interacting" : ""}`}
+      className={`dw-fl-root${popoverOpen ? " is-popover-open" : ""}${ctxMenu ? " is-ctx-open" : ""}${interacting ? " is-interacting" : ""}`}
       style={rootStyle}
       data-theme={effectiveTheme}
       data-layer={flState.layer}
@@ -1615,11 +1730,43 @@ export function FloatingApp() {
       data-dock-collapsed={String(flState.dockCollapsed)}
       data-snap-preview={snapPreview}
     >
-      <div className="dw-fl-surface">
+      <div ref={surfaceRef} className="dw-fl-surface">
         {/* Crisp 3-Column Header: [今日 | 月历] stays strictly centered across all widths */}
-        <header className="dw-fl-head" onPointerDown={handleDragPointerDown}>
+        <header
+          className="dw-fl-head"
+          onPointerDown={handleDragPointerDown}
+          onContextMenu={handleOpenCtxMenu}
+        >
           <div className="dw-fl-head-meta">
-            <span className="dw-fl-title">{isMonthView ? formatYearMonthCn(monthAnchor) : todayHeaderTitle}</span>
+            <button
+              type="button"
+              className="dw-fl-title-btn"
+              data-fl-drag-passthrough="1"
+              title="点击打开今序主窗口 (Ctrl+M)"
+              onClick={() => {
+                if (suppressClickAfterDragRef.current) {
+                  suppressClickAfterDragRef.current = false;
+                  return;
+                }
+                void handleOpenMain();
+              }}
+            >
+              <span className="dw-fl-title">{isMonthView ? formatYearMonthCn(monthAnchor) : todayHeaderTitle}</span>
+            </button>
+            {flState.locked && (
+              <button
+                type="button"
+                className="dw-fl-lock-badge"
+                aria-label="位置已锁定，点击解锁"
+                title="位置已锁定，点击解锁"
+                onClick={() => void handleToggleLocked()}
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3.5" y="7.25" width="9" height="6.25" rx="1.6" />
+                  <path d="M5.5 7.25V5.5a2.5 2.5 0 0 1 5 0v1.75" />
+                </svg>
+              </button>
+            )}
           </div>
 
           <div className="dw-fl-view-switch" role="tablist" aria-label="浮窗视图">
@@ -1668,35 +1815,14 @@ export function FloatingApp() {
             </button>
             <button
               type="button"
-              className={`dw-fl-ico${flState.layer === "top" ? " is-active" : ""}`}
-              aria-label={flState.layer === "top" ? "置顶悬浮（点击切换贴靠桌面）" : "贴靠桌面（点击切换置顶）"}
-              title={flState.layer === "top" ? "当前：置顶悬浮（点击切换贴靠桌面）" : "当前：贴靠桌面（点击切换置顶）"}
-              onClick={() => void handleToggleLayer()}
-            >
-              {flState.layer === "top" ? (
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
-                  <path
-                    d="M9.5 2.5 13.5 6.5l-.7.7-3.2 1.6-.5 2.2-.8.8-4.1-4.1.8-.8 2.2-.5 1.6-3.2.7-.7Z"
-                    fill="currentColor"
-                    fillOpacity="0.18"
-                  />
-                  <path d="M6.25 9.75 2.5 13.5" />
-                </svg>
-              ) : (
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
-                  <rect x="2" y="2.75" width="12" height="8.5" rx="1.75" />
-                  <path d="M5.5 13.5h5M8 11.25v2.25" />
-                  <rect x="8.75" y="4.75" width="3.25" height="4.5" rx="0.8" fill="currentColor" fillOpacity="0.22" stroke="none" />
-                </svg>
-              )}
-            </button>
-            <button
-              type="button"
               className={`dw-fl-ico${popoverOpen ? " is-active" : ""}`}
               data-fl-popover-trigger="1"
               aria-label="通透度与浮窗偏好"
               title="通透度与浮窗偏好"
-              onClick={() => setPopoverOpen((v) => !v)}
+              onClick={() => {
+                setCtxMenu(null);
+                setPopoverOpen((v) => !v);
+              }}
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
                 <circle cx="12" cy="12" r="3" />
@@ -1705,19 +1831,131 @@ export function FloatingApp() {
             </button>
             <button
               type="button"
-              className="dw-fl-ico is-return"
-              aria-label="返回主窗口"
-              title="关闭浮窗并返回主窗口 (Ctrl+M)"
-              onClick={() => void handleCloseToMain()}
+              className="dw-fl-ico is-close"
+              aria-label="隐藏桌面浮窗"
+              title="隐藏桌面浮窗"
+              onClick={() => void handleHideFloating()}
             >
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
-                <path d="M8.5 2.75H4.25A1.75 1.75 0 0 0 2.5 4.5v7.25A1.75 1.75 0 0 0 4.25 13.5h7.25a1.75 1.75 0 0 0 1.75-1.75V7.5" />
-                <path d="M10 2.5h3.5V6" />
-                <path d="M7.5 8.5 13.5 2.5" />
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+                <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
               </svg>
             </button>
           </div>
         </header>
+
+        {/* Header Right-Click Quick Menu */}
+        {ctxMenu && (
+          <div
+            ref={ctxMenuRef}
+            className="dw-fl-ctx-menu"
+            role="menu"
+            aria-label="浮窗快捷菜单"
+            style={{ left: `${ctxMenu.x}px`, top: `${ctxMenu.y}px` }}
+          >
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={flState.view === "today"}
+              className={`dw-fl-ctx-item${flState.view === "today" ? " is-checked" : ""}`}
+              onClick={() => void switchView("today")}
+            >
+              <span className="dw-fl-ctx-check" aria-hidden="true">{flState.view === "today" ? "✓" : ""}</span>
+              <span className="dw-fl-ctx-label">今日轻单</span>
+            </button>
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={flState.view === "month-compact"}
+              className={`dw-fl-ctx-item${flState.view === "month-compact" ? " is-checked" : ""}`}
+              onClick={() => void switchView("month-compact")}
+            >
+              <span className="dw-fl-ctx-check" aria-hidden="true">{flState.view === "month-compact" ? "✓" : ""}</span>
+              <span className="dw-fl-ctx-label">紧凑月历</span>
+            </button>
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={flState.view === "month-board"}
+              className={`dw-fl-ctx-item${flState.view === "month-board" ? " is-checked" : ""}`}
+              onClick={() => void switchView("month-board")}
+            >
+              <span className="dw-fl-ctx-check" aria-hidden="true">{flState.view === "month-board" ? "✓" : ""}</span>
+              <span className="dw-fl-ctx-label">桌面大月历</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="dw-fl-ctx-item"
+              onClick={() => void switchView("capsule")}
+            >
+              <span className="dw-fl-ctx-check" aria-hidden="true" />
+              <span className="dw-fl-ctx-label">收起为精简悬浮条</span>
+            </button>
+
+            <div className="dw-fl-ctx-sep" role="separator" />
+
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={flState.layer === "top"}
+              className={`dw-fl-ctx-item${flState.layer === "top" ? " is-checked" : ""}`}
+              onClick={() => {
+                setCtxMenu(null);
+                void handleToggleLayer(flState.layer === "top" ? "desktop" : "top");
+              }}
+            >
+              <span className="dw-fl-ctx-check" aria-hidden="true">{flState.layer === "top" ? "✓" : ""}</span>
+              <span className="dw-fl-ctx-label">置顶悬浮</span>
+              <span className="dw-fl-ctx-hint">{flState.layer === "top" ? "当前" : "切至置顶"}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={flState.locked}
+              className={`dw-fl-ctx-item${flState.locked ? " is-checked" : ""}`}
+              onClick={() => {
+                setCtxMenu(null);
+                void handleToggleLocked();
+              }}
+            >
+              <span className="dw-fl-ctx-check" aria-hidden="true">{flState.locked ? "✓" : ""}</span>
+              <span className="dw-fl-ctx-label">锁定位置</span>
+            </button>
+            {flState.edgeSnap && flState.dockedEdge !== "none" && (
+              <button
+                type="button"
+                role="menuitem"
+                className="dw-fl-ctx-item"
+                onClick={() => void handleUndock()}
+              >
+                <span className="dw-fl-ctx-check" aria-hidden="true" />
+                <span className="dw-fl-ctx-label">脱离屏幕边缘</span>
+              </button>
+            )}
+
+            <div className="dw-fl-ctx-sep" role="separator" />
+
+            <button
+              type="button"
+              role="menuitem"
+              className="dw-fl-ctx-item"
+              onClick={() => void handleOpenMain()}
+            >
+              <span className="dw-fl-ctx-check" aria-hidden="true" />
+              <span className="dw-fl-ctx-label">打开今序主窗口</span>
+              <span className="dw-fl-ctx-hint font-mono">Ctrl+M</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="dw-fl-ctx-item is-danger"
+              onClick={() => void handleHideFloating()}
+            >
+              <span className="dw-fl-ctx-check" aria-hidden="true" />
+              <span className="dw-fl-ctx-label">隐藏桌面浮窗</span>
+            </button>
+          </div>
+        )}
 
         {/* Appearance Popover */}
         {popoverOpen && (
@@ -1857,13 +2095,22 @@ export function FloatingApp() {
                   <div className="dw-fl-switch-title">
                     <span>边缘吸附与收起</span>
                     {flState.edgeSnap && flState.dockedEdge !== "none" && (
-                      <span className="dw-fl-pop-status">
-                        {flState.dockedEdge === "left"
-                          ? "已贴左"
-                          : flState.dockedEdge === "right"
-                            ? "已贴右"
-                            : "已贴顶"}
-                      </span>
+                      <>
+                        <span className="dw-fl-pop-status">
+                          {flState.dockedEdge === "left"
+                            ? "已贴左"
+                            : flState.dockedEdge === "right"
+                              ? "已贴右"
+                              : "已贴顶"}
+                        </span>
+                        <button
+                          type="button"
+                          className="dw-fl-inline-action"
+                          onClick={() => void handleUndock()}
+                        >
+                          脱离边缘
+                        </button>
+                      </>
                     )}
                   </div>
                   <div className="dw-fl-switch-desc">

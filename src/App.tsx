@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AllTasksView } from "./components/AllTasksView";
 import { CreateModal } from "./components/CreateModal";
 import { DayTimeline } from "./components/DayTimeline";
@@ -26,7 +25,6 @@ import {
   emptyTrash,
   getFloatingState,
   getWorkspaceSnapshot,
-  isDesktopRuntime,
   listRecurringOccurrencesRange,
   onFloatingStateUpdated,
   onMainFocusRequest,
@@ -37,7 +35,6 @@ import {
   restoreRecurringRule,
   restoreTask,
   setAppWindowTitle,
-  setFloatingVisible,
   setRecurringOccurrenceState,
   setUiSetting,
   softDeleteTask,
@@ -1276,19 +1273,6 @@ export default function App() {
         tags={tags}
         nowMinutes={clock.minutes}
         snapStep={settings.snapStep}
-        floatingVisible={floatingState.visible}
-        onToggleFloating={() => {
-          void setFloatingVisible(true)
-            .then((next) => {
-              setFloatingState(next);
-              if (isDesktopRuntime()) {
-                void getCurrentWindow().minimize().catch(() => {});
-              } else {
-                showToast("已切换到桌面浮窗");
-              }
-            })
-            .catch((err) => showToast(`切换桌面浮窗失败：${String(err)}`, true));
-        }}
         onSwitchCalendarView={(v) => {
           if (v === "day" && calendarView === "month") enterDayView(selectedDate);
           else navigate({ activeModule: "workbench", calendarView: v });

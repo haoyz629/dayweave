@@ -89,6 +89,14 @@ function formatCompactRange(start: string, end: string): string {
   return s === e ? s : `${s}–${e}`;
 }
 
+function locateExpandedFlexTask(trigger: HTMLButtonElement) {
+  const card = trigger.closest<HTMLElement>(".dw-flex-card");
+  const list = card?.parentElement;
+  if (!card || !list) return;
+  const inset = parseFloat(getComputedStyle(list).paddingTop);
+  list.scrollTop += card.getBoundingClientRect().top - list.getBoundingClientRect().top - inset;
+}
+
 export function WorkbenchLeftPanel({
   calendarView,
   selectedDate,
@@ -765,7 +773,8 @@ export function WorkbenchLeftPanel({
                           {t.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
                           <span className="dw-meta-inline tabular-nums">{spanBadge ?? "全天"}</span>
                         </div>
-                        <AllTaskSubtasks task={t} onToggleSubtaskDone={onToggleSubtaskDone} onReorderSubtasks={onReorderSubtasks} />
+                        <AllTaskSubtasks task={t} onToggleSubtaskDone={onToggleSubtaskDone}
+                          onReorderSubtasks={onReorderSubtasks} onExpand={locateExpandedFlexTask} />
                       </div>
                     );
                   })}

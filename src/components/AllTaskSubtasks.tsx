@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { Task } from "../types/dayweave";
 import { SortableSubtasks } from "./SortableSubtasks";
 import { tip } from "./TooltipHost";
@@ -7,6 +7,7 @@ interface AllTaskSubtasksProps {
   task: Task;
   onToggleSubtaskDone: (task: Task, subtaskId: string) => void;
   onReorderSubtasks: (task: Task, subtasks: Task["subtasks"]) => Promise<void>;
+  onExpand?: (trigger: HTMLButtonElement) => void;
 }
 
 const SubtaskIcon = () => (
@@ -31,8 +32,12 @@ const ChevronIcon = () => (
   </svg>
 );
 
-export function AllTaskSubtasks({ task, onToggleSubtaskDone, onReorderSubtasks }: AllTaskSubtasksProps) {
+export function AllTaskSubtasks({ task, onToggleSubtaskDone, onReorderSubtasks, onExpand }: AllTaskSubtasksProps) {
   const [expanded, setExpanded] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (expanded && triggerRef.current) onExpand?.(triggerRef.current);
+  }, [expanded, onExpand]);
   if (task.subtasks.length === 0) return null;
 
   const doneCount = task.subtasks.filter((subtask) => subtask.done).length;
@@ -47,6 +52,7 @@ export function AllTaskSubtasks({ task, onToggleSubtaskDone, onReorderSubtasks }
       onKeyDown={(event) => event.stopPropagation()}
     >
       <button
+        ref={triggerRef}
         type="button"
         className={`dw-all-task-subtasks-toggle${allDone ? " is-complete" : ""}`}
         aria-expanded={expanded}

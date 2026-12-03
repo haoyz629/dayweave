@@ -381,21 +381,23 @@ export function SettingsView({
                 </div>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <button
-                  type="button"
-                  className="dw-btn-ghost"
-                  onClick={async () => {
-                    try {
-                      const next = await resetFloatingPosition();
-                      onFloatingStateChange(next);
-                      onNotify("已将桌面浮窗回正到主屏右上安全区");
-                    } catch (err) {
-                      onNotify(`重置位置失败：${String(err)}`, true);
-                    }
-                  }}
-                >
-                  重置位置
-                </button>
+                {floatingState.visible && (
+                  <button
+                    type="button"
+                    className="dw-btn-ghost"
+                    onClick={async () => {
+                      try {
+                        const next = await resetFloatingPosition();
+                        onFloatingStateChange(next);
+                        onNotify("已将桌面浮窗回正到主屏右上安全区");
+                      } catch (err) {
+                        onNotify(`重置位置失败：${String(err)}`, true);
+                      }
+                    }}
+                  >
+                    重置位置
+                  </button>
+                )}
                 <button
                   type="button"
                   role="switch"
@@ -416,6 +418,8 @@ export function SettingsView({
               </div>
             </div>
 
+            {floatingState.visible && (
+              <>
             <div className="dw-settings-row">
               <div>
                 <div className="dw-settings-row-title">启动今序时自动显示桌面浮窗</div>
@@ -579,6 +583,8 @@ export function SettingsView({
                 ]}
               />
             </div>
+              </>
+            )}
           </div>
 
           {/* 6. Desktop Reminders & System */}

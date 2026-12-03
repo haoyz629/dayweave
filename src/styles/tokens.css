@@ -113,9 +113,6 @@
   --w-btn-danger-bg: rgba(255, 255, 255, 0.90);
   --w-btn-danger-soft-hover: rgba(244, 63, 94, 0.18);
   --w-btn-text-danger-hover: #BE123C;
-  --w-floating-btn-hover: rgba(255, 255, 255, 0.72);
-  --w-floating-btn-hover-border: rgba(148, 163, 184, 0.24);
-  --w-floating-btn-active-hover: rgba(37, 99, 235, 0.16);
 
   /* Segmented Switchers & Tabs */
   --w-seg-track: rgba(148, 163, 184, 0.12);
@@ -367,9 +364,6 @@
   --w-btn-danger-bg: rgba(255, 69, 58, 0.12);
   --w-btn-danger-soft-hover: rgba(255, 69, 58, 0.24);
   --w-btn-text-danger-hover: #FFB4AE;
-  --w-floating-btn-hover: rgba(255, 255, 255, 0.085);
-  --w-floating-btn-hover-border: rgba(255, 255, 255, 0.16);
-  --w-floating-btn-active-hover: rgba(10, 132, 255, 0.24);
 
   /* Segmented Switchers & Tabs */
   --w-seg-track: #161618;

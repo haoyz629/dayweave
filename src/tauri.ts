@@ -1050,6 +1050,13 @@ export async function expandFloatingDock(): Promise<FloatingState> {
   return writeDevFloatingState({ ...readDevFloatingState(), dockCollapsed: false });
 }
 
+export async function undockFloatingWindow(): Promise<FloatingState> {
+  if (isDesktopRuntime()) {
+    return normalizeFloatingState(await invokeDesktop<FloatingState>("undock_floating_window"));
+  }
+  return writeDevFloatingState({ ...readDevFloatingState(), dockedEdge: "none", dockCollapsed: false });
+}
+
 export async function setFloatingAppearance(opacity: number, hoverClarify: boolean): Promise<FloatingState> {
   const clamped = Math.max(0, Math.min(75, Math.round(opacity)));
   if (isDesktopRuntime()) {

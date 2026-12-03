@@ -144,9 +144,32 @@ html.dw-floating-doc #root {
   justify-self: start;
   display: flex;
   align-items: center;
+  gap: 4px;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
+}
+
+.dw-fl-title-btn {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 5px;
+  margin-left: -5px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  transition: background 140ms var(--w-ease), color 140ms var(--w-ease);
+}
+.dw-fl-title-btn:hover {
+  background: rgba(255, 255, 255, 0.50);
+}
+.dw-fl-title-btn:hover .dw-fl-title {
+  color: var(--w-accent-ink);
 }
 
 .dw-fl-title {
@@ -158,6 +181,31 @@ html.dw-floating-doc #root {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition: color 140ms var(--w-ease);
+}
+
+.dw-fl-lock-badge {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  background: rgba(255, 255, 255, 0.42);
+  color: var(--fl-ink-muted);
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 140ms var(--w-ease), color 140ms var(--w-ease), border-color 140ms var(--w-ease);
+}
+.dw-fl-lock-badge svg {
+  width: 11px;
+  height: 11px;
+}
+.dw-fl-lock-badge:hover {
+  background: var(--w-accent-soft);
+  border-color: var(--w-accent-border);
+  color: var(--w-accent-ink);
 }
 
 /* Unified Segmented Switcher — strictly centered in all views (incl. Month Board) */
@@ -214,13 +262,22 @@ html.dw-floating-doc #root {
   font-weight: 600;
 }
 
-/* Header Action Icons — crisp, unwashed, active state stays sharp */
+/* Header Action Icons — restrained at rest, crisp on hover/focus/active */
 .dw-fl-tools {
   justify-self: end;
   display: flex;
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
+  opacity: var(--fl-tools-idle-opacity, 0.42);
+  transition: opacity 160ms var(--w-ease);
+}
+.dw-fl-root:hover .dw-fl-tools,
+.dw-fl-root:focus-within .dw-fl-tools,
+.dw-fl-root.is-popover-open .dw-fl-tools,
+.dw-fl-root.is-ctx-open .dw-fl-tools,
+.dw-fl-root.is-interacting .dw-fl-tools {
+  opacity: 1;
 }
 
 .dw-fl-ico {
@@ -248,9 +305,9 @@ html.dw-floating-doc #root {
 .dw-fl-ico.is-active:hover {
   background: rgba(37, 99, 235, 0.19);
 }
-.dw-fl-ico.is-return:hover {
-  background: var(--w-accent-soft);
-  color: var(--w-accent-ink);
+.dw-fl-ico.is-close:hover {
+  background: rgba(225, 29, 72, 0.11);
+  color: var(--w-rose-text);
 }
 .dw-fl-ico svg {
   width: 14px;
@@ -1395,15 +1452,24 @@ html.dw-floating-doc #root {
   border-radius: 999px;
   flex-shrink: 0;
 }
-.dw-fl-cap-title {
+.dw-fl-cap-title-btn {
   flex: 1;
   min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--fl-ink-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  cursor: pointer;
+  transition: color 130ms var(--w-ease);
+}
+.dw-fl-cap-title-btn:hover {
+  color: var(--w-accent-ink);
 }
 .dw-fl-cap-time {
   font-family: var(--w-font-mono);
@@ -1417,6 +1483,14 @@ html.dw-floating-doc #root {
   display: flex;
   align-items: center;
   gap: 1px;
+  opacity: 0.48;
+  transition: opacity 160ms var(--w-ease);
+}
+.dw-fl-root:hover .dw-fl-cap-acts,
+.dw-fl-root:focus-within .dw-fl-cap-acts,
+.dw-fl-root.is-popover-open .dw-fl-cap-acts,
+.dw-fl-root.is-interacting .dw-fl-cap-acts {
+  opacity: 1;
 }
 
 .dw-fl-cap-quick {
@@ -1555,6 +1629,104 @@ html.dw-floating-doc #root {
   color: var(--w-accent-ink);
   background: rgba(37, 99, 235, 0.11);
   vertical-align: middle;
+}
+.dw-fl-inline-action {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 5px;
+  padding: 0 6px;
+  height: 17px;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--fl-ink-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background 130ms var(--w-ease), color 130ms var(--w-ease), border-color 130ms var(--w-ease);
+}
+.dw-fl-inline-action:hover {
+  background: var(--w-accent);
+  border-color: var(--w-accent);
+  color: var(--w-accent-on, #FFFFFF);
+}
+
+/* Header Right-Click Quick Context Menu */
+.dw-fl-ctx-menu {
+  position: absolute;
+  width: 186px;
+  padding: 4px;
+  border-radius: var(--w-radius-md);
+  background: linear-gradient(162deg, #FFFFFF 0%, #F1F6FF 100%);
+  border: 1px solid #DCE5F4;
+  box-shadow:
+    0 14px 30px rgba(15, 23, 42, 0.16),
+    0 2px 8px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 #FFFFFF;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  animation: dw-fl-pop-in 120ms var(--w-ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .dw-fl-ctx-menu {
+    animation: none;
+  }
+}
+.dw-fl-ctx-item {
+  width: 100%;
+  height: 27px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fl-ink-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 120ms var(--w-ease), color 120ms var(--w-ease);
+}
+.dw-fl-ctx-item:hover {
+  background: rgba(37, 99, 235, 0.10);
+  color: var(--w-accent-ink);
+}
+.dw-fl-ctx-item.is-checked {
+  font-weight: 600;
+}
+.dw-fl-ctx-item.is-danger:hover {
+  background: rgba(225, 29, 72, 0.10);
+  color: var(--w-rose-text);
+}
+.dw-fl-ctx-check {
+  width: 12px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--w-accent-ink);
+  text-align: center;
+  flex-shrink: 0;
+}
+.dw-fl-ctx-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dw-fl-ctx-hint {
+  font-size: 10px;
+  color: var(--fl-ink-muted);
+  flex-shrink: 0;
+}
+.dw-fl-ctx-sep {
+  height: 1px;
+  margin: 3px 6px;
+  background: var(--fl-hairline);
 }
 .dw-fl-seg {
   display: grid;
@@ -1943,6 +2115,7 @@ html.dw-floating-doc #root {
    Dark Mode — Pure 6-Tier Neutral Gray + Blue-on-White Accent (Synced with Main)
    ========================================================================= */
 .dw-fl-root[data-theme="dark"] {
+  --fl-tools-idle-opacity: 0.48;
   --fl-ink-primary: #F5F5F7;
   --fl-ink-secondary: #AEAEB2;
   --fl-ink-muted: #8E8E93;
@@ -2052,6 +2225,19 @@ html.dw-floating-doc #root {
   color: #F5F5F7;
 }
 
+.dw-fl-root[data-theme="dark"] .dw-fl-title-btn:hover {
+  background: rgba(44, 44, 46, 0.85);
+}
+.dw-fl-root[data-theme="dark"] .dw-fl-lock-badge {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(44, 44, 46, 0.72);
+  color: var(--fl-ink-secondary);
+}
+.dw-fl-root[data-theme="dark"] .dw-fl-lock-badge:hover {
+  background: var(--w-accent-soft);
+  border-color: var(--w-accent-border);
+  color: var(--w-accent-ink);
+}
 .dw-fl-root[data-theme="dark"] .dw-fl-ico:hover {
   background: rgba(44, 44, 46, 0.88);
   color: var(--fl-ink-primary);
@@ -2064,9 +2250,9 @@ html.dw-floating-doc #root {
 .dw-fl-root[data-theme="dark"] .dw-fl-ico.is-active:hover {
   background: rgba(10, 132, 255, 0.26);
 }
-.dw-fl-root[data-theme="dark"] .dw-fl-ico.is-return:hover {
-  background: var(--w-accent-soft);
-  color: var(--w-accent-ink);
+.dw-fl-root[data-theme="dark"] .dw-fl-ico.is-close:hover {
+  background: rgba(255, 69, 58, 0.20);
+  color: var(--w-rose-text);
 }
 
 /* Dark Task Rows, Elevated Active Card (#242426) & Recessed Controls (#18181A) */
@@ -2311,6 +2497,31 @@ html.dw-floating-doc #root {
 .dw-fl-root[data-theme="dark"] .dw-fl-pop-status {
   background: rgba(10, 132, 255, 0.18);
   color: var(--w-accent-ink);
+}
+.dw-fl-root[data-theme="dark"] .dw-fl-inline-action {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(44, 44, 46, 0.85);
+  color: var(--fl-ink-primary);
+}
+.dw-fl-root[data-theme="dark"] .dw-fl-inline-action:hover {
+  background: var(--w-accent);
+  border-color: var(--w-accent);
+  color: var(--w-accent-on);
+}
+.dw-fl-root[data-theme="dark"] .dw-fl-ctx-menu {
+  background: rgba(36, 36, 38, 0.97);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow:
+    0 14px 32px rgba(0, 0, 0, 0.52),
+    0 2px 8px rgba(0, 0, 0, 0.32);
+}
+.dw-fl-root[data-theme="dark"] .dw-fl-ctx-item:hover {
+  background: rgba(10, 132, 255, 0.18);
+  color: var(--w-accent-ink);
+}
+.dw-fl-root[data-theme="dark"] .dw-fl-ctx-item.is-danger:hover {
+  background: rgba(255, 69, 58, 0.18);
+  color: var(--w-rose-text);
 }
 .dw-fl-root[data-theme="dark"] .dw-fl-seg {
   background: rgba(17, 17, 19, 0.84);

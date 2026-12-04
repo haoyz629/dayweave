@@ -73,7 +73,7 @@
   --w-banner-accent-bg: rgba(37, 99, 235, 0.065);
   --w-banner-success-bg: rgba(16, 185, 129, 0.075);
   --w-banner-amber-bg: rgba(245, 158, 11, 0.085);
-  --w-banner-rose-bg: rgba(244, 63, 94, 0.075);
+  --w-banner-rose-bg: rgba(244, 63, 94, 0.055);
 
   --w-amber: #D97706;
   --w-amber-text: #B45309;
@@ -323,7 +323,7 @@
   --w-banner-accent-bg: rgba(10, 132, 255, 0.12);
   --w-banner-success-bg: rgba(48, 209, 88, 0.12);
   --w-banner-amber-bg: rgba(255, 159, 10, 0.13);
-  --w-banner-rose-bg: rgba(255, 69, 58, 0.13);
+  --w-banner-rose-bg: rgba(255, 69, 58, 0.065);
 
   --w-amber: #FF9F0A;
   --w-amber-text: #FFB84D;
@@ -940,27 +940,100 @@ button:focus-visible,
   border-radius: var(--w-radius-md);
   box-shadow: var(--w-shadow-float);
   padding: 6px 10px;
-  max-width: 320px;
+  max-width: min(340px, calc(100vw - 16px));
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 3px 8px;
   font-size: 12px;
-  line-height: 1.35;
+  line-height: 1.4;
   color: var(--w-text);
   white-space: normal;
-  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.dw-tooltip:has(.dw-tooltip-sub),
+.dw-tooltip:has(.dw-tooltip-rows) {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
 }
 .dw-tooltip.is-visible {
   opacity: 1;
   transform: translateY(0);
 }
 .dw-tooltip-text {
-  font-weight: 500;
+  font-weight: 600;
+  max-width: 100%;
 }
 .dw-tooltip-sub {
   color: var(--w-text-3);
-  font-size: 12px;
-  flex-shrink: 0;
+  font-size: 11.5px;
+  max-width: 100%;
+}
+.dw-tooltip-rows {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  margin-top: 2px;
+  padding-top: 5px;
+  border-top: 1px solid var(--w-border);
+}
+.dw-tooltip-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+}
+.dw-tooltip-row-label {
+  color: var(--w-text-3);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.dw-tooltip-row-value,
+.dw-tooltip-row-full {
+  color: var(--w-text-2);
+  font-size: 11.5px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dw-tooltip-row-value.is-tag {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+  font-size: 11px;
+  font-weight: 500;
+}
+.dw-tooltip-row-value.is-done {
+  color: var(--w-success-text);
+  font-weight: 500;
+}
+.dw-tooltip-row-value.is-p1,
+.dw-tooltip-row-value.is-p2 {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.dw-tooltip-row-value.is-p1 {
+  background: var(--w-prio-p1-bg);
+  color: var(--w-prio-p1-text);
+}
+.dw-tooltip-row-value.is-p2 {
+  background: var(--w-prio-p2-bg);
+  color: var(--w-prio-p2-text);
+}
+.dw-tooltip-row-value.is-note {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .tabular-nums {

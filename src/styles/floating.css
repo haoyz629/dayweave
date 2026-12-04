@@ -705,6 +705,13 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
   text-decoration: line-through;
   color: var(--fl-ink-muted);
 }
+.dw-fl-sub-item.is-done .dw-fl-sub-completion {
+  flex-basis: 100%;
+  margin-inline-start: 22px;
+  color: var(--fl-ink-muted);
+  font-size: 10px;
+  text-decoration: none;
+}
 
 .dw-fl-empty {
   padding: 20px 8px;

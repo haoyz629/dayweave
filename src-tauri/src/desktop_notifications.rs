@@ -36,9 +36,45 @@ pub fn task_reminder(
     let remaining = ((event_at.signed_duration_since(now).num_milliseconds().max(0) + 59_999) / 60_000) as u64;
     let action = if is_end { "结束" } else { "开始" };
     let timing = if remaining > 0 { format!("{remaining} 分钟后{action}") } else { format!("现在{action}") };
+    let priority_part = priority
+        .and_then(|value| match value {
+            "P1" => Some("P1"),
+            "P2" => Some("P2"),
+            "urgent" => Some("P0"),
+            "high" => Some("P1"),
+            "medium" => Some("P2"),
+            "low" => Some("P3"),
+            _ => None,
+        })
+        .map(|value| format!(" · {value}"))
+        .unwrap_or_default();
+    let tags_part = if tags.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", tags.join("、"))
+    };
+    let notes = task_notes.map(str::trim).filter(|value| !value.is_empty());
+    let body = if block_id.starts_with("subtask:") {
+        let meta = format!(
+            "{timing} · {}–{}{priority_part}{tags_part}",
+            starts_at.format("%H:%M"),
+            ends_at.format("%H:%M"),
+        );
+        match notes {
+            Some(parent) => format!("{meta}\n子任务 · {parent}"),
+            None => meta,
+        }
+    } else {
+        format!(
+            "{timing} · {}–{}{}{priority_part}{tags_part}",
+            starts_at.format("%H:%M"),
+            ends_at.format("%H:%M"),
+            notes.map(|value| format!(" · {value}")).unwrap_or_default(),
+        )
+    };
     Ok((
         task_title.to_string(),
-        format!("{timing} · {}–{}{}{}{}", starts_at.format("%H:%M"), ends_at.format("%H:%M"), task_notes.filter(|value| !value.trim().is_empty()).map(|value| format!(" · {value}")).unwrap_or_default(), priority.and_then(|value| match value { "P1" => Some("P1"), "P2" => Some("P2"), "urgent" => Some("P0"), "high" => Some("P1"), "medium" => Some("P2"), "low" => Some("P3"), _ => None }).map(|value| format!(" · {value}")).unwrap_or_default(), if tags.is_empty() { String::new() } else { format!(" · {}", tags.join("、")) }),
+        body,
         ReminderTarget { date: starts_at.format("%Y-%m-%d").to_string(), block_id: block_id.into(), task_id: task_id.into() },
     ))
 }
@@ -127,9 +163,12 @@ mod windows {
         let _identity = app.try_state::<NotificationIdentity>()
             .ok_or_else(|| "今序的 Windows 通知尚未就绪，请重新启动应用后重试".to_string())?;
         let activated_app = app.clone();
-        let mut toast = Toast::new(&app.config().identifier)
-            .title(title)
-            .text1(body);
+        let mut toast = Toast::new(&app.config().identifier).title(title);
+        if let Some((line1, line2)) = body.split_once('\n') {
+            toast = toast.text1(line1).text2(line2);
+        } else {
+            toast = toast.text1(body);
+        }
         for (label, action) in toast_buttons(reminder.as_ref(), is_snoozed) {
             toast = toast.add_button(label, action);
         }

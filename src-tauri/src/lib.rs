@@ -17,7 +17,7 @@ use std::{fs, sync::Mutex, thread, time::Duration};
 use database::{
     Database, DraftDto, DraftInput, RecurringOccurrenceDto, RecurringOccurrenceStateInput,
     RecurringRuleDto, RecurringRuleInput, RescheduleRecurringOccurrenceInput,
-    RescheduleRecurringResultDto, TagDto, TaskBlockNotificationDto, TaskDto, TaskInput,
+    RescheduleRecurringResultDto, SubtaskSchedule, TagDto, TaskBlockNotificationDto, TaskDto, TaskInput,
     WorkspaceSnapshotDto,
 };
 use floating_window::FloatingStateDto;
@@ -159,6 +159,28 @@ fn update_task(
     input: TaskInput,
 ) -> Result<TaskDto, String> {
     with_database_emit(&app, &state, |db| db.update_task(&task_id, input))
+}
+
+#[tauri::command]
+fn set_subtask_done(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+    subtask_id: String,
+    done: bool,
+) -> Result<TaskDto, String> {
+    with_database_emit(&app, &state, |db| db.set_subtask_done(&task_id, &subtask_id, done))
+}
+
+#[tauri::command]
+fn set_subtask_schedule(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+    subtask_id: String,
+    schedule: Option<SubtaskSchedule>,
+) -> Result<TaskDto, String> {
+    with_database_emit(&app, &state, |db| db.set_subtask_schedule(&task_id, &subtask_id, schedule))
 }
 
 #[tauri::command]
@@ -860,6 +882,8 @@ pub fn run() {
             delete_tag,
             create_task,
             update_task,
+            set_subtask_done,
+            set_subtask_schedule,
             soft_delete_task,
             restore_task,
             purge_task,

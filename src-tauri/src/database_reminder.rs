@@ -29,17 +29,37 @@ pub const MIGRATION: &str = r#"
 "#;
 
 impl Database {
+    fn reminder_subtask_id(block_id: &str) -> Option<&str> {
+        block_id.strip_prefix("subtask:")
+    }
+
     fn reminder_task_is_current(
         connection: &rusqlite::Connection,
         reminder: &TaskBlockNotificationDto,
     ) -> AppResult<bool> {
-        let row: Option<(String, i64, i64, String)> = connection
-            .query_row(
-                "SELECT date, start_min, duration, updated_at FROM tasks WHERE id = ?1 AND mode = 'timeline' AND done = 0 AND deleted_at IS NULL",
-                [&reminder.task_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()?;
+        let row: Option<(String, i64, i64, String)> =
+            if let Some(sub_id) = Self::reminder_subtask_id(&reminder.block_id) {
+                connection
+                    .query_row(
+                        "SELECT s.scheduled_date, s.scheduled_start_min, s.scheduled_duration, t.updated_at
+                         FROM task_subtasks s
+                         JOIN tasks t ON t.id = s.task_id
+                         WHERE t.id = ?1 AND s.id = ?2 AND t.mode = 'flex' AND t.deleted_at IS NULL
+                           AND s.done = 0 AND s.scheduled_date IS NOT NULL
+                           AND s.scheduled_start_min IS NOT NULL AND s.scheduled_duration IS NOT NULL",
+                        params![&reminder.task_id, sub_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .optional()?
+            } else {
+                connection
+                    .query_row(
+                        "SELECT date, start_min, duration, updated_at FROM tasks WHERE id = ?1 AND mode = 'timeline' AND done = 0 AND deleted_at IS NULL",
+                        [&reminder.task_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .optional()?
+            };
         let Some((date, start_min, duration, updated_at)) = row else {
             return Ok(false);
         };
@@ -63,12 +83,20 @@ impl Database {
         let window_secs = lead_minutes * 60;
 
         let mut stmt = self.connection.prepare(
-            "SELECT t.id, t.title, t.note, t.priority, COALESCE(tg.name, ''), t.date, t.start_min, t.duration, t.updated_at
+            "SELECT t.id, t.id, t.title, t.note, t.priority, COALESCE(tg.name, ''), t.date, t.start_min, t.duration, t.updated_at
              FROM tasks t
              LEFT JOIN tags tg ON tg.id = t.tag_id
-             WHERE t.mode = 'timeline' AND t.done = 0 AND t.deleted_at IS NULL AND t.date = ?1",
+             WHERE t.mode = 'timeline' AND t.done = 0 AND t.deleted_at IS NULL AND t.date = ?1
+             UNION ALL
+             SELECT 'subtask:' || s.id, t.id, s.text, '所属任务：' || t.title, t.priority, COALESCE(tg.name, ''),
+                    s.scheduled_date, s.scheduled_start_min, s.scheduled_duration, t.updated_at
+             FROM task_subtasks s
+             JOIN tasks t ON t.id = s.task_id
+             LEFT JOIN tags tg ON tg.id = t.tag_id
+             WHERE t.mode = 'flex' AND t.deleted_at IS NULL AND s.done = 0
+               AND s.scheduled_date = ?1 AND s.scheduled_start_min IS NOT NULL AND s.scheduled_duration IS NOT NULL",
         )?;
-        let candidates: Vec<(String, String, String, String, String, String, i64, i64, String)> = stmt
+        let candidates: Vec<(String, String, String, String, String, String, String, i64, i64, String)> = stmt
             .query_map([&today], |r| {
                 Ok((
                     r.get(0)?,
@@ -80,13 +108,14 @@ impl Database {
                     r.get(6)?,
                     r.get(7)?,
                     r.get(8)?,
+                    r.get(9)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         drop(stmt);
 
         let mut due = Vec::new();
-        for (id, title, note, priority, tag_name, date, start_min, duration, updated_at) in candidates {
+        for (block_id, task_id, title, note, priority, tag_name, date, start_min, duration, updated_at) in candidates {
             let starts_at = minutes_to_rfc3339(&date, start_min)?;
             let ends_at = minutes_to_rfc3339(&date, (start_min + duration).min(24 * 60))?;
             let start_dt = DateTime::parse_from_rfc3339(&starts_at)
@@ -109,7 +138,7 @@ impl Database {
                 if diff <= window_secs && diff >= -60 {
                     let key = format!(
                         "{}:{}:{}:{}",
-                        id,
+                        block_id,
                         if is_end { "end" } else { "start" },
                         event_str,
                         updated_at
@@ -120,8 +149,8 @@ impl Database {
                     )?;
                     if inserted == 1 {
                         due.push(TaskBlockNotificationDto {
-                            block_id: id.clone(),
-                            task_id: id.clone(),
+                            block_id: block_id.clone(),
+                            task_id: task_id.clone(),
                             task_title: title.clone(),
                             task_notes: if note.trim().is_empty() { None } else { Some(note.clone()) },
                             task_priority: if priority.is_empty() { None } else { Some(priority.clone()) },
@@ -146,9 +175,23 @@ impl Database {
         if !reminder.is_end || !Self::reminder_task_is_current(&self.connection, reminder)? {
             return Ok(false);
         }
+        let now = crate::domain::now_rfc3339();
+        if let Some(sub_id) = Self::reminder_subtask_id(&reminder.block_id) {
+            let tx = self.connection.transaction()?;
+            let changed = tx.execute(
+                "UPDATE task_subtasks SET done = 1, completed_at = ?3 WHERE task_id = ?1 AND id = ?2 AND done = 0",
+                params![reminder.task_id, sub_id, now],
+            )?;
+            if changed == 1 {
+                tx.execute("UPDATE tasks SET updated_at = ?2 WHERE id = ?1", params![reminder.task_id, now])?;
+                tx.commit()?;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
         let changed = self.connection.execute(
             "UPDATE tasks SET done = 1, updated_at = ?2 WHERE id = ?1 AND done = 0 AND deleted_at IS NULL",
-            params![reminder.task_id, crate::domain::now_rfc3339()],
+            params![reminder.task_id, now],
         )?;
         Ok(changed == 1)
     }
@@ -163,7 +206,7 @@ impl Database {
         }
         let key = format!(
             "{}:{}:{}",
-            reminder.task_id,
+            reminder.block_id,
             if reminder.is_end { "end" } else { "start" },
             reminder.event_at
         );
@@ -209,5 +252,75 @@ impl Database {
         }
         transaction.commit()?;
         Ok(claimed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Timelike;
+
+    use super::*;
+    use crate::database::{SubtaskInput, SubtaskSchedule, TaskInput};
+
+    #[test]
+    fn scheduled_subtask_reminder_claims_snoozes_and_completes_subtask() {
+        let mut db = Database::in_memory().unwrap();
+        let now = shanghai_now();
+        let today = now.format("%Y-%m-%d").to_string();
+        let now_min = (now.hour() * 60 + now.minute()) as i64;
+        // Pick a valid 5-minute aligned block whose start and end are both ahead of now (within lead window).
+        let start_min = (((now_min + 4) / 5) * 5).min(1410);
+        let duration = 20;
+        let parent = db
+            .create_task(
+                TaskInput {
+                    title: "年度规划".into(),
+                    note: String::new(),
+                    mode: "flex".into(),
+                    tag_id: String::new(),
+                    priority: "P1".into(),
+                    done: false,
+                    date: today.clone(),
+                    start_min: 540,
+                    duration: 60,
+                    date_start: today.clone(),
+                    date_end: today.clone(),
+                    changed_subtask_done_ids: None,
+                    clear_conflicting_subtask_schedules: false,
+                    subtasks: vec![SubtaskInput {
+                        id: Some("sub-rem".into()),
+                        text: "对齐指标".into(),
+                        done: false,
+                    }],
+                },
+                None,
+            )
+            .unwrap();
+        let saved = db
+            .set_subtask_schedule(
+                &parent.id,
+                "sub-rem",
+                Some(SubtaskSchedule {
+                    date: today.clone(),
+                    start_min,
+                    duration,
+                }),
+            )
+            .unwrap();
+
+        let due = db.claim_due_task_block_notifications(35).unwrap();
+        let start_rem = due.iter().find(|r| r.block_id == "subtask:sub-rem" && !r.is_end).unwrap();
+        let end_rem = due.iter().find(|r| r.block_id == "subtask:sub-rem" && r.is_end).unwrap();
+        assert_eq!(start_rem.task_id, parent.id);
+        assert_eq!(start_rem.task_title, "对齐指标");
+        assert_eq!(start_rem.task_notes.as_deref(), Some("所属任务：年度规划"));
+        assert!(db.snooze_task_block_reminder(start_rem, &now.to_rfc3339()).unwrap());
+        assert!(db.complete_task_block_reminder(end_rem).unwrap());
+
+        let after = db.list_tasks(false).unwrap().into_iter().find(|t| t.id == parent.id).unwrap();
+        assert!(!after.done);
+        assert!(after.subtasks[0].done);
+        assert!(after.subtasks[0].completed_at.is_some());
+        assert_eq!(saved.subtasks[0].schedule, after.subtasks[0].schedule);
     }
 }

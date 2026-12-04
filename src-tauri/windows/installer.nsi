@@ -212,25 +212,50 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !insertmacro MULTIUSER_PAGE_INSTALLMODE
 !endif
 
-; 3. Custom page to ask user if he wants to reinstall/uninstall
-;    only if a previous installation was detected
-!include "pages\reinstall.nsh"
-Page custom DayweavePageReinstall PageLeaveReinstall
+; 3. Existing-installation handling:
+;    - Upgrading an existing NSIS install skips straight to Install Options for direct in-place upgrade
+;    - Same-version reinstall offers Repair/Reinstall vs Uninstall
+;    - Downgrading (or migrating from WiX) asks to uninstall the existing version first
+Page custom DayweavePageReinstall DayweaveLeaveReinstall
 
 ; 4. Install options page: install directory + Desktop & Start Menu shortcut checkboxes
 Page custom PageInstallOptions PageLeaveInstallOptions
 
-; 5. Installation progress page
+; 5. Installation progress page (fitted to the compacted dialog container)
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW DayweaveFitInstFiles
 !insertmacro MUI_PAGE_INSTFILES
 
 ; 6. Full-width Finish page (no sidebar, no duplicate logos)
 Page custom PageFinish PageLeaveFinish
 
-; User choices captured on InstallOptions / Finish pages
+; User choices captured on Reinstall / InstallOptions / Finish pages
 Var DayweaveCreateDesktop
 Var DayweaveCreateStartMenu
 Var DayweaveRunAfterInstall
+Var DayweaveUpgradeMode
+Var DayweaveReinstallChoice
+Var DayweaveReinstallPageShown
 
+; Kept for Tauri's generated language files (SimpChinese.nsh / English.nsh) which interpolate `$ExistingVersionKind`
+Var ExistingVersionKind
+
+; WiX lookup & uninstall state
+Var WixSearchIndex
+Var WixSearchKey
+Var WixDisplayName
+Var WixPublisher
+Var WixUninstallString
+Var WixMsiexecOffset
+Var WixSearchResult
+Var ExistingUninstallKeyValue
+Var ExistingUninstallString
+Var UninstallCommand
+Var UninstallExitCode
+
+Var DayweaveReinstDialog
+Var DayweaveReinstLead
+Var DayweaveReinstRadio1
+Var DayweaveReinstRadio2
 Var DayweaveOptsDialog
 Var DayweaveOptsLead
 Var DayweaveDirGroup
@@ -245,9 +270,227 @@ Var DayweaveFinishDialog
 Var DayweaveFinishLead
 Var DayweaveRunCheck
 
+; Looks for a previous WiX installation and sets `$WixSearchResult` to its uninstall registry key.
+Function FindWixInstall
+  StrCpy $WixSearchResult ""
+  StrCpy $WixSearchIndex 0
+  wix_loop:
+    EnumRegKey $WixSearchKey HKLM "${WINDOWSUNINSTKEY}" $WixSearchIndex
+    StrCmp $WixSearchKey "" wix_loop_done
+    IntOp $WixSearchIndex $WixSearchIndex + 1
+    ReadRegStr $WixDisplayName HKLM "${WINDOWSUNINSTKEY}\$WixSearchKey" "DisplayName"
+    ReadRegStr $WixPublisher HKLM "${WINDOWSUNINSTKEY}\$WixSearchKey" "Publisher"
+    StrCmp "$WixDisplayName$WixPublisher" "${PRODUCTNAME}${MANUFACTURER}" 0 wix_loop
+    ReadRegStr $WixUninstallString HKLM "${WINDOWSUNINSTKEY}\$WixSearchKey" "UninstallString"
+    ${StrCase} $WixUninstallString $WixUninstallString "L"
+    ${StrLoc} $WixMsiexecOffset $WixUninstallString "msiexec" ">"
+    StrCmp $WixMsiexecOffset 0 0 wix_loop_done
+    StrCpy $WixSearchResult "${WINDOWSUNINSTKEY}\$WixSearchKey"
+  wix_loop_done:
+FunctionEnd
+
+Function DayweaveOnReinstRadioClick
+  Push $0
+  ${NSD_GetState} $DayweaveReinstRadio1 $0
+  ${If} $0 = ${BST_CHECKED}
+    StrCpy $DayweaveReinstallChoice 1
+  ${Else}
+    StrCpy $DayweaveReinstallChoice 2
+  ${EndIf}
+  Pop $0
+FunctionEnd
+
 Function DayweavePageReinstall
+  StrCpy $DayweaveUpgradeMode 0
+  StrCpy $DayweaveReinstallPageShown 0
+  StrCpy $WixUninstallKey ""
+  StrCpy $ExistingVersion ""
+  StrCpy $ExistingVersionKind "$(older)"
+  StrCpy $VersionCompareResult ""
+  StrCpy $DayweaveReinstRadio1 0
+  StrCpy $DayweaveReinstRadio2 0
+
+  Call FindWixInstall
+  ${If} $WixSearchResult != ""
+    StrCpy $WixUninstallKey "$WixSearchResult"
+    ReadRegStr $ExistingVersion HKLM "$WixUninstallKey" "DisplayVersion"
+  ${Else}
+    ReadRegStr $ExistingUninstallKeyValue SHCTX "${UNINSTKEY}" ""
+    ReadRegStr $ExistingUninstallString SHCTX "${UNINSTKEY}" "UninstallString"
+    ${If} "$ExistingUninstallKeyValue$ExistingUninstallString" == ""
+      Abort
+    ${EndIf}
+    ReadRegStr $ExistingVersion SHCTX "${UNINSTKEY}" "DisplayVersion"
+  ${EndIf}
+
+  ${If} $ExistingVersion == ""
+    StrCpy $ExistingVersionKind "$(unknown)"
+  ${EndIf}
+
+  nsis_tauri_utils::SemverCompare "${VERSION}" $ExistingVersion
+  Pop $VersionCompareResult
+
+  ; Direct in-place upgrade for NSIS installs when installing a newer version:
+  ; no extra uninstall choice screen and no separate uninstaller popup.
+  ${If} $WixUninstallKey == ""
+  ${AndIf} $VersionCompareResult = 1
+    StrCpy $DayweaveUpgradeMode 1
+    Abort
+  ${EndIf}
+
+  ; Passive or update mode never shows interactive choice UI.
+  ${If} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+    ${If} $WixUninstallKey != ""
+      Call DayweaveLeaveReinstall
+    ${EndIf}
+    Abort
+  ${EndIf}
+
+  ${If} $VersionCompareResult <> 0
+  ${AndIf} $VersionCompareResult <> -1
+  ${AndIf} $WixUninstallKey == ""
+    Abort
+  ${EndIf}
+
+  StrCpy $DayweaveReinstallPageShown 1
   SendMessage $mui.Button.Next ${WM_SETTEXT} 0 "STR:$(^NextBtn)"
-  Call PageReinstall
+
+  nsDialogs::Create 1018
+  Pop $DayweaveReinstDialog
+  ${If} $DayweaveReinstDialog == error
+    Abort
+  ${EndIf}
+  ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
+
+  ${If} $WixUninstallKey != ""
+    !insertmacro MUI_HEADER_TEXT "$(DayweaveMaintTitle)" "$(DayweaveDowngradeSubtitle)"
+    ${NSD_CreateLabel} 0 0 100% 30u "$(DayweaveDowngradeLeadPrefix)$ExistingVersion$(DayweaveDowngradeLeadMid)${VERSION}$(DayweaveDowngradeLeadSuffix)"
+    Pop $DayweaveReinstLead
+    ${NSD_CreateRadioButton} 10u 40u -10u 14u "$(DayweaveDowngradeUninstall)"
+    Pop $DayweaveReinstRadio1
+    ${NSD_Check} $DayweaveReinstRadio1
+    StrCpy $DayweaveReinstallChoice 1
+  ${ElseIf} $VersionCompareResult = 0
+    !insertmacro MUI_HEADER_TEXT "$(DayweaveMaintTitle)" "$(DayweaveMaintSubtitle)"
+    ${NSD_CreateLabel} 0 0 100% 24u "$(DayweaveMaintLeadPrefix)${VERSION}$(DayweaveMaintLeadSuffix)"
+    Pop $DayweaveReinstLead
+
+    ${NSD_CreateRadioButton} 10u 34u -10u 14u "$(DayweaveMaintReinstall)"
+    Pop $DayweaveReinstRadio1
+    ${NSD_OnClick} $DayweaveReinstRadio1 DayweaveOnReinstRadioClick
+
+    ${NSD_CreateRadioButton} 10u 54u -10u 14u "$(DayweaveMaintUninstall)"
+    Pop $DayweaveReinstRadio2
+    ${NSD_OnClick} $DayweaveReinstRadio2 DayweaveOnReinstRadioClick
+
+    ${If} $DayweaveReinstallChoice <> 2
+      ${NSD_Check} $DayweaveReinstRadio1
+      StrCpy $DayweaveReinstallChoice 1
+    ${Else}
+      ${NSD_Check} $DayweaveReinstRadio2
+    ${EndIf}
+  ${Else}
+    ; Downgrading ($VersionCompareResult = -1)
+    !insertmacro MUI_HEADER_TEXT "$(DayweaveDowngradeTitle)" "$(DayweaveDowngradeSubtitle)"
+    ${NSD_CreateLabel} 0 0 100% 32u "$(DayweaveDowngradeLeadPrefix)$ExistingVersion$(DayweaveDowngradeLeadMid)${VERSION}$(DayweaveDowngradeLeadSuffix)"
+    Pop $DayweaveReinstLead
+
+    ${NSD_CreateRadioButton} 10u 42u -10u 14u "$(DayweaveDowngradeUninstall)"
+    Pop $DayweaveReinstRadio1
+    ${NSD_OnClick} $DayweaveReinstRadio1 DayweaveOnReinstRadioClick
+
+    !if "${ALLOWDOWNGRADES}" == "true"
+      ${NSD_CreateRadioButton} 10u 62u -10u 14u "$(DayweaveDowngradeKeep)"
+      Pop $DayweaveReinstRadio2
+      ${NSD_OnClick} $DayweaveReinstRadio2 DayweaveOnReinstRadioClick
+      ${If} $DayweaveReinstallChoice <> 2
+        ${NSD_Check} $DayweaveReinstRadio1
+        StrCpy $DayweaveReinstallChoice 1
+      ${Else}
+        ${NSD_Check} $DayweaveReinstRadio2
+      ${EndIf}
+    !else
+      ${NSD_Check} $DayweaveReinstRadio1
+      StrCpy $DayweaveReinstallChoice 1
+    !endif
+  ${EndIf}
+
+  ${NSD_SetFocus} $DayweaveReinstRadio1
+  nsDialogs::Show
+FunctionEnd
+
+Function DayweaveLeaveReinstall
+  ; Migrating from WiX always uninstalls first
+  ${If} $WixUninstallKey != ""
+    Goto dayweave_reinst_uninstall
+  ${EndIf}
+
+  ${If} $VersionCompareResult = 0
+    ${If} $DayweaveReinstallChoice = 1
+      Goto dayweave_reinst_done
+    ${Else}
+      Goto dayweave_reinst_uninstall
+    ${EndIf}
+  ${ElseIf} $VersionCompareResult = -1
+    !if "${ALLOWDOWNGRADES}" == "true"
+      ${If} $DayweaveReinstallChoice = 2
+        Goto dayweave_reinst_done
+      ${EndIf}
+    !endif
+    Goto dayweave_reinst_uninstall
+  ${Else}
+    Goto dayweave_reinst_done
+  ${EndIf}
+
+  dayweave_reinst_uninstall:
+    HideWindow
+    ClearErrors
+
+    ${If} $WixUninstallKey != ""
+      ReadRegStr $UninstallCommand HKLM "$WixUninstallKey" "UninstallString"
+      ExecWait '$UninstallCommand' $UninstallExitCode
+    ${Else}
+      ReadRegStr $PreviousInstallDir SHCTX "${MANUPRODUCTKEY}" ""
+      ReadRegStr $UninstallCommand SHCTX "${UNINSTKEY}" "UninstallString"
+      ${IfThen} $UpdateMode = 1 ${|} StrCpy $UninstallCommand "$UninstallCommand /UPDATE" ${|}
+      ${IfThen} $PassiveMode = 1 ${|} StrCpy $UninstallCommand "$UninstallCommand /P" ${|}
+      StrCpy $UninstallCommand "$UninstallCommand _?=$PreviousInstallDir"
+      ExecWait '$UninstallCommand' $UninstallExitCode
+    ${EndIf}
+
+    BringToFront
+
+    ${IfThen} ${Errors} ${|} StrCpy $UninstallExitCode 2 ${|}
+
+    ${If} $UninstallExitCode <> 0
+    ${OrIf} ${FileExists} "$PreviousInstallDir\${MAINBINARYNAME}.exe"
+      ${If} $WixUninstallKey != ""
+      ${AndIf} $UninstallExitCode = 1602
+        Abort
+      ${EndIf}
+      ${If} $UninstallExitCode = 1
+        Abort
+      ${EndIf}
+      MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
+      Abort
+    ${EndIf}
+
+    ${If} $WixUninstallKey == ""
+    ${AndIf} $PreviousInstallDir != ""
+      Delete "$PreviousInstallDir\uninstall.exe"
+      RMDir "$PreviousInstallDir"
+    ${EndIf}
+
+    ; On same-version maintenance, choosing Uninstall ends after uninstalling cleanly.
+    ${If} $WixUninstallKey == ""
+    ${AndIf} $VersionCompareResult = 0
+    ${AndIf} $DayweaveReinstallChoice = 2
+      StrCpy $DayweaveInstallFinished 1
+      Quit
+    ${EndIf}
+
+  dayweave_reinst_done:
 FunctionEnd
 
 Function DayweaveUpdateAvailSpace
@@ -333,8 +576,19 @@ Function PageInstallOptions
     Abort
   ${EndIf}
 
-  !insertmacro MUI_HEADER_TEXT "$(DayweaveSetupTitle)" "$(DayweaveSetupSubtitle)"
-  SendMessage $mui.Button.Next ${WM_SETTEXT} 0 "STR:$(DayweaveInstallBtn)"
+  ${If} $DayweaveReinstallPageShown = 1
+    ShowWindow $mui.Button.Back ${SW_SHOW}
+  ${Else}
+    ShowWindow $mui.Button.Back ${SW_HIDE}
+  ${EndIf}
+
+  ${If} $DayweaveUpgradeMode = 1
+    !insertmacro MUI_HEADER_TEXT "$(DayweaveUpgradeTitle)" "$(DayweaveUpgradeSubtitle)"
+    SendMessage $mui.Button.Next ${WM_SETTEXT} 0 "STR:$(DayweaveUpgradeBtn)"
+  ${Else}
+    !insertmacro MUI_HEADER_TEXT "$(DayweaveSetupTitle)" "$(DayweaveSetupSubtitle)"
+    SendMessage $mui.Button.Next ${WM_SETTEXT} 0 "STR:$(DayweaveInstallBtn)"
+  ${EndIf}
 
   nsDialogs::Create 1018
   Pop $DayweaveOptsDialog
@@ -343,7 +597,12 @@ Function PageInstallOptions
   ${EndIf}
   ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
 
-  ${NSD_CreateLabel} 0 0 100% 19u "$(DayweaveSetupLead)"
+  ${If} $DayweaveUpgradeMode = 1
+  ${AndIf} $ExistingVersion != ""
+    ${NSD_CreateLabel} 0 0 100% 20u "$(DayweaveUpgradeLeadPrefix)$ExistingVersion$(DayweaveUpgradeLeadMid)${VERSION}$(DayweaveUpgradeLeadSuffix)"
+  ${Else}
+    ${NSD_CreateLabel} 0 0 100% 20u "$(DayweaveSetupLead)"
+  ${EndIf}
   Pop $DayweaveOptsLead
 
   ${NSD_CreateGroupBox} 0 22u 100% 48u "$(DayweaveDirGroupTitle)"
@@ -461,15 +720,64 @@ Function RunMainBinary
 FunctionEnd
 
 ; Uninstaller Pages
-; 1. Confirm uninstall page
-!include "pages\uninstall-confirm.nsh"
-!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
-!define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
-!define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
-!insertmacro MUI_UNPAGE_CONFIRM
+; 1. Custom responsive Confirm uninstall page (fits compacted 1018 container cleanly)
+Var DeleteAppDataCheckboxState
+Var DayweaveUninstDialog
+Var DayweaveUninstLead
+Var DayweaveUninstDirGroup
+Var DayweaveUninstDirEdit
+Var DayweaveDeleteDataCheck
 
-; 2. Uninstalling Page
+UninstPage custom un.PageUninstallConfirm un.PageLeaveUninstallConfirm
+
+; 2. Uninstalling Page (fitted to compacted 1018 container)
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.DayweaveFitInstFiles
 !insertmacro MUI_UNPAGE_INSTFILES
+
+Function un.PageUninstallConfirm
+  ${If} $PassiveMode = 1
+    Abort
+  ${EndIf}
+
+  !insertmacro MUI_HEADER_TEXT "$(DayweaveUninstallTitle)" "$(DayweaveUninstallSubtitle)"
+  SendMessage $mui.Button.Next ${WM_SETTEXT} 0 "STR:$(DayweaveUninstallBtn)"
+
+  nsDialogs::Create 1018
+  Pop $DayweaveUninstDialog
+  ${If} $DayweaveUninstDialog == error
+    Abort
+  ${EndIf}
+  ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
+
+  ${NSD_CreateLabel} 0 0 100% 22u "$(DayweaveUninstallLead)"
+  Pop $DayweaveUninstLead
+
+  ${NSD_CreateGroupBox} 0 26u 100% 36u "$(DayweaveUninstallDirGroup)"
+  Pop $DayweaveUninstDirGroup
+
+  ${NSD_CreateText} 9u 40u -18u 14u "$INSTDIR"
+  Pop $DayweaveUninstDirEdit
+  SendMessage $DayweaveUninstDirEdit ${EM_SETREADONLY} 1 0
+
+  ${NSD_CreateCheckbox} 0 72u 100% 14u "$(DayweaveDeleteDataCheck)"
+  Pop $DayweaveDeleteDataCheck
+  ${If} $DeleteAppDataCheckboxState = 1
+    ${NSD_Check} $DayweaveDeleteDataCheck
+  ${EndIf}
+
+  nsDialogs::Show
+FunctionEnd
+
+Function un.PageLeaveUninstallConfirm
+  Push $0
+  ${NSD_GetState} $DayweaveDeleteDataCheck $0
+  ${If} $0 = ${BST_CHECKED}
+    StrCpy $DeleteAppDataCheckboxState 1
+  ${Else}
+    StrCpy $DeleteAppDataCheckboxState 0
+  ${EndIf}
+  Pop $0
+FunctionEnd
 
 ;Languages
 ; PageReinstall reads the misspelled `choowHowToInstall` as a fallback, and makensis warns
@@ -585,12 +893,19 @@ Var InstalledFileCount
 Var InstalledDirCount
 
 Section Install
+  ; Capture previous install directory before overwriting registry, to clean up on folder relocation
+  ReadRegStr $PreviousInstallDir SHCTX "${MANUPRODUCTKEY}" ""
+
   SetOutPath $INSTDIR
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
     !insertmacro NSIS_HOOK_PREINSTALL
   !endif
 
+  ${If} $PreviousInstallDir != ""
+  ${AndIf} $PreviousInstallDir != $INSTDIR
+    !insertmacro CheckIfAppIsRunning "$PreviousInstallDir\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  ${EndIf}
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
   ; Copy main executable
@@ -685,6 +1000,48 @@ Section Install
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
+  ; If user upgraded into a different folder, remove old binaries from the previous folder safely
+  ; (non-recursive RMDir only removes the folder if completely empty) and update existing autostart/shortcuts.
+  ${If} $PreviousInstallDir != ""
+    Push $0
+    Push $1
+    StrLen $0 $PreviousInstallDir
+    ${If} $0 > 3
+      StrCpy $1 $PreviousInstallDir 1 -1
+      ${If} $1 == "\"
+        IntOp $0 $0 - 1
+        StrCpy $PreviousInstallDir $PreviousInstallDir $0
+      ${EndIf}
+    ${EndIf}
+    ${If} $PreviousInstallDir != $INSTDIR
+      Delete "$PreviousInstallDir\${MAINBINARYNAME}.exe"
+      Delete "$PreviousInstallDir\uninstall.exe"
+      RMDir "$PreviousInstallDir"
+
+      !insertmacro IsShortcutTarget "$DESKTOP\${PRODUCTNAME}.lnk" "$PreviousInstallDir\${MAINBINARYNAME}.exe"
+      Pop $ShortcutTargetMatches
+      ${If} $ShortcutTargetMatches = 1
+        !insertmacro SetShortcutTarget "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+      ${EndIf}
+
+      !insertmacro IsShortcutTarget "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$PreviousInstallDir\${MAINBINARYNAME}.exe"
+      Pop $ShortcutTargetMatches
+      ${If} $ShortcutTargetMatches = 1
+        !insertmacro SetShortcutTarget "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+      ${EndIf}
+
+      ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${DAYWEAVE_STARTUP_NAME}"
+      ${If} $0 == '$\"$PreviousInstallDir\${MAINBINARYNAME}.exe$\" '
+      ${OrIf} $0 == '$\"$PreviousInstallDir\${MAINBINARYNAME}.exe$\"'
+      ${OrIf} $0 == "$PreviousInstallDir\${MAINBINARYNAME}.exe "
+      ${OrIf} $0 == "$PreviousInstallDir\${MAINBINARYNAME}.exe"
+        WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${DAYWEAVE_STARTUP_NAME}" '$\"$INSTDIR\${MAINBINARYNAME}.exe$\" '
+      ${EndIf}
+    ${EndIf}
+    Pop $1
+    Pop $0
+  ${EndIf}
+
   ; Advance automatically to Finish when installation succeeds; errors still stay on the log page.
   SetAutoClose true
 SectionEnd
@@ -713,7 +1070,9 @@ Function un.onInit
     !insertmacro MULTIUSER_UNINIT
   !endif
 
-  !insertmacro MUI_UNGETLANGUAGE
+  !if "${DISPLAYLANGUAGESELECTOR}" == "true"
+    !insertmacro MUI_UNGETLANGUAGE
+  !endif
 
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
@@ -886,13 +1245,6 @@ Function RestorePreviousInstallLocation
     StrCpy $INSTDIR $PreviousInstallDir
 FunctionEnd
 
-Function Skip
-  Abort
-FunctionEnd
-
 Function SkipIfPassive
-  ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
-FunctionEnd
-Function un.SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
 FunctionEnd

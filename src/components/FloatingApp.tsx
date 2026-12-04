@@ -37,12 +37,15 @@ import {
   setFloatingView,
   setFloatingVisible,
   setRecurringOccurrenceState,
+  setSubtaskDone,
+  setSubtaskSchedule,
   syncMainWindowTheme,
   undockFloatingWindow,
   updateFloatingDrag,
   updateFloatingResize,
   updateTask,
 } from "../tauri";
+import { subtaskCompletionLabel } from "../utils/subtaskSchedule";
 import type { FloatingResizeEdge } from "../tauri";
 import { DEFAULT_FLOATING_STATE, DEFAULT_SETTINGS, parseSettingsMap, resolveTimedDuration, TAG_COLOR_CSS } from "../types/dayweave";
 import type {
@@ -55,6 +58,7 @@ import type {
   Priority,
   RecurringOccurrence,
   ResolvedTheme,
+  Subtask,
   Tag,
   TagColor,
   Task,
@@ -92,14 +96,14 @@ import { formatUpcomingSchedule, formatUpcomingWhen, selectUpcomingTasks } from 
 import { buildFloatingOccurrenceRanges, mergeFloatingOccurrences } from "../utils/floatingOccurrenceRanges";
 import { SortableSubtasks } from "./SortableSubtasks";
 import { ThemeModeIcon } from "./ThemeModeIcon";
-import { tip, TooltipHost } from "./TooltipHost";
+import { taskTip, tip, TooltipHost } from "./TooltipHost";
 
 const WEEKDAY_TINY = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 const BOARD_SPAN_HEIGHT = 16;
 const BOARD_SPAN_GAP = 2;
 
 interface DayEntry {
-  kind: "task" | "occurrence";
+  kind: "task" | "occurrence" | "subtask";
   id: string;
   title: string;
   mode: "timeline" | "flex";
@@ -109,10 +113,37 @@ interface DayEntry {
   tagId: string;
   done: boolean;
   task?: Task;
+  subtask?: Subtask;
+  parentTitle?: string;
   occ?: RecurringOccurrence;
 }
 
-function toTaskInput(task: Task): TaskInput {
+function scheduledSubtaskEntries(tasks: Task[], dateStr: string): DayEntry[] {
+  const entries: DayEntry[] = [];
+  for (const t of tasks) {
+    if (t.mode !== "flex" || t.deletedAt) continue;
+    for (const sub of t.subtasks) {
+      if (sub.schedule?.date !== dateStr) continue;
+      entries.push({
+        kind: "subtask",
+        id: `subtask:${t.id}:${sub.id}`,
+        title: sub.text,
+        mode: "timeline",
+        startMin: sub.schedule.startMin,
+        duration: sub.schedule.duration,
+        priority: t.priority,
+        tagId: t.tagId,
+        done: sub.done,
+        task: t,
+        subtask: sub,
+        parentTitle: t.title,
+      });
+    }
+  }
+  return entries;
+}
+
+function toTaskInput(task: Task, changedSubtaskDoneIds: string[] = []): TaskInput {
   return {
     title: task.title,
     note: task.note,
@@ -126,6 +157,7 @@ function toTaskInput(task: Task): TaskInput {
     dateStart: task.dateStart,
     dateEnd: task.dateEnd,
     subtasks: task.subtasks.map((s) => ({ id: s.id, text: s.text, done: s.done })),
+    changedSubtaskDoneIds,
   };
 }
 
@@ -443,6 +475,7 @@ export function FloatingApp() {
           occ,
         });
       }
+      list.push(...scheduledSubtaskEntries(tasks, dateStr));
       list.sort((a, b) => {
         if (a.done !== b.done) return a.done ? 1 : -1;
         if (a.mode !== b.mode) return a.mode === "timeline" ? -1 : 1;
@@ -788,6 +821,23 @@ export function FloatingApp() {
         } catch (err) {
           showToast(`更新失败：${String(err)}`, true);
         }
+      } else if (entry.kind === "subtask" && entry.task && entry.subtask) {
+        const { task, subtask } = entry;
+        const nextDone = !subtask.done;
+        try {
+          const saved = await setSubtaskDone(task.id, subtask.id, nextDone);
+          setTasks((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
+          showToast(
+            nextDone ? `已完成「${subtask.text}」` : `已恢复「${subtask.text}」`,
+            false,
+            async () => {
+              const reverted = await setSubtaskDone(task.id, subtask.id, subtask.done);
+              setTasks((prev) => prev.map((t) => (t.id === reverted.id ? reverted : t)));
+            },
+          );
+        } catch (err) {
+          showToast(`更新子任务失败：${String(err)}`, true);
+        }
       } else if (entry.kind === "occurrence" && entry.occ) {
         const occ = entry.occ;
         const nextDone = !occ.done;
@@ -832,6 +882,21 @@ export function FloatingApp() {
     },
     [showToast],
   );
+  const handleToggleSubtaskDone = useCallback(async (task: Task, subtaskId: string) => {
+    const currentTask = tasks.find((item) => item.id === task.id) ?? task;
+    const subtask = currentTask.subtasks.find((item) => item.id === subtaskId);
+    if (!subtask || savingSubtasks) return;
+    setSavingSubtasks(true);
+    try {
+      const saved = await setSubtaskDone(task.id, subtaskId, !subtask.done);
+      setTasks((prev) => prev.map((item) => (item.id === saved.id ? saved : item)));
+    } catch (error) {
+      showToast(`更新子任务失败：${String(error)}`, true);
+      void refreshData();
+    } finally {
+      setSavingSubtasks(false);
+    }
+  }, [tasks, savingSubtasks, showToast, refreshData]);
 
   const handleDeferEntry = useCallback(
     async (entry: DayEntry) => {
@@ -847,6 +912,20 @@ export function FloatingApp() {
           setTasks((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
           showToast(`已顺延至 ${fmtMinutes(nextStart)}`, false, async () => {
             const reverted = await updateTask(task.id, { ...toTaskInput(saved), startMin: origStart });
+            setTasks((prev) => prev.map((t) => (t.id === reverted.id ? reverted : t)));
+          });
+        } catch (err) {
+          showToast(`顺延失败：${String(err)}`, true);
+        }
+      } else if (entry.kind === "subtask" && entry.task && entry.subtask?.schedule) {
+        const task = entry.task;
+        const subtask = entry.subtask;
+        const prevSchedule = entry.subtask.schedule;
+        try {
+          const saved = await setSubtaskSchedule(task.id, subtask.id, { ...prevSchedule, startMin: nextStart });
+          setTasks((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
+          showToast(`已顺延至 ${fmtMinutes(nextStart)}`, false, async () => {
+            const reverted = await setSubtaskSchedule(task.id, subtask.id, prevSchedule);
             setTasks((prev) => prev.map((t) => (t.id === reverted.id ? reverted : t)));
           });
         } catch (err) {
@@ -1149,8 +1228,10 @@ export function FloatingApp() {
           occ,
         });
       }
+      list.push(...scheduledSubtaskEntries(tasks, dateStr));
       list.sort((a, b) => {
         if (a.done !== b.done) return a.done ? 1 : -1;
+        if ((a.kind === "subtask") !== (b.kind === "subtask")) return a.kind === "subtask" ? 1 : -1;
         if (a.mode !== b.mode) return a.mode === "timeline" ? -1 : 1;
         return (a.startMin ?? 0) - (b.startMin ?? 0);
       });
@@ -1239,16 +1320,39 @@ export function FloatingApp() {
       entry.mode === "flex" && entry.task
         ? calcDayProgressLabel(entry.task.dateStart, entry.task.dateEnd, contextDate)
         : null;
-    const subs = entry.task?.subtasks ?? [];
+    const subs = entry.kind === "task" ? (entry.task?.subtasks ?? []) : [];
     const subOpen = Boolean(expandedSubs[entry.id]);
-    const entryTipSub =
+    const subRangeText =
+      entry.mode === "timeline" && entry.startMin !== null
+        ? `${fmtMinutes(entry.startMin)}–${fmtMinutes(entry.startMin + entry.duration)}`
+        : "";
+    const subDoneStamp = entry.kind === "subtask" && entry.subtask?.done ? subtaskCompletionLabel(entry.subtask, contextDate) : null;
+    const baseTipSub =
       isNow && entry.startMin !== null
-        ? `${fmtMinutes(entry.startMin)}–${endTimeLabel} · 剩 ${fmtRemain(remain)}`
-        : entry.mode === "timeline" && entry.startMin !== null
-          ? `${fmtMinutes(entry.startMin)}–${fmtMinutes(entry.startMin + entry.duration)}`
+        ? `${subRangeText} · 剩 ${fmtRemain(remain)}`
+        : subRangeText
+          ? `${subRangeText}（${fmtRemain(entry.duration)}）`
           : multiDayProgress && entry.task
             ? `${formatDateShortCn(entry.task.dateStart)}–${formatDateShortCn(entry.task.dateEnd)} · ${multiDayProgress}`
             : "全天";
+    const entryTagName = tags.find((tg) => tg.id === entry.tagId)?.name;
+    const entryNote = entry.kind === "task" ? entry.task?.note : entry.kind === "occurrence" ? entry.occ?.note : undefined;
+    const entrySubSummary = subs.length > 0 ? `${subs.filter((s) => s.done).length}/${subs.length}` : undefined;
+    const entryTipAttrs = taskTip(
+      {
+        title: entry.title,
+        parent: entry.parentTitle,
+        schedule: entry.mode === "timeline" ? (entry.subtask?.schedule ? `${entry.subtask.schedule.date} ${baseTipSub}` : baseTipSub) : undefined,
+        period: entry.mode === "flex" ? baseTipSub : undefined,
+        priority: entry.priority,
+        tagName: entryTagName,
+        subtasks: entrySubSummary,
+        note: entryNote,
+        done: entry.done,
+        completedText: subDoneStamp,
+      },
+      "top",
+    );
 
     return (
       <div
@@ -1268,13 +1372,13 @@ export function FloatingApp() {
           <div className="dw-fl-row-top">
             <span
               className="dw-fl-row-title"
-              {...tip(entry.title, { sub: entryTipSub, side: "top" })}
+              {...entryTipAttrs}
               onClick={() =>
                 void openMainWindowFocus(
-                  entry.task?.mode === "flex"
+                  entry.kind === "subtask" || entry.task?.mode === "flex"
                     ? contextDate
                     : entry.task?.date || entry.occ?.occurrenceDate || contextDate,
-                  entry.kind === "task" ? entry.id : undefined,
+                  entry.kind === "task" || entry.kind === "subtask" ? entry.task?.id : undefined,
                   "day",
                 )
               }
@@ -1308,7 +1412,7 @@ export function FloatingApp() {
             )}
           </div>
 
-          {(isNow || entry.priority || entry.kind === "occurrence" || subs.length > 0) && (
+          {(isNow || entry.priority || entry.kind === "occurrence" || entry.parentTitle || subs.length > 0) && (
             <div className="dw-fl-row-meta">
               {isNow && entry.startMin !== null && (
                 <>
@@ -1321,6 +1425,11 @@ export function FloatingApp() {
               {entry.priority === "P1" && <span className="dw-fl-p1">P1</span>}
               {entry.priority === "P2" && <span className="dw-fl-p2">P2</span>}
               {entry.kind === "occurrence" && <span className="dw-fl-rec">重复</span>}
+              {entry.parentTitle && <span className="dw-fl-rec">{entry.parentTitle}</span>}
+              {entry.kind === "subtask" && !isNow && subRangeText && (
+                <span className="dw-fl-rec font-mono">{subRangeText} · {fmtRemain(entry.duration)}</span>
+              )}
+              {subDoneStamp && <span className="dw-fl-sub-completion">{subDoneStamp}</span>}
               {subs.length > 0 && (
                 <button
                   type="button"
@@ -1347,13 +1456,27 @@ export function FloatingApp() {
             <SortableSubtasks className="dw-fl-sub-list" subtasks={subs} disabled={savingSubtasks}
               rowClassName={(s) => `dw-fl-sub-item${s.done ? " is-done" : ""}`}
               onReorder={(next) => void saveSubtasks(entry.task!, next)}>
-              {(s) => (
-                <label>
-                  <input type="checkbox" className="dw-fl-check is-sm" checked={s.done} disabled={savingSubtasks}
-                    onChange={() => void saveSubtasks(entry.task!, subs.map((sub) => sub.id === s.id ? { ...sub, done: !sub.done } : sub))} />
-                  <span>{s.text}</span>
-                </label>
-              )}
+              {(s) => {
+                const planned = s.schedule
+                  ? `${s.schedule.date} ${fmtMinutes(s.schedule.startMin)}–${fmtMinutes(s.schedule.startMin + s.schedule.duration)}`
+                  : null;
+                const doneStamp = s.done ? subtaskCompletionLabel(s, clock.date) : null;
+                return (
+                  <label>
+                    <input type="checkbox" className="dw-fl-check is-sm" checked={s.done} disabled={savingSubtasks}
+                      onChange={() => void handleToggleSubtaskDone(entry.task!, s.id)} />
+                    <span className="dw-fl-sub-text" {...tip(s.text, { side: "top" })}>{s.text}</span>
+                    {planned && (
+                      <span className="dw-subtask-scheduled-icon" aria-label={`已安排：${planned}`} {...tip(`已安排：${planned}`, { side: "top" })}>
+                        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <circle cx="8" cy="8" r="5.75" /><path d="M8 4.8v3.2l2.2 1.3" />
+                        </svg>
+                      </span>
+                    )}
+                    {doneStamp && <span className="dw-fl-sub-completion">{doneStamp}</span>}
+                  </label>
+                );
+              }}
             </SortableSubtasks>
           )}
         </div>
@@ -1706,7 +1829,16 @@ export function FloatingApp() {
                   key={t.id}
                   type="button"
                   className={`dw-fl-upcoming-row dw-fl-c-${colorOf(t.tagId)}`}
-                  {...tip(t.title, { sub: formatUpcomingSchedule(t, clock.date), side: "top" })}
+                  {...taskTip(
+                    {
+                      title: t.title,
+                      schedule: formatUpcomingSchedule(t, clock.date),
+                      priority: t.priority,
+                      tagName: tags.find((tg) => tg.id === t.tagId)?.name,
+                      note: t.note,
+                    },
+                    "top",
+                  )}
                   onClick={() => void openMainWindowFocus(upcomingDate, t.id, "day")}
                 >
                   <span className="dw-fl-upcoming-dot" aria-hidden="true" />
@@ -2561,17 +2693,30 @@ export function FloatingApp() {
                               <div
                                 key={ev.id}
                                 className={`dw-fl-board-ev dw-fl-c-${colorOf(ev.tagId)}${ev.done ? " is-done" : ""}`}
-                                {...tip(ev.title, {
-                                  sub:
-                                    ev.mode === "timeline" && ev.startMin !== null
-                                      ? `${fmtMinutes(ev.startMin)}–${fmtMinutes(ev.startMin + ev.duration)}`
-                                      : "全天",
-                                  side: "top",
-                                })}
+                                {...taskTip(
+                                  {
+                                    title: ev.title,
+                                    parent: ev.parentTitle,
+                                    schedule:
+                                      ev.mode === "timeline" && ev.startMin !== null
+                                        ? `${fmtMinutes(ev.startMin)}–${fmtMinutes(ev.startMin + ev.duration)}（${fmtRemain(ev.duration)}）`
+                                        : "全天",
+                                    priority: ev.priority,
+                                    tagName: tags.find((tg) => tg.id === ev.tagId)?.name,
+                                    note: ev.kind === "task" ? ev.task?.note : ev.kind === "occurrence" ? ev.occ?.note : undefined,
+                                    done: ev.done,
+                                    completedText: ev.kind === "subtask" && ev.subtask?.done ? subtaskCompletionLabel(ev.subtask) : null,
+                                  },
+                                  "top",
+                                )}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setSelectedDate(cell.date);
-                                  void openMainWindowFocus(cell.date, ev.kind === "task" ? ev.id : undefined, "month");
+                                  void openMainWindowFocus(
+                                    cell.date,
+                                    ev.kind === "task" || ev.kind === "subtask" ? ev.task?.id : undefined,
+                                    "month",
+                                  );
                                 }}
                               >
                                 <span className="dw-fl-board-ev-dot" />
@@ -2606,10 +2751,21 @@ export function FloatingApp() {
                                 setSelectedDate(seg.task.dateStart);
                                 void openMainWindowFocus(seg.task.dateStart, seg.task.id, "month");
                               }}
-                              {...tip(seg.task.title, {
-                                sub: `${formatDateShortCn(seg.task.dateStart)}–${formatDateShortCn(seg.task.dateEnd)}（共 ${seg.totalDays} 天）`,
-                                side: "top",
-                              })}
+                              {...taskTip(
+                                {
+                                  title: seg.task.title,
+                                  period: `${formatDateShortCn(seg.task.dateStart)}–${formatDateShortCn(seg.task.dateEnd)}（共 ${seg.totalDays} 天）`,
+                                  priority: seg.task.priority,
+                                  tagName: tags.find((tg) => tg.id === seg.task.tagId)?.name,
+                                  subtasks:
+                                    seg.task.subtasks.length > 0
+                                      ? `${seg.task.subtasks.filter((s) => s.done).length}/${seg.task.subtasks.length}`
+                                      : undefined,
+                                  note: seg.task.note,
+                                  done: seg.task.done,
+                                },
+                                "top",
+                              )}
                               className={`dw-fl-board-span-bar dw-fl-c-${color}${seg.task.done ? " is-done" : ""}${
                                 seg.continuesLeft ? " is-cont-left" : ""
                               }${seg.continuesRight ? " is-cont-right" : ""}${isHov ? " is-hovered" : ""}`}

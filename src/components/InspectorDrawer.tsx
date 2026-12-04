@@ -1,7 +1,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { applyTimeWheelSelection } from "../time-range-control";
 import { TAG_COLOR_CSS } from "../types/dayweave";
-import type { Priority, ScheduleMode, Tag, Task } from "../types/dayweave";
+import type { Priority, ScheduleMode, Subtask, Tag, Task } from "../types/dayweave";
 import {
   calcDaySpan,
   fmtDuration,
@@ -14,6 +14,7 @@ import { FluentDatePicker } from "./FluentDatePicker";
 import { FluentTimeField } from "./FluentTimeField";
 import { SortableSubtasks } from "./SortableSubtasks";
 import { tip } from "./TooltipHost";
+import { findConflictingSubtaskSchedules, subtaskCompletionLabel } from "../utils/subtaskSchedule";
 
 interface InspectorDrawerProps {
   task: Task | null;
@@ -25,9 +26,9 @@ interface InspectorDrawerProps {
   onClose: () => void;
   onCancelLeave?: () => void;
   onDiscardAndLeave?: () => void;
-  onSaveAndLeave?: (next: Task) => Promise<boolean>;
+  onSaveAndLeave?: (next: Task, clearConflicts?: boolean) => Promise<boolean>;
   onPreviewChange: (next: Task) => void;
-  onSaveTask: (next: Task) => Promise<boolean>;
+  onSaveTask: (next: Task, clearConflicts?: boolean) => Promise<boolean>;
   onDeleteTask: (task: Task) => Promise<boolean>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
@@ -85,8 +86,14 @@ export function InspectorDrawer({
   const { pending, saving, save } = useSaveAttempt();
   const trashDialogRef = useRef<HTMLDialogElement>(null);
   const leaveDialogRef = useRef<HTMLDialogElement>(null);
+  const conflictDialogRef = useRef<HTMLDialogElement>(null);
   const [confirmTrashOpen, setConfirmTrashOpen] = useState(false);
   const [trashFailed, setTrashFailed] = useState(false);
+  const [pendingConflictSave, setPendingConflictSave] = useState<{
+    next: Task;
+    leave: boolean;
+    conflicts: Subtask[];
+  } | null>(null);
   const trashAttempt = useSaveAttempt();
   const titleInputRef = useRef<HTMLInputElement>(null);
 
@@ -95,7 +102,14 @@ export function InspectorDrawer({
     setEditingSubtask(null);
     setConfirmTrashOpen(false);
     setTrashFailed(false);
+    setPendingConflictSave(null);
   }, [task?.id]);
+
+  useEffect(() => {
+    if (!pendingConflictSave) return;
+    const dlg = conflictDialogRef.current;
+    if (dlg && !dlg.open) dlg.showModal();
+  }, [pendingConflictSave]);
 
   useEffect(() => {
     if (!confirmTrashOpen) return;
@@ -126,7 +140,13 @@ export function InspectorDrawer({
       titleInputRef.current?.focus();
       return;
     }
-    await save(() => onSaveTask({ ...draft, title: draft.title.trim() }));
+    const nextTask = { ...draft, title: draft.title.trim() };
+    const conflicts = findConflictingSubtaskSchedules(task, nextTask);
+    if (conflicts.length > 0) {
+      setPendingConflictSave({ next: nextTask, leave: false, conflicts });
+      return;
+    }
+    await save(() => onSaveTask(nextTask));
   }, [task, draft, pending, isDirty, onNotify, save, onSaveTask]);
 
   useEffect(() => {
@@ -553,6 +573,9 @@ export function InspectorDrawer({
                 rowClassName={() => "dw-subtask-item"} onReorder={(subtasks) => applyPatch({ subtasks })}>
                 {(s) => {
                   const editing = editingSubtask?.id === s.id ? editingSubtask : null;
+                  const original = task.subtasks.find((subtask) => subtask.id === s.id);
+                  const completion = s.done && original?.done ? subtaskCompletionLabel({ ...s, completedAt: original.completedAt }) : null;
+                  const schedule = s.schedule;
                   return <>
                     <label className={`dw-subtask-label${editing ? " is-editing" : ""}`}>
                       <input
@@ -569,6 +592,21 @@ export function InspectorDrawer({
                         </span>
                       )}
                     </label>
+                    {(schedule || completion) && <div className="dw-subtask-facts">
+                      {schedule && (
+                        <span
+                          className="dw-subtask-scheduled-icon"
+                          aria-label={`已安排：${schedule.date} ${fmtMinutes(schedule.startMin)}–${fmtMinutes(schedule.startMin + schedule.duration)}`}
+                          {...tip(`已安排：${schedule.date} ${fmtMinutes(schedule.startMin)}–${fmtMinutes(schedule.startMin + schedule.duration)}`, { side: "top" })}
+                        >
+                          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <circle cx="8" cy="8" r="5.75" />
+                            <path d="M8 4.8v3.2l2.2 1.3" />
+                          </svg>
+                        </span>
+                      )}
+                      {completion && <span className="dw-subtask-completion">{completion}</span>}
+                    </div>}
                     {editing && (
                       <input
                         type="text"
@@ -818,7 +856,14 @@ export function InspectorDrawer({
                       titleInputRef.current?.focus();
                       return;
                     }
-                    const ok = await save(() => (onSaveAndLeave ?? onSaveTask)({ ...draft, title: draft.title.trim() }));
+                    const nextTask = { ...draft, title: draft.title.trim() };
+                    const conflicts = findConflictingSubtaskSchedules(task, nextTask);
+                    if (conflicts.length > 0) {
+                      leaveDialogRef.current?.close();
+                      setPendingConflictSave({ next: nextTask, leave: true, conflicts });
+                      return;
+                    }
+                    const ok = await save(() => (onSaveAndLeave ?? onSaveTask)(nextTask));
                     if (ok) {
                       leaveDialogRef.current?.close();
                     }
@@ -827,6 +872,73 @@ export function InspectorDrawer({
                   {saving ? "保存中…" : "保存并离开"}
                 </button>
               </div>
+            </div>
+          </div>
+        </dialog>
+      )}
+      {pendingConflictSave && (
+        <dialog
+          ref={conflictDialogRef}
+          className="dw-modal"
+          aria-labelledby="dw-subtask-conflict-title"
+          aria-describedby="dw-subtask-conflict-desc"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") e.stopPropagation();
+          }}
+          onCancel={(e) => {
+            if (pending.current) e.preventDefault();
+          }}
+          onClose={() => {
+            if (pending.current) return;
+            setPendingConflictSave(null);
+          }}
+        >
+          <div className="dw-modal-header">
+            <span className="dw-modal-title" id="dw-subtask-conflict-title">
+              清除冲突的子任务时间安排？
+            </span>
+          </div>
+          <div className="dw-modal-form">
+            <p id="dw-subtask-conflict-desc" style={{ margin: 0, overflowWrap: "anywhere" }}>
+              本次修改会影响以下已排期子任务，确认保存后将自动清除它们的时间安排：
+            </p>
+            <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, color: "var(--w-text-2)", display: "grid", gap: 4 }}>
+              {pendingConflictSave.conflicts.map((sub) => (
+                <li key={sub.id} className="tabular-nums">
+                  {sub.text}（{sub.schedule!.date} {fmtMinutes(sub.schedule!.startMin)}–{fmtMinutes(sub.schedule!.startMin + sub.schedule!.duration)}）
+                </li>
+              ))}
+            </ul>
+            <div className="dw-modal-footer">
+              <button
+                type="button"
+                className="dw-btn-ghost"
+                autoFocus
+                disabled={saving}
+                onClick={() => {
+                  conflictDialogRef.current?.close();
+                  setPendingConflictSave(null);
+                }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="dw-btn-primary"
+                disabled={saving}
+                onClick={async () => {
+                  if (pending.current) return;
+                  const target = pendingConflictSave;
+                  const action = target.leave ? (onSaveAndLeave ?? onSaveTask) : onSaveTask;
+                  const ok = await save(() => action(target.next, true));
+                  if (ok) {
+                    conflictDialogRef.current?.close();
+                    setPendingConflictSave(null);
+                  }
+                }}
+              >
+                {saving ? "保存中…" : "确认清除并保存"}
+              </button>
             </div>
           </div>
         </dialog>

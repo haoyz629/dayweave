@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { TAG_COLOR_CSS } from "../types/dayweave";
-import type { CalendarView, RecurringOccurrence, Tag, Task } from "../types/dayweave";
+import type { CalendarView, RecurringOccurrence, Subtask, Tag, Task } from "../types/dayweave";
 import {
   buildMonthGrid,
   buildWeekRowForDate,
@@ -20,7 +20,7 @@ import type { PoolFilter } from "../utils/poolFilter";
 import { buildMiniCalDotMap } from "../utils/miniCalDots";
 import { formatUpcomingSchedule, formatUpcomingWhen, selectUpcomingTasks } from "../utils/floatingUpcoming";
 import { FluentSelect } from "./FluentSelect";
-import { tip } from "./TooltipHost";
+import { taskTip, tip } from "./TooltipHost";
 import { AllTaskSubtasks } from "./AllTaskSubtasks";
 
 interface WorkbenchLeftPanelProps {
@@ -40,6 +40,8 @@ interface WorkbenchLeftPanelProps {
   onToggleTaskDone: (task: Task) => void;
   onToggleOccurrenceDone: (occ: RecurringOccurrence) => void;
   onToggleSubtaskDone: (task: Task, subtaskId: string) => void;
+  onQuickScheduleSubtask: (task: Task, subtask: Subtask) => void;
+  onLocateSubtaskSchedule: (task: Task, subtask: Subtask) => void;
   onReorderSubtasks: (task: Task, subtasks: Task["subtasks"]) => Promise<void>;
   onSkipOccurrence: (occ: RecurringOccurrence) => void;
   onReturnToPool: (task: Task) => void;
@@ -115,6 +117,8 @@ export function WorkbenchLeftPanel({
   onToggleTaskDone,
   onToggleOccurrenceDone,
   onToggleSubtaskDone,
+  onQuickScheduleSubtask,
+  onLocateSubtaskSchedule,
   onReorderSubtasks,
   onSkipOccurrence,
   onReturnToPool,
@@ -465,7 +469,7 @@ export function WorkbenchLeftPanel({
                             )}
                           </div>
                           {noteText && <div className="dw-woven-item-note">{noteText}</div>}
-                          <AllTaskSubtasks task={t} onToggleSubtaskDone={onToggleSubtaskDone} onReorderSubtasks={onReorderSubtasks} />
+                          <AllTaskSubtasks task={t} viewedDate={selectedDate} onToggleSubtaskDone={onToggleSubtaskDone} onReorderSubtasks={onReorderSubtasks} />
                         </div>
                       </div>
                     </div>
@@ -737,13 +741,11 @@ export function WorkbenchLeftPanel({
                   {flexTasks.map((t) => {
                     const spanBadge = calcDayProgressLabel(t.dateStart, t.dateEnd, selectedDate);
                     const rangeLabel = formatCompactRange(t.dateStart, t.dateEnd);
-                    const flexTip = [
-                      t.title,
-                      spanBadge ? `${spanBadge}（${rangeLabel}）` : "全天",
-                      t.note.trim(),
-                    ]
-                      .filter(Boolean)
-                      .join(" · ");
+                    const tagName = tagMap.get(t.tagId)?.name;
+                    const subSummary =
+                      t.subtasks.length > 0
+                        ? `${t.subtasks.filter((s) => s.done).length}/${t.subtasks.length}`
+                        : undefined;
                     return (
                       <div
                         key={t.id}
@@ -758,7 +760,18 @@ export function WorkbenchLeftPanel({
                         }}
                         className={`dw-flex-card${selectedTaskId === t.id ? " is-selected" : ""}`}
                         style={{ boxShadow: `inset 2.5px 0 0 0 ${getTaskDotHex(t.tagId)}` }}
-                        {...tip(flexTip, { side: "right" })}
+                        {...taskTip(
+                          {
+                            title: t.title,
+                            period: spanBadge ? `${spanBadge}（${rangeLabel}）` : "全天",
+                            priority: t.priority,
+                            tagName,
+                            subtasks: subSummary,
+                            note: t.note,
+                            done: t.done,
+                          },
+                          "right",
+                        )}
                       >
                         <div className="dw-flex-card-left">
                           <input
@@ -775,7 +788,8 @@ export function WorkbenchLeftPanel({
                           {t.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
                           <span className="dw-meta-inline tabular-nums">{spanBadge ?? "全天"}</span>
                         </div>
-                        <AllTaskSubtasks task={t} onToggleSubtaskDone={onToggleSubtaskDone}
+                        <AllTaskSubtasks task={t} viewedDate={selectedDate} onQuickScheduleSubtask={onQuickScheduleSubtask}
+                          onLocateSubtaskSchedule={onLocateSubtaskSchedule} onToggleSubtaskDone={onToggleSubtaskDone}
                           onReorderSubtasks={onReorderSubtasks} onExpand={locateExpandedFlexTask} />
                       </div>
                     );
@@ -1025,7 +1039,16 @@ export function WorkbenchLeftPanel({
                   key={t.id}
                   type="button"
                   className="dw-upcoming-row"
-                  {...tip(t.title, { sub: formatUpcomingSchedule(t, todayDate), side: "right" })}
+                  {...taskTip(
+                    {
+                      title: t.title,
+                      schedule: formatUpcomingSchedule(t, todayDate),
+                      priority: t.priority,
+                      tagName: tagMap.get(t.tagId)?.name,
+                      note: t.note,
+                    },
+                    "right",
+                  )}
                   onClick={() => onJumpToUpcomingTask(targetDate, t.id)}
                 >
                   <span

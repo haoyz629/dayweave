@@ -29,7 +29,7 @@ export interface FloatingState {
 }
 
 export const DEFAULT_FLOATING_STATE: FloatingState = {
-  visible: false,
+  visible: true,
   view: "today",
   lastExpandedView: "today",
   layer: "top",
@@ -41,7 +41,7 @@ export const DEFAULT_FLOATING_STATE: FloatingState = {
   dockedEdge: "none",
   dockCollapsed: false,
   shortcut: "Alt+Shift+Space",
-  launchOnStart: false,
+  launchOnStart: true,
 };
 
 export interface Tag {
@@ -50,10 +50,18 @@ export interface Tag {
   color: TagColor;
 }
 
+export interface SubtaskSchedule {
+  date: string;
+  startMin: number;
+  duration: number;
+}
+
 export interface Subtask {
   id: string;
   text: string;
   done: boolean;
+  completedAt?: string | null;
+  schedule?: SubtaskSchedule | null;
 }
 
 export interface Task {
@@ -88,6 +96,8 @@ export type TaskInput = {
   dateStart: string;
   dateEnd: string;
   subtasks: { id?: string; text: string; done: boolean }[];
+  changedSubtaskDoneIds?: string[];
+  clearConflictingSubtaskSchedules?: boolean;
 };
 
 export interface Draft {

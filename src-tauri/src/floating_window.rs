@@ -13,6 +13,8 @@ use crate::AppState;
 
 pub const FLOATING_LABEL: &str = "floating";
 pub const DEFAULT_SHORTCUT: &str = "Alt+Shift+Space";
+pub const DEFAULT_FLOATING_VISIBLE: bool = true;
+pub const DEFAULT_LAUNCH_ON_START: bool = true;
 
 pub const KEY_VISIBLE: &str = "ui.floating.visible";
 pub const KEY_VIEW: &str = "ui.floating.view";
@@ -734,9 +736,17 @@ pub fn logical_size_for_view(app: &AppHandle, view: &str, capsule_quick_open: bo
     }
 }
 
+fn parse_bool_setting(raw: Option<&str>, default: bool) -> bool {
+    match raw {
+        Some(v) if default => v != "false",
+        Some(v) => v == "true",
+        None => default,
+    }
+}
+
 pub fn read_state(app: &AppHandle) -> FloatingStateDto {
     let db_state = app.try_state::<AppState>();
-    let mut visible = false;
+    let mut visible = DEFAULT_FLOATING_VISIBLE;
     let mut view = "today".to_string();
     let mut last_expanded_view = "today".to_string();
     let mut layer = "top".to_string();
@@ -747,12 +757,12 @@ pub fn read_state(app: &AppHandle) -> FloatingStateDto {
     let mut edge_snap = true;
     let mut docked_edge = "none".to_string();
     let mut shortcut = DEFAULT_SHORTCUT.to_string();
-    let mut launch_on_start = false;
+    let mut launch_on_start = DEFAULT_LAUNCH_ON_START;
 
     if let Some(state) = db_state {
         if let Ok(db) = state.database.lock() {
-            if let Ok(Some(v)) = db.get_ui_setting(KEY_VISIBLE) {
-                visible = v == "true";
+            if let Ok(raw) = db.get_ui_setting(KEY_VISIBLE) {
+                visible = parse_bool_setting(raw.as_deref(), DEFAULT_FLOATING_VISIBLE);
             }
             if let Ok(Some(v)) = db.get_ui_setting(KEY_VIEW) {
                 view = normalize_view(&v).to_string();
@@ -788,8 +798,8 @@ pub fn read_state(app: &AppHandle) -> FloatingStateDto {
             if let Ok(Some(v)) = db.get_ui_setting(KEY_SHORTCUT) {
                 shortcut = v;
             }
-            if let Ok(Some(v)) = db.get_ui_setting(KEY_LAUNCH_ON_START) {
-                launch_on_start = v == "true";
+            if let Ok(raw) = db.get_ui_setting(KEY_LAUNCH_ON_START) {
+                launch_on_start = parse_bool_setting(raw.as_deref(), DEFAULT_LAUNCH_ON_START);
             }
         }
     }
@@ -1261,6 +1271,9 @@ pub fn initialize_on_startup(app: &AppHandle) {
             let _ = win.show();
             apply_layer_to_window(&win, &state.layer);
             let _ = write_setting(app, KEY_VISIBLE, "true");
+            emit_floating_state(app);
+        } else {
+            let _ = write_setting(app, KEY_VISIBLE, "false");
             emit_floating_state(app);
         }
     } else if state.visible {
@@ -2975,6 +2988,18 @@ mod tests {
     fn startup_visibility_follows_launch_on_start_only() {
         assert!(!should_show_floating_on_startup(false));
         assert!(should_show_floating_on_startup(true));
+    }
+
+    #[test]
+    fn floating_visibility_and_launch_on_start_default_to_true() {
+        assert!(DEFAULT_FLOATING_VISIBLE);
+        assert!(DEFAULT_LAUNCH_ON_START);
+        assert!(parse_bool_setting(None, DEFAULT_FLOATING_VISIBLE));
+        assert!(parse_bool_setting(Some("true"), DEFAULT_FLOATING_VISIBLE));
+        assert!(!parse_bool_setting(Some("false"), DEFAULT_FLOATING_VISIBLE));
+        assert!(parse_bool_setting(None, DEFAULT_LAUNCH_ON_START));
+        assert!(parse_bool_setting(Some("true"), DEFAULT_LAUNCH_ON_START));
+        assert!(!parse_bool_setting(Some("false"), DEFAULT_LAUNCH_ON_START));
     }
 
     #[test]

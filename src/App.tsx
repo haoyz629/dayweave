@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AllTasksView } from "./components/AllTasksView";
 import { CreateModal } from "./components/CreateModal";
 import { DayTimeline } from "./components/DayTimeline";
+import { scheduledChildId } from "./components/ScheduledSubtaskBlock";
 import type { PendingOccReschedule } from "./components/DayTimeline";
 import { DraftsDrawer } from "./components/DraftsDrawer";
 import { IconRail } from "./components/IconRail";
@@ -42,6 +43,8 @@ import {
   toggleRecurringRule,
   updateRecurringRule,
   updateTask,
+  setSubtaskDone,
+  setSubtaskSchedule,
   upsertDraft,
 } from "./tauri";
 import { DEFAULT_FLOATING_STATE, DEFAULT_SETTINGS, parseSettingsMap, TAG_COLOR_CSS } from "./types/dayweave";
@@ -59,6 +62,8 @@ import type {
   RescheduleRecurringScope,
   Tag,
   TagColor,
+  Subtask,
+  SubtaskSchedule,
   Task,
   TaskInput,
 } from "./types/dayweave";
@@ -80,7 +85,21 @@ import {
 } from "./utils/theme";
 import { findAvailableSlot, snapMinutes } from "./utils/timelineLayout";
 
-function toTaskInput(task: Task): TaskInput {
+function changedSubtaskDoneIds(original: Task | undefined, draft: Task): string[] {
+  if (!original) return [];
+  const previous = new Map(original.subtasks.map((subtask) => [subtask.id, subtask.done]));
+  return draft.subtasks.filter((subtask) => previous.has(subtask.id) && previous.get(subtask.id) !== subtask.done).map((subtask) => subtask.id);
+}
+
+function mergeSubtaskFacts(draft: Task, saved: Task): Task {
+  const facts = new Map(saved.subtasks.map((subtask) => [subtask.id, subtask]));
+  return { ...draft, subtasks: draft.subtasks.map((subtask) => {
+    const fresh = facts.get(subtask.id);
+    return fresh ? { ...subtask, done: fresh.done, completedAt: fresh.completedAt, schedule: fresh.schedule } : subtask;
+  }) };
+}
+
+function toTaskInput(task: Task, changedDoneIds: string[] = [], clearConflictingSubtaskSchedules = false): TaskInput {
   return {
     title: task.title,
     note: task.note,
@@ -94,6 +113,8 @@ function toTaskInput(task: Task): TaskInput {
     dateStart: task.dateStart,
     dateEnd: task.dateEnd,
     subtasks: task.subtasks.map((s) => ({ id: s.id, text: s.text, done: s.done })),
+    changedSubtaskDoneIds: changedDoneIds,
+    clearConflictingSubtaskSchedules,
   };
 }
 
@@ -245,8 +266,18 @@ export default function App() {
   }, [selectedDate]);
   const occurrenceRequest = useMemo(() => ({ from, to }), [from, to, recurringRules, holidayKey, occurrenceRetry]);
   const currentResult = occurrenceResult?.request === occurrenceRequest ? occurrenceResult : null;
-  const occurrences = currentResult?.items ?? NO_OCCURRENCES;
-  const occurrenceStatus = !currentResult ? "loading" : currentResult.items ? "ready" : "error";
+  // Keep valid items for the same date range during background refreshes so
+  // theme switches or drawer saves never flash the loading banner and shift the timeline.
+  const sameRangeFallback =
+    !currentResult &&
+    occurrenceResult?.items &&
+    occurrenceResult.request.from === from &&
+    occurrenceResult.request.to === to
+      ? occurrenceResult
+      : null;
+  const effectiveResult = currentResult ?? sameRangeFallback;
+  const occurrences = effectiveResult?.items ?? NO_OCCURRENCES;
+  const occurrenceStatus = !effectiveResult ? "loading" : effectiveResult.items ? "ready" : "error";
 
   useEffect(() => {
     if (!loaded) return;
@@ -443,7 +474,7 @@ export default function App() {
   const persistTask = useCallback(
     async (nextTask: Task) => {
       try {
-        const saved = await updateTask(nextTask.id, toTaskInput(nextTask));
+        const saved = await updateTask(nextTask.id, toTaskInput(nextTask, []));
         setTasks((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
       } catch (error) {
         showToast(`保存任务失败：${String(error)}`, true);
@@ -454,28 +485,36 @@ export default function App() {
   );
 
   const handleSaveInspectorTask = useCallback(
-    async (draftTask: Task) => {
+    async (draftTask: Task, clearConflicts = false) => {
       try {
-        const saved = await updateTask(draftTask.id, toTaskInput(draftTask));
+        const original = tasks.find((task) => task.id === draftTask.id);
+        const saved = await updateTask(
+          draftTask.id,
+          toTaskInput(draftTask, changedSubtaskDoneIds(original, draftTask), clearConflicts),
+        );
         setTasks((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
         setInspectorPreview(null);
         setSelectedTaskId(null);
-        showToast("已保存任务修改");
+        showToast(clearConflicts ? "已保存修改并清除冲突的子任务排期" : "已保存任务修改");
         return true;
       } catch (error) {
         showToast(`保存任务失败：${String(error)}`, true);
         return false;
       }
     },
-    [showToast],
+    [tasks, showToast],
   );
 
   const handleSaveAndLeaveInspector = useCallback(
-    async (draftTask: Task) => {
+    async (draftTask: Task, clearConflicts = false) => {
       try {
-        const saved = await updateTask(draftTask.id, toTaskInput(draftTask));
+        const original = tasks.find((task) => task.id === draftTask.id);
+        const saved = await updateTask(
+          draftTask.id,
+          toTaskInput(draftTask, changedSubtaskDoneIds(original, draftTask), clearConflicts),
+        );
         setTasks((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
-        showToast("已保存任务修改");
+        showToast(clearConflicts ? "已保存修改并清除冲突的子任务排期" : "已保存任务修改");
         applyInspectorLeave(pendingInspectorLeave ?? { kind: "close" });
         return true;
       } catch (error) {
@@ -483,7 +522,7 @@ export default function App() {
         return false;
       }
     },
-    [applyInspectorLeave, pendingInspectorLeave, showToast],
+    [applyInspectorLeave, pendingInspectorLeave, tasks, showToast],
   );
 
   const handleUpdateTask = useCallback(
@@ -512,25 +551,103 @@ export default function App() {
   );
 
   const handleToggleSubtaskDone = useCallback(
-    (task: Task, subtaskId: string) => {
+    async (task: Task, subtaskId: string) => {
       if (subtaskOrderPending.current.has(task.id)) return;
-      const realTask = tasks.find((t) => t.id === task.id) ?? task;
-      const nextSubtasks = realTask.subtasks.map((s) =>
-        s.id === subtaskId ? { ...s, done: !s.done } : s,
-      );
-      handleUpdateTask(realTask, { subtasks: nextSubtasks });
-      setInspectorPreview((prev) =>
-        prev && prev.id === realTask.id
-          ? {
-              ...prev,
-              subtasks: prev.subtasks.map((s) =>
-                s.id === subtaskId ? { ...s, done: !s.done } : s,
-              ),
-            }
-          : prev,
-      );
+      const realTask = tasks.find((item) => item.id === task.id) ?? task;
+      const current = realTask.subtasks.find((subtask) => subtask.id === subtaskId);
+      if (!current) return;
+      subtaskOrderPending.current.add(task.id);
+      try {
+        const saved = await setSubtaskDone(realTask.id, subtaskId, !current.done);
+        setTasks((prev) => prev.map((item) => (item.id === saved.id ? saved : item)));
+        setInspectorPreview((prev) => prev?.id === saved.id ? mergeSubtaskFacts(prev, saved) : prev);
+      } catch (error) {
+        showToast(`更新子任务失败：${String(error)}`, true);
+        void refreshWorkspace();
+      } finally {
+        subtaskOrderPending.current.delete(task.id);
+      }
     },
-    [tasks, handleUpdateTask],
+    [tasks, refreshWorkspace, showToast],
+  );
+
+  const handleScheduleSubtask = useCallback(
+    async (task: Task, subtask: Subtask, schedule: SubtaskSchedule | null) => {
+      const currentTask = tasks.find((item) => item.id === task.id) ?? task;
+      const current = currentTask.subtasks.find((item) => item.id === subtask.id);
+      if (!current || current.done || currentTask.mode !== "flex") throw new Error("该子任务目前不能调整时间安排");
+      const previous = current.schedule ?? null;
+      if (JSON.stringify(previous) === JSON.stringify(schedule)) return;
+      const applySaved = (saved: Task) => {
+        setTasks((prev) => prev.map((item) => (item.id === saved.id ? saved : item)));
+        setInspectorPreview((prev) => prev?.id === saved.id ? mergeSubtaskFacts(prev, saved) : prev);
+      };
+      try {
+        const saved = await setSubtaskSchedule(task.id, subtask.id, schedule);
+        applySaved(saved);
+        showToast(schedule ? "已更新子任务时间安排" : "已取消子任务时间安排", false, async () => {
+          try {
+            applySaved(await setSubtaskSchedule(task.id, subtask.id, previous));
+            showToast("已撤销时间安排变更");
+          } catch (error) {
+            showToast(`撤销时间安排失败：${String(error)}`, true);
+          }
+        });
+      } catch (error) {
+        showToast(`保存子任务安排失败：${String(error)}`, true);
+        throw error;
+      }
+    },
+    [tasks, showToast],
+  );
+
+  const handleQuickScheduleSubtask = useCallback(
+    (task: Task, subtask: Subtask) => {
+      const currentTask = tasks.find((item) => item.id === task.id) ?? task;
+      const current = currentTask.subtasks.find((item) => item.id === subtask.id);
+      if (!current || current.done || current.schedule || currentTask.mode !== "flex") return;
+      const first = currentTask.dateStart;
+      const last = currentTask.dateEnd || first;
+      const date = selectedDate < first ? first : selectedDate > last ? last : selectedDate;
+      const occupied = [
+        ...tasks.filter((t) => t.mode === "timeline" && t.date === date),
+        ...occurrences
+          .filter((o) => o.mode === "timeline" && o.occurrenceDate === date)
+          .map((o) => ({ startMin: o.startMin ?? 9 * 60 + 30, duration: o.duration })),
+        ...tasks
+          .filter((t) => t.mode === "flex" && !t.deletedAt)
+          .flatMap((t) =>
+            t.subtasks
+              .filter((s) => s.schedule?.date === date)
+              .map((s) => ({ startMin: s.schedule!.startMin, duration: s.schedule!.duration })),
+          ),
+      ];
+      const preferredStart =
+        date === clock.date ? Math.min(23 * 60 + 30, Math.round(clock.minutes / 30) * 30) : 9 * 60;
+      const startMin = findAvailableSlot(occupied, 30, {
+        preferredStartMin: preferredStart,
+        snapStep: 30,
+        minStart: date === clock.date ? 0 : 8 * 60,
+        maxEnd: date === clock.date ? 24 * 60 : 22 * 60,
+      });
+      void handleScheduleSubtask(currentTask, current, { date, startMin, duration: 30 })
+        .then(() => {
+          navigate({ activeModule: "workbench", calendarView: "day", selectedDate: date });
+          flashWovenTask(scheduledChildId(currentTask.id, current.id));
+        })
+        .catch(() => {});
+    },
+    [tasks, occurrences, selectedDate, clock.date, clock.minutes, handleScheduleSubtask, navigate, flashWovenTask],
+  );
+
+  const handleLocateSubtaskSchedule = useCallback(
+    (task: Task, subtask: Subtask) => {
+      const schedule = subtask.schedule;
+      if (!schedule) return;
+      navigate({ activeModule: "workbench", calendarView: "day", selectedDate: schedule.date });
+      flashWovenTask(scheduledChildId(task.id, subtask.id));
+    },
+    [navigate, flashWovenTask],
   );
 
   const handleReorderSubtasks = useCallback(
@@ -1347,6 +1464,8 @@ export default function App() {
               onToggleTaskDone={handleToggleTaskDone}
               onToggleSubtaskDone={handleToggleSubtaskDone}
               onReorderSubtasks={handleReorderSubtasks}
+              onQuickScheduleSubtask={handleQuickScheduleSubtask}
+              onLocateSubtaskSchedule={handleLocateSubtaskSchedule}
               onToggleOccurrenceDone={(occ) => void handleToggleOccurrenceDone(occ)}
               onSkipOccurrence={(occ) => void handleSkipOccurrence(occ)}
               onReturnToPool={handleReturnToPool}
@@ -1382,6 +1501,8 @@ export default function App() {
                     settings={settings}
                     tags={tags}
                     tasks={displayedTasks}
+                    subtaskParents={displayedTasks.filter((task) => task.mode === "flex" && !task.deletedAt)}
+                    onScheduleSubtask={handleScheduleSubtask}
                     occurrences={occurrences}
                     selectedTaskId={selectedTaskId}
                     justWovenTaskId={justWovenTaskId}

@@ -51,7 +51,8 @@ function fixture(mode) {
     }
   }
   if (mode === 'subtasks') {
-    task.subtasks = JSON.parse(sessionStorage.getItem('test-subtasks')) ?? ['A','B','C'].map(id => ({id, text:id, done:id === 'B'}));
+    state.setClock = iso => { fixedNow = Date.parse(iso); };
+    task.subtasks = JSON.parse(sessionStorage.getItem('test-subtasks')) ?? ['A','B','C'].map(id => ({id, text:id, done:id === 'B', completedAt:null, schedule:null}));
     if (task.mode === 'flex') task.subtasks.find(s => s.id === 'C').text = 'VeryLongSubtaskName'.repeat(12);
     if (location.search === '?long-subtasks') task.subtasks.push(...Array.from({length: 14}, (_,i) => ({id:`extra-${i}`, text:`Extra ${i}`, done:false})));
     if (location.search === '?flex-locate') {
@@ -60,6 +61,16 @@ function fixture(mode) {
       task.subtasks.find(s => s.id === 'B').done = true;
       const sibling = i => ({...task, id:`flex-${i}`, title:`Flex ${i}`, subtasks:[]});
       state.snap.tasks = [...Array.from({length:5}, (_, i) => sibling(i)), task, sibling(5), sibling(6)];
+    }
+    const scenario = new URLSearchParams(location.search);
+    if (scenario.has('schedule')) {
+      task.mode = 'flex'; task.dateEnd = '2026-10-03';
+      task.title = '季度复盘与改进'.repeat(14);
+      task.subtasks = JSON.parse(sessionStorage.getItem('schedule-subtasks')) ?? [
+        {id:'A',text:'整理销售数据'.repeat(16),done:false,completedAt:null,schedule:null},
+        {id:'B',text:'历史完成项',done:true,completedAt:null,schedule:null},
+      ];
+      state.snap.settings['ui.theme_mode'] = scenario.get('schedule');
     }
   }
   if (mode === 'trash') state.snap.trash=[{...task,id:'trash-a',deletedAt:day},{...task,id:'trash-b',deletedAt:day}];
@@ -100,7 +111,38 @@ function fixture(mode) {
         state.snap.drafts = state.snap.drafts.filter(d=>d.id!==args.fromDraftId);
         return saved;
       }
-      case 'update_task': { const i = state.snap.tasks.findIndex(t=>t.id===args.taskId); const saved = {...state.snap.tasks[i],...args.input}; state.snap.tasks[i]=saved; return saved; }
+      case 'set_subtask_done':
+      case 'set_subtask_schedule': {
+        const parent = state.snap.tasks.find(t=>t.id===args.taskId);
+        const sub = parent?.subtasks.find(s=>s.id===args.subtaskId);
+        if (!sub) throw Error('Unknown subtask ID');
+        if (cmd === 'set_subtask_done') {
+          if (typeof args.done !== 'boolean') throw Error('Expected desired state, not toggle');
+          if (sub.done !== args.done) Object.assign(sub,{done:args.done,completedAt:args.done ? new Date().toISOString() : null});
+        } else {
+          const p = args.schedule;
+          if (sub.done || parent.mode !== 'flex' || (p !== null && (!p || p.date < parent.dateStart || p.date > parent.dateEnd || !Number.isInteger(p.startMin) || !Number.isInteger(p.duration) || p.startMin < 0 || p.duration <= 0 || p.startMin+p.duration > 1440))) throw Error('Invalid subtask schedule');
+          sub.schedule = structuredClone(p);
+        }
+        return structuredClone(parent);
+      }
+      case 'update_task': {
+        const i = state.snap.tasks.findIndex(t=>t.id===args.taskId);
+        const prev = state.snap.tasks[i];
+        const {changedSubtaskDoneIds, ...input} = args.input;
+        const saved = {...prev,...input};
+        if (mode === 'subtasks') {
+          saved.subtasks = input.subtasks.map(draft => {
+            const old = prev.subtasks.find(s=>s.id===draft.id);
+            const changed = !old || changedSubtaskDoneIds?.includes(draft.id);
+            const done = changed ? draft.done : old.done;
+            const completedAt = changed && done !== (old?.done ?? false) ? (done ? new Date().toISOString() : null) : old?.completedAt ?? null;
+            return {id:draft.id,text:draft.text,done,completedAt,schedule:old?.schedule ?? null};
+          });
+        }
+        state.snap.tasks[i]=saved;
+        return structuredClone(saved);
+      }
       case 'upsert_draft': { const saved = {...args.input,id:args.input.id||'draft-'+calls.length,updatedAt:day}; state.snap.drafts = [...state.snap.drafts.filter(d=>d.id!==saved.id),saved]; return saved; }
       case 'soft_delete_task': {
         const target = state.snap.tasks.find(t=>t.id===args.taskId);
@@ -166,6 +208,7 @@ async function run() {
     await rpc('Runtime.enable');
     await rpc('Page.enable');
     await rpc('Emulation.setDeviceMetricsOverride',{width:960,height:640,deviceScaleFactor:1,mobile:false});
+    if (mode === 'subtasks') await rpc('Emulation.setTimezoneOverride',{timezoneId:'Asia/Shanghai'});
     await rpc('Page.navigate',{url:`http://127.0.0.1:${port}/`});
     await wait('window.audit?.calls.some(x=>x.cmd==="list_recurring_occurrences_range") && document.querySelector(".dw-workbench")');
     const day = await evaluate('audit.snap.tasks[0].date');
@@ -947,7 +990,7 @@ async function run() {
         return ev.defaultPrevented;
       }), true, 'floating window must prevent default contextmenu');
       await click('.dw-fl-sub-trigger');
-      assert.deepEqual(await order('.dw-fl-sub-item label span'), ['B','C','A']);
+      assert.deepEqual(await order('.dw-fl-sub-item label .dw-fl-sub-text'), ['B','C','A']);
       const checked = '.dw-fl-sub-item input:checked';
       const checkImage = () => js(s => getComputedStyle(document.querySelector(s)).backgroundImage, checked);
       assert.match(await checkImage(), /svg\+xml/);
@@ -958,7 +1001,7 @@ async function run() {
       await fault('update_task',true);
       await dragSubtask('A','B',0.2);
       await wait('document.querySelector(".dw-fl-toast.is-error")');
-      assert.deepEqual(await order('.dw-fl-sub-item label span'), ['B','C','A']);
+      assert.deepEqual(await order('.dw-fl-sub-item label .dw-fl-sub-text'), ['B','C','A']);
       await fault('update_task',false);
       await dragSubtask('A','B',0.2);
       await wait('audit.snap.tasks[0].subtasks[0].id === "A"');
@@ -970,6 +1013,7 @@ async function run() {
       await click('.dw-sub-popover-trigger');
       await wait('document.querySelector(".dw-sub-popover")?.style.visibility === "visible"');
       await dragSubtask('A','B',0.8,'escape');
+      assert.equal(await writes('set_subtask_schedule'), 0, 'reordering must not schedule');
       assert.equal(await count('.dw-sub-popover'), 1);
       assert.equal(await writes('update_task'), 0);
       await defer('update_task');
@@ -996,6 +1040,7 @@ async function run() {
           return btn.querySelectorAll('svg').length >= 1 && !text.includes('查看子任务') && !text.includes('收起子任务');
         }, trigger), true, 'all-day subtask toggle should show icon without verbose text');
         const before = await writes('update_task');
+        const doneBefore = await writes('set_subtask_done');
         await click(trigger);
         await wait(`document.querySelector('${box}')?.getBoundingClientRect().width > 0`);
         assert.equal(await writes('update_task'), before);
@@ -1009,16 +1054,21 @@ async function run() {
           for (const type of ['keyDown','keyUp']) await rpc('Input.dispatchKeyEvent',{type,key:' ',code:'Space',windowsVirtualKeyCode:32});
         } else await click(box);
         await wait(`audit.snap.tasks[0].subtasks[0].done === ${done}`);
+        assert.equal(await writes('set_subtask_done'),doneBefore+1);
+        assert.deepEqual(await evaluate('audit.calls.findLast(x=>x.cmd==="set_subtask_done").args'),{taskId:'audit-task',subtaskId:'B',done});
+        assert.equal(await evaluate('audit.snap.tasks[0].subtasks[0].completedAt'),done ? '2026-10-01T01:00:00.000Z' : null);
         const beforeReorder = await savedOrder();
         assert.equal(beforeReorder, 'BAC');
         await dragSubtask('A','B',0.2);
         assert.equal(await savedOrder(), 'ABC');
-        assert.equal(await writes('update_task'), before + 2);
+        assert.equal(await writes('update_task'), before + 1);
         await js(s => document.querySelector(s).focus(), grip('A'));
         await press('ArrowDown');
         await wait('!document.querySelector(".dw-all-task-subtasks-list .dw-subtask-grip[aria-disabled]")');
         assert.equal(await savedOrder(), beforeReorder);
-        assert.equal(await writes('update_task'), before + 3);
+        assert.equal(await writes('update_task'), before + 2);
+        assert.equal(await writes('set_subtask_schedule'), 0);
+        assert.equal(await writes('set_subtask_done'),doneBefore+1);
         assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), '拖动排序：A');
         assert.equal(await evaluate('audit.snap.tasks[0].done'), false);
         assert.equal(await count('.dw-drawer-right'), 0);
@@ -1139,6 +1189,7 @@ async function run() {
       const savedSubtasks = beforeEdit.map(s => s.id === 'B' ? {...s, text:'最终标题'} : s);
       assert.deepEqual(await evaluate('audit.snap.tasks.find(t=>t.id==="audit-task").subtasks'), savedSubtasks);
       assert.equal(await writes('update_task'), 1);
+      assert.deepEqual(await evaluate('audit.calls.findLast(x=>x.cmd==="update_task").args.input.changedSubtaskDoneIds'),[],'a rename is not a completion edit');
       await openFlexDrawer();
       assert.deepEqual(await order('.dw-subtask-text'), savedSubtasks.map(s => s.text));
       log('DRAWER_SUBTASK_EDIT',{tooltipLightAndDark:true,escape:true,blankPreserved:true,shortcutSave:true,reopen:true});

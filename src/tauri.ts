@@ -22,6 +22,8 @@ import type {
   TagColor,
   Task,
   TaskInput,
+  Subtask,
+  SubtaskSchedule,
   WorkspaceSnapshot,
 } from "./types/dayweave";
 import { DEFAULT_FLOATING_STATE } from "./types/dayweave";
@@ -519,6 +521,8 @@ export async function createTask(input: TaskInput, fromDraftId: string | null = 
       id: st.id || `st-${Date.now()}-${idx}`,
       text: st.text,
       done: st.done,
+      completedAt: st.done ? now : null,
+      schedule: null,
     })),
     deletedAt: null,
     createdAt: now,
@@ -535,23 +539,64 @@ export async function updateTask(taskId: string, input: TaskInput): Promise<Task
   const idx = s.tasks.findIndex((t) => t.id === taskId);
   if (idx === -1) throw new Error("找不到指定任务");
   const prev = s.tasks[idx];
-  const dateStart = input.mode === "flex" ? input.dateStart : input.date;
-  const dateEnd = input.mode === "flex" && input.dateEnd >= dateStart ? input.dateEnd : dateStart;
+  const { changedSubtaskDoneIds = [], clearConflictingSubtaskSchedules = false, ...taskInput } = input;
+  const dateStart = taskInput.mode === "flex" ? taskInput.dateStart : taskInput.date;
+  const dateEnd = taskInput.mode === "flex" && taskInput.dateEnd >= dateStart ? taskInput.dateEnd : dateStart;
+  const keptIds = new Set(taskInput.subtasks.filter((st) => st.text.trim()).map((st, i) => st.id || `st-${Date.now()}-${i}`));
+  const conflicts = prev.subtasks.filter((old) => {
+    if (!old.schedule) return false;
+    return !keptIds.has(old.id) || taskInput.mode !== "flex" || old.schedule.date < dateStart || old.schedule.date > dateEnd;
+  });
+  if (conflicts.length > 0 && !clearConflictingSubtaskSchedules) {
+    throw new Error(`请先调整或取消以下子任务的时间安排：${conflicts.map((c) => c.text).join("、")}`);
+  }
   const updated: Task = {
     ...prev,
-    ...input,
+    ...taskInput,
     dateStart,
     dateEnd,
-    subtasks: input.subtasks.map((st, i) => ({
-      id: st.id || `st-${Date.now()}-${i}`,
-      text: st.text,
-      done: st.done,
-    })),
+    subtasks: taskInput.subtasks.filter((st) => st.text.trim()).map((st, i) => {
+      const id = st.id || `st-${Date.now()}-${i}`;
+      const old = prev.subtasks.find((item) => item.id === id);
+      const doneChanged = !old || changedSubtaskDoneIds.includes(id);
+      const done = old && !doneChanged ? old.done : st.done;
+      const completedAt = !old ? (done ? new Date().toISOString() : null) : doneChanged && done !== old.done ? (done ? new Date().toISOString() : null) : old.completedAt ?? null;
+      const keepSchedule = old?.schedule && taskInput.mode === "flex" && old.schedule.date >= dateStart && old.schedule.date <= dateEnd;
+      return { id, text: st.text.trim(), done, completedAt, schedule: keepSchedule ? old.schedule : null };
+    }),
     updatedAt: new Date().toISOString(),
   };
   s.tasks[idx] = updated;
   writeDevStore(s);
   return updated;
+}
+export async function setSubtaskDone(taskId: string, subtaskId: string, done: boolean): Promise<Task> {
+  if (isDesktopRuntime()) return invokeDesktop<Task>("set_subtask_done", { taskId, subtaskId, done });
+  const s = readDevStore();
+  const task = s.tasks.find((item) => item.id === taskId);
+  const subtask = task?.subtasks.find((item) => item.id === subtaskId);
+  if (!task || !subtask) throw new Error("找不到指定子任务");
+  if (subtask.done !== done) {
+    subtask.done = done;
+    subtask.completedAt = done ? new Date().toISOString() : null;
+    task.updatedAt = new Date().toISOString();
+    writeDevStore(s);
+  }
+  return structuredClone(task);
+}
+
+export async function setSubtaskSchedule(taskId: string, subtaskId: string, schedule: SubtaskSchedule | null): Promise<Task> {
+  if (isDesktopRuntime()) return invokeDesktop<Task>("set_subtask_schedule", { taskId, subtaskId, schedule });
+  const s = readDevStore();
+  const task = s.tasks.find((item) => item.id === taskId);
+  const subtask = task?.subtasks.find((item) => item.id === subtaskId);
+  if (!task || !subtask) throw new Error("找不到指定子任务");
+  if (task.mode !== "flex" || subtask.done) throw new Error("仅可安排未完成的全天／多日子任务");
+  if (schedule && (schedule.date < task.dateStart || schedule.date > task.dateEnd || schedule.startMin < 0 || schedule.duration < 15 || schedule.startMin + schedule.duration > 1440 || schedule.startMin % 5 || schedule.duration % 5)) throw new Error("子任务排期无效或超出母任务日期范围");
+  subtask.schedule = schedule;
+  task.updatedAt = new Date().toISOString();
+  writeDevStore(s);
+  return structuredClone(task);
 }
 
 export async function softDeleteTask(taskId: string): Promise<Task> {
@@ -955,7 +1000,7 @@ function normalizeFloatingState(raw: unknown): FloatingState {
   const theme: FloatingTheme =
     partial.theme === "dark" ? "dark" : partial.theme === "follow_main" ? "follow_main" : "light";
   return {
-    visible: Boolean(partial.visible),
+    visible: partial.visible !== false,
     view,
     lastExpandedView,
     layer,
@@ -970,7 +1015,7 @@ function normalizeFloatingState(raw: unknown): FloatingState {
     dockedEdge,
     dockCollapsed: Boolean(partial.dockCollapsed) && edgeSnap && dockedEdge !== "none",
     shortcut: typeof partial.shortcut === "string" ? partial.shortcut : DEFAULT_FLOATING_STATE.shortcut,
-    launchOnStart: Boolean(partial.launchOnStart),
+    launchOnStart: partial.launchOnStart !== false,
   };
 }
 

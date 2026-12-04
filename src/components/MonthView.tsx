@@ -12,7 +12,8 @@ import {
   shiftMonth,
 } from "../utils/dateUtils";
 import { layoutWeekMultiDayBars } from "../utils/monthSpanLayout";
-import { tip } from "./TooltipHost";
+import { subtaskCompletionLabel } from "../utils/subtaskSchedule";
+import { taskTip, tip } from "./TooltipHost";
 
 interface MonthViewProps {
   selectedDate: string;
@@ -189,31 +190,68 @@ export function MonthView({
                       })),
                   ].sort((a, b) => a.startMin - b.startMin);
 
+                  const dayScheduledSubtasks = tasks
+                    .filter((t) => t.mode === "flex" && !t.deletedAt)
+                    .flatMap((t) =>
+                      t.subtasks
+                        .filter((s) => s.schedule?.date === cell.date)
+                        .map((s) => ({
+                          id: `subtask:${t.id}:${s.id}`,
+                          kind: "subtask" as const,
+                          parentTaskId: t.id,
+                          parentTitle: t.title,
+                          ruleId: "",
+                          label: s.text,
+                          note: "",
+                          subtasksSummary: "",
+                          startMin: s.schedule!.startMin,
+                          timePrefix: fmtMinutes(s.schedule!.startMin),
+                          timeRange: `${fmtMinutes(s.schedule!.startMin)}–${fmtMinutes(s.schedule!.startMin + s.schedule!.duration)}（${fmtDuration(s.schedule!.duration)}）`,
+                          tagId: t.tagId,
+                          priority: t.priority,
+                          done: s.done,
+                          completedText: s.done ? subtaskCompletionLabel(s) : null,
+                        })),
+                    )
+                    .sort((a, b) => a.startMin - b.startMin);
+
                   const combinedDaily = [
                     ...daySingleFlex.map((f) => ({
                       id: f.id,
                       kind: "task" as const,
+                      parentTaskId: f.id,
+                      parentTitle: "",
                       ruleId: "",
                       label: f.title,
                       note: f.note.trim(),
+                      subtasksSummary:
+                        f.subtasks.length > 0
+                          ? `${f.subtasks.filter((s) => s.done).length}/${f.subtasks.length}`
+                          : "",
                       timePrefix: "",
                       timeRange: "全天",
                       tagId: f.tagId,
                       priority: f.priority,
                       done: f.done,
+                      completedText: null as string | null,
                     })),
                     ...dayTimeline.map((ev) => ({
                       id: ev.id,
                       kind: ev.kind,
+                      parentTaskId: ev.id,
+                      parentTitle: "",
                       ruleId: ev.ruleId,
                       label: ev.title,
                       note: ev.note,
+                      subtasksSummary: "",
                       timePrefix: fmtMinutes(ev.startMin),
                       timeRange: `${fmtMinutes(ev.startMin)}–${fmtMinutes(ev.startMin + ev.duration)}（${fmtDuration(ev.duration)}）`,
                       tagId: ev.tagId,
                       priority: ev.priority,
                       done: ev.done,
+                      completedText: null as string | null,
                     })),
+                    ...dayScheduledSubtasks,
                   ];
 
                   const shownDaily = combinedDaily.slice(0, maxDailyBars);
@@ -257,14 +295,6 @@ export function MonthView({
                       <div className="dw-month-items">
                         {shownDaily.map((item) => {
                           const tagName = getTagName(item.tagId);
-                          const itemTip = [
-                            item.priority ? `[${item.priority}] ${item.label}` : item.label,
-                            item.timeRange,
-                            tagName,
-                            item.note,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ");
                           return (
                             <button
                               key={item.id}
@@ -272,13 +302,28 @@ export function MonthView({
                               onClick={(e) => {
                                 e.stopPropagation();
                                 onSelectDate(cell.date);
-                                if (item.kind === "task") onOpenInspector(item.id);
+                                if (item.kind === "task" || item.kind === "subtask") onOpenInspector(item.parentTaskId);
                                 else if (item.ruleId) onInspectRecurringRule?.(item.ruleId);
                               }}
                               className={`dw-month-item-bar ev-${getColor(item.tagId)}${
+                                item.kind === "subtask" ? " is-subtask" : ""
+                              }${
                                 item.done ? " is-done" : ""
                               }`}
-                              {...tip(itemTip, { side: "top" })}
+                              {...taskTip(
+                                {
+                                  title: item.label,
+                                  parent: item.parentTitle || undefined,
+                                  schedule: item.timeRange,
+                                  priority: item.priority,
+                                  tagName,
+                                  subtasks: item.subtasksSummary || undefined,
+                                  note: item.note,
+                                  done: item.done,
+                                  completedText: item.completedText,
+                                },
+                                "top",
+                              )}
                             >
                               <span className="dw-month-item-title">{item.label}</span>
                               {item.timePrefix && (
@@ -304,14 +349,10 @@ export function MonthView({
                     const isSel = selectedTaskId === seg.task.id;
                     const isHov = hoveredSpanTaskId === seg.task.id;
                     const tagName = getTagName(seg.task.tagId);
-                    const spanTip = [
-                      seg.task.priority ? `[${seg.task.priority}] ${seg.task.title}` : seg.task.title,
-                      `${seg.task.dateStart} 至 ${seg.task.dateEnd}（共 ${seg.totalDays} 天）`,
-                      tagName,
-                      seg.task.note.trim(),
-                    ]
-                      .filter(Boolean)
-                      .join(" · ");
+                    const subSummary =
+                      seg.task.subtasks.length > 0
+                        ? `${seg.task.subtasks.filter((s) => s.done).length}/${seg.task.subtasks.length}`
+                        : undefined;
                     return (
                       <button
                         key={`${seg.task.id}-${week.key}`}
@@ -333,7 +374,18 @@ export function MonthView({
                           gridColumn: `${seg.startCol} / span ${seg.spanCols}`,
                           gridRow: seg.lane + 1,
                         }}
-                        {...tip(spanTip, { side: "top" })}
+                        {...taskTip(
+                          {
+                            title: seg.task.title,
+                            period: `${seg.task.dateStart} 至 ${seg.task.dateEnd}（共 ${seg.totalDays} 天）`,
+                            priority: seg.task.priority,
+                            tagName,
+                            subtasks: subSummary,
+                            note: seg.task.note,
+                            done: seg.task.done,
+                          },
+                          "top",
+                        )}
                       >
                         <span className="dw-month-span-title">
                           {seg.continuesLeft ? "续 · " : ""}

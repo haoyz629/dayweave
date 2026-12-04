@@ -372,7 +372,7 @@
   transition: padding-right var(--w-dur-fast) var(--w-ease);
 }
 .dw-woven-item.has-hover-action:hover .dw-woven-head,
-.dw-woven-item.has-hover-action:focus-within .dw-woven-head {
+.dw-woven-item.has-hover-action:is(:focus-visible, :has(:focus-visible)) .dw-woven-head {
   padding-right: 26px;
 }
 .dw-woven-item-title {
@@ -434,11 +434,11 @@
   transition: opacity var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease), background var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease);
 }
 .dw-woven-item:hover .dw-return-pool-btn,
-.dw-woven-item:focus-within .dw-return-pool-btn,
+.dw-woven-item:is(:focus-visible, :has(:focus-visible)) .dw-return-pool-btn,
 .dw-event-block:hover .dw-return-pool-btn,
-.dw-event-block:focus-within .dw-return-pool-btn,
+.dw-event-block:is(:focus-visible, :has(:focus-visible)) .dw-return-pool-btn,
 .dw-flex-card:hover .dw-return-pool-btn,
-.dw-flex-card:focus-within .dw-return-pool-btn,
+.dw-flex-card:is(:focus-visible, :has(:focus-visible)) .dw-return-pool-btn,
 .dw-return-pool-btn:focus-visible {
   opacity: 1;
 }
@@ -557,7 +557,7 @@
   transition: padding-right var(--w-dur-fast) var(--w-ease);
 }
 .dw-flex-card.has-hover-action:hover .dw-flex-card-right,
-.dw-flex-card.has-hover-action:focus-within .dw-flex-card-right {
+.dw-flex-card.has-hover-action:is(:focus-visible, :has(:focus-visible)) .dw-flex-card-right {
   padding-right: 26px;
 }
 .dw-flex-hover-action {
@@ -1400,7 +1400,7 @@
   transition: padding-right var(--w-dur-fast) var(--w-ease);
 }
 .dw-event-block:has(.dw-event-hover-action):hover .dw-event-head,
-.dw-event-block:has(.dw-event-hover-action):focus-within .dw-event-head {
+.dw-event-block:has(.dw-event-hover-action):is(:focus-visible, :has(:focus-visible)) .dw-event-head {
   padding-right: 26px;
 }
 .dw-event-left {
@@ -2463,6 +2463,11 @@
   .dw-month-item-time {
     display: inline;
   }
+}
+.dw-month-item-bar.is-subtask {
+  border-style: dashed;
+  box-shadow: none;
+  opacity: 0.9;
 }
 .dw-month-item-bar.is-done {
   opacity: 0.62;

@@ -29,6 +29,42 @@ export function tip(content: string | undefined | null, opts?: TooltipOptions): 
   return attrs;
 }
 
+export interface TaskTooltipFields {
+  title: string;
+  parent?: string;
+  schedule?: string;
+  period?: string;
+  priority?: string;
+  tagName?: string;
+  subtasks?: string;
+  note?: string;
+  done?: boolean;
+  completedText?: string | null;
+}
+
+export function taskTip(fields: TaskTooltipFields, side: TooltipSide = "top"): TooltipDataAttrs {
+  const lines = [
+    fields.parent ? `所属：${fields.parent}` : "",
+    fields.schedule ? `安排：${fields.schedule}` : "",
+    fields.period ? `周期：${fields.period}` : "",
+    fields.priority ? `优先：${fields.priority}` : "",
+    fields.tagName ? `标签：${fields.tagName}` : "",
+    fields.subtasks ? `进度：${fields.subtasks}` : "",
+    fields.note?.trim() ? `备注：${fields.note.trim()}` : "",
+    fields.completedText
+      ? `完成：${fields.completedText}`
+      : fields.done
+        ? "完成：✓ 已完成"
+        : "",
+  ].filter(Boolean);
+  return tip(fields.title, {
+    sub: lines.length > 0 ? lines.join("\n") : undefined,
+    side,
+  });
+}
+
+const STRUCTURED_ROW_RE = /^(所属|安排|周期|优先|标签|进度|备注|完成)：/;
+
 interface ActiveTooltip {
   text: string;
   sub: string;
@@ -217,7 +253,42 @@ export function TooltipHost() {
       style={coords ? { left: `${coords.left}px`, top: `${coords.top}px` } : { left: 0, top: 0 }}
     >
       <span className="dw-tooltip-text">{active.text}</span>
-      {active.sub && <span className="dw-tooltip-sub">{active.sub}</span>}
+      {active.sub && (
+        active.sub.includes("\n") || STRUCTURED_ROW_RE.test(active.sub) ? (
+          <div className="dw-tooltip-rows">
+            {active.sub.split("\n").filter(Boolean).map((line, idx) => {
+              const sep = line.indexOf("：");
+              if (sep === -1) return <span key={idx} className="dw-tooltip-row-full">{line}</span>;
+              const label = line.slice(0, sep);
+              const val = line.slice(sep + 1);
+              const cls =
+                label === "完成"
+                  ? " is-done tabular-nums"
+                  : label === "标签"
+                    ? " is-tag"
+                    : label === "优先"
+                      ? val === "P1"
+                        ? " is-p1"
+                        : val === "P2"
+                          ? " is-p2"
+                          : ""
+                      : label === "备注"
+                        ? " is-note"
+                        : label === "安排" || label === "周期" || label === "进度"
+                          ? " tabular-nums"
+                          : "";
+              return (
+                <div key={idx} className="dw-tooltip-row">
+                  <span className="dw-tooltip-row-label">{label}</span>
+                  <span className={`dw-tooltip-row-value${cls}`}>{val}</span>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <span className="dw-tooltip-sub">{active.sub}</span>
+        )
+      )}
       {active.kbd && <kbd className="dw-kbd">{active.kbd}</kbd>}
     </div>,
     document.body,

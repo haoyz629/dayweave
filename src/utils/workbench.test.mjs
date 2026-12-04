@@ -16,7 +16,8 @@ import {
   resolveFloatingTheme,
   resolveThemeMode,
 } from "./theme.ts";
-import { getTagColorLabel, parseSettingsMap } from "../types/dayweave.ts";
+import { DEFAULT_FLOATING_STATE, getTagColorLabel, parseSettingsMap } from "../types/dayweave.ts";
+import { findConflictingSubtaskSchedules, subtaskCompletionLabel } from "./subtaskSchedule.ts";
 
 const sampleTags = [
   { id: "work", name: "工作", color: "blue" },
@@ -506,6 +507,9 @@ test("theme mode and floating theme normalization/resolution follow light, dark,
   assert.equal(parseSettingsMap({ "ui.default_duration": "45" }).defaultDuration, 45);
   assert.equal(parseSettingsMap({ "ui.default_duration": "invalid" }).defaultDuration, 0);
 
+  assert.equal(DEFAULT_FLOATING_STATE.visible, true);
+  assert.equal(DEFAULT_FLOATING_STATE.launchOnStart, true);
+
   assert.equal(getTagColorLabel("blue", "light"), "蓝色");
   assert.equal(getTagColorLabel("blue", "light", true), "蓝色");
   assert.equal(getTagColorLabel("blue", "dark"), "蓝色");
@@ -513,4 +517,42 @@ test("theme mode and floating theme normalization/resolution follow light, dark,
   assert.equal(getTagColorLabel("emerald", "dark"), "翠绿");
   assert.equal(getTagColorLabel("amber", "dark"), "琥珀");
   assert.equal(getTagColorLabel("rose", "dark"), "玫红");
+});
+
+test("findConflictingSubtaskSchedules detects out-of-range, mode-change, and removed scheduled subtasks", () => {
+  const orig = {
+    id: "t1",
+    title: "季度规划",
+    note: "",
+    mode: "flex",
+    tagId: "",
+    priority: "",
+    done: false,
+    date: "2026-10-01",
+    startMin: 540,
+    duration: 60,
+    dateStart: "2026-10-01",
+    dateEnd: "2026-10-03",
+    subtasks: [
+      { id: "s1", text: "一", done: false, schedule: { date: "2026-10-02", startMin: 600, duration: 30 } },
+      { id: "s2", text: "二", done: false, schedule: { date: "2026-10-03", startMin: 660, duration: 30 } },
+      { id: "s3", text: "三", done: false, schedule: null },
+    ],
+    deletedAt: null,
+    createdAt: "",
+    updatedAt: "",
+  };
+  assert.deepEqual(
+    findConflictingSubtaskSchedules(orig, { ...orig, dateStart: "2026-10-03", dateEnd: "2026-10-03" }).map((s) => s.id),
+    ["s1"],
+  );
+  assert.deepEqual(
+    findConflictingSubtaskSchedules(orig, { ...orig, mode: "pool" }).map((s) => s.id),
+    ["s1", "s2"],
+  );
+  assert.deepEqual(
+    findConflictingSubtaskSchedules(orig, { ...orig, subtasks: [orig.subtasks[0], orig.subtasks[2]] }).map((s) => s.id),
+    ["s2"],
+  );
+  assert.equal(subtaskCompletionLabel({ id: "s", text: "a", done: true, completedAt: null }), null);
 });

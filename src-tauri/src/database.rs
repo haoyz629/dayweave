@@ -19,8 +19,11 @@ use crate::holiday_calendar::{
 #[path = "database_reminder.rs"]
 mod database_reminder;
 
+#[path = "database_subtasks.rs"]
+mod database_subtasks;
+
 const BASE_SCHEMA_VERSION: i64 = 2;
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const TRASH_RETENTION_DAYS: i64 = 30;
 
 pub struct Database {
@@ -42,6 +45,16 @@ pub struct SubtaskDto {
     pub id: String,
     pub text: String,
     pub done: bool,
+    pub completed_at: Option<String>,
+    pub schedule: Option<SubtaskSchedule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtaskSchedule {
+    pub date: String,
+    pub start_min: i64,
+    pub duration: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -85,6 +98,9 @@ pub struct TaskInput {
     pub date_end: String,
     #[serde(default)]
     pub subtasks: Vec<SubtaskInput>,
+    pub changed_subtask_done_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub clear_conflicting_subtask_schedules: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -515,8 +531,11 @@ impl Database {
             tx.execute_batch(OCCURRENCE_SCHEMA_SQL)?;
             tx.execute_batch(holiday_calendar::MIGRATION)?;
             Self::seed_defaults(&tx)?;
-        } else if version < SCHEMA_VERSION {
+        } else if version < 3 {
             migrate_recurring_snapshots(&tx)?;
+        }
+        if version < 4 {
+            tx.execute_batch(database_subtasks::MIGRATION)?;
         }
         tx.execute_batch(database_reminder::MIGRATION)?;
         if version < SCHEMA_VERSION {
@@ -708,43 +727,6 @@ impl Database {
 
     // ---- Tasks & Subtasks ----
 
-    fn load_subtasks_map(&self) -> AppResult<HashMap<String, Vec<SubtaskDto>>> {
-        let mut stmt = self.connection.prepare(
-            "SELECT id, task_id, text, done FROM task_subtasks ORDER BY sort_order ASC, rowid ASC",
-        )?;
-        let mut map: HashMap<String, Vec<SubtaskDto>> = HashMap::new();
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(1)?,
-                SubtaskDto {
-                    id: r.get(0)?,
-                    text: r.get(2)?,
-                    done: r.get::<_, i64>(3)? != 0,
-                },
-            ))
-        })?;
-        for row in rows {
-            let (task_id, sub) = row?;
-            map.entry(task_id).or_default().push(sub);
-        }
-        Ok(map)
-    }
-
-    fn load_task_subtasks(connection: &Connection, task_id: &str) -> AppResult<Vec<SubtaskDto>> {
-        let mut stmt = connection.prepare(
-            "SELECT id, text, done FROM task_subtasks WHERE task_id = ?1 ORDER BY sort_order ASC, rowid ASC",
-        )?;
-        let rows = stmt
-            .query_map([task_id], |r| {
-                Ok(SubtaskDto {
-                    id: r.get(0)?,
-                    text: r.get(1)?,
-                    done: r.get::<_, i64>(2)? != 0,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
-    }
 
     pub fn list_tasks(&self, deleted_only: bool) -> AppResult<Vec<TaskDto>> {
         let mut subtasks_map = self.load_subtasks_map()?;
@@ -878,20 +860,7 @@ impl Database {
                 now,
             ],
         )?;
-        for (idx, sub) in subtasks.into_iter().enumerate() {
-            let text = sub.text.trim();
-            if text.is_empty() {
-                continue;
-            }
-            let sid = sub
-                .id
-                .filter(|v| !v.trim().is_empty())
-                .unwrap_or_else(|| format!("st-{}", Uuid::new_v4()));
-            tx.execute(
-                "INSERT INTO task_subtasks (id, task_id, text, done, sort_order) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![sid, id, text, i64::from(sub.done), idx as i64],
-            )?;
-        }
+        Self::sync_subtasks(&tx, &id, subtasks, None, false, &now)?;
         if let Some(draft_id) = from_draft_id {
             if tx.execute("DELETE FROM drafts WHERE id = ?1", [draft_id])? == 0 {
                 return Err(AppError::NotFound("找不到待转换的草稿".into()));
@@ -902,7 +871,9 @@ impl Database {
         Ok(saved)
     }
 
-    pub fn update_task(&mut self, task_id: &str, input: TaskInput) -> AppResult<TaskDto> {
+    pub fn update_task(&mut self, task_id: &str, mut input: TaskInput) -> AppResult<TaskDto> {
+        let changed_done = input.changed_subtask_done_ids.take();
+        let clear_conflicts = input.clear_conflicting_subtask_schedules;
         let (title, note, mode, tag_id, priority, done, date, start_min, duration, date_start, date_end, subtasks) =
             Self::normalize_task_input(input)?;
         let now = now_rfc3339();
@@ -931,23 +902,10 @@ impl Database {
         if changed == 0 {
             return Err(AppError::NotFound("找不到可编辑的任务".into()));
         }
-        tx.execute("DELETE FROM task_subtasks WHERE task_id = ?1", [task_id])?;
-        for (idx, sub) in subtasks.into_iter().enumerate() {
-            let text = sub.text.trim();
-            if text.is_empty() {
-                continue;
-            }
-            let sid = sub
-                .id
-                .filter(|v| !v.trim().is_empty())
-                .unwrap_or_else(|| format!("st-{}", Uuid::new_v4()));
-            tx.execute(
-                "INSERT INTO task_subtasks (id, task_id, text, done, sort_order) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![sid, task_id, text, i64::from(sub.done), idx as i64],
-            )?;
-        }
+        Self::sync_subtasks(&tx, task_id, subtasks, changed_done.as_deref(), clear_conflicts, &now)?;
+        let saved = Self::read_task(&tx, task_id)?;
         tx.commit()?;
-        self.get_task(task_id)
+        Ok(saved)
     }
 
     pub fn soft_delete_task(&mut self, task_id: &str) -> AppResult<TaskDto> {
@@ -1681,6 +1639,8 @@ mod tests {
             duration: 60,
             date_start: "2026-11-26".into(),
             date_end: "2026-11-26".into(),
+            changed_subtask_done_ids: None,
+            clear_conflicting_subtask_schedules: false,
             subtasks: vec![
                 SubtaskInput {
                     id: None,
@@ -2045,6 +2005,10 @@ mod tests {
 
         db.archive_recurring_rule(&rule.id).unwrap();
         // The previous package already used snapshots but still reported schema version 2.
+        db.connection.execute_batch("ALTER TABLE task_subtasks DROP COLUMN scheduled_duration;
+            ALTER TABLE task_subtasks DROP COLUMN scheduled_start_min;
+            ALTER TABLE task_subtasks DROP COLUMN scheduled_date;
+            ALTER TABLE task_subtasks DROP COLUMN completed_at;").unwrap();
         db.connection.pragma_update(None, "user_version", 2).unwrap();
         drop(db);
         let mut db = Database::open(&path).unwrap();

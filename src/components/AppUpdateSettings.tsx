@@ -169,7 +169,7 @@ export function AppUpdateSettings({ update, autoCheck, disabled, hasUnsavedWork,
                   : value?.phase === "installing"
                     ? "正在启动安装程序…"
                     : value?.phase === "ready"
-                      ? (value.error ?? (hasUnsavedWork ? "请先保存或关闭当前编辑，再安装更新" : `版本 ${value.version} 已通过签名校验`))
+                      ? (value.error ?? (hasUnsavedWork ? "请先保存或关闭当前编辑，再安装更新" : "安装包已通过签名校验，确认后将退出并安装"))
                       : value?.phase === "failed"
                         ? value.error
                         : "尚未检查更新";
@@ -189,7 +189,15 @@ export function AppUpdateSettings({ update, autoCheck, disabled, hasUnsavedWork,
               <span className="dw-update-headline">{headline}</span>
               {targetVersion && (
                 <span className="dw-update-ver-pill font-mono tabular-nums">
-                  {currentVersion ? `${formatVersion(currentVersion)} → ${formatVersion(targetVersion)}` : formatVersion(targetVersion)}
+                  {currentVersion ? (
+                    <>
+                      <span className="dw-update-ver-from">{formatVersion(currentVersion)}</span>
+                      <span className="dw-update-ver-arrow" aria-hidden="true">→</span>
+                      <span className="dw-update-ver-to">{formatVersion(targetVersion)}</span>
+                    </>
+                  ) : (
+                    <span className="dw-update-ver-to">{formatVersion(targetVersion)}</span>
+                  )}
                 </span>
               )}
             </div>
@@ -266,26 +274,70 @@ export function AppUpdateSettings({ update, autoCheck, disabled, hasUnsavedWork,
       {confirming && (
         <dialog
           ref={confirmation}
-          className="dw-modal"
+          className="dw-modal dw-update-modal"
           aria-labelledby="dw-app-update-title"
           aria-describedby="dw-app-update-confirm"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") e.stopPropagation();
+          }}
           onClose={() => {
             if (!confirmation.current?.open) setConfirming(false);
           }}
         >
-          <div className="dw-modal-header">
-            <span id="dw-app-update-title" className="dw-modal-title">安装应用更新？</span>
-          </div>
-          <form method="dialog" className="dw-modal-form">
-            {targetVersion && (
-              <div className="dw-update-modal-ver font-mono tabular-nums">
-                {currentVersion ? `${formatVersion(currentVersion)} → ${formatVersion(targetVersion)}` : formatVersion(targetVersion)}
+          <div className="dw-update-modal-top">
+            <div className="dw-update-modal-badge" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 3l7 3v5.5c0 4.5-3 7.8-7 9.5-4-1.7-7-5-7-9.5V6l7-3z" />
+                <path d="M9 12.2l2 2 4.2-4.2" />
+              </svg>
+            </div>
+            <div className="dw-update-modal-heading">
+              <h3 id="dw-app-update-title" className="dw-update-modal-title">安装应用更新</h3>
+              <div className="dw-update-modal-meta">
+                {targetVersion && (
+                  <>
+                    <span className="font-mono tabular-nums">
+                      {currentVersion ? (
+                        <>
+                          {formatVersion(currentVersion)}
+                          <span className="dw-update-modal-arrow" aria-hidden="true"> → </span>
+                          <strong className="dw-update-modal-target">{formatVersion(targetVersion)}</strong>
+                        </>
+                      ) : (
+                        <strong className="dw-update-modal-target">{formatVersion(targetVersion)}</strong>
+                      )}
+                    </span>
+                    <span className="dw-update-modal-sep" aria-hidden="true">·</span>
+                  </>
+                )}
+                <span className="dw-update-modal-verified">已通过签名校验</span>
               </div>
-            )}
-            <p id="dw-app-update-confirm" style={{ margin: 0 }}>
-              今序及桌面浮窗将退出，随后运行安装程序。请先提交所有快录内容；已保存的任务和设置不会被清除。
+            </div>
+          </div>
+
+          <form method="dialog" className="dw-update-modal-form">
+            <p id="dw-app-update-confirm" className="dw-update-modal-lead">
+              今序主窗口及桌面浮窗将退出，随后自动运行安装程序。
             </p>
-            <div className="dw-modal-footer">
+            <div className="dw-update-modal-notes">
+              <div className="dw-update-modal-note">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                  <path d="M16 17l5-5-5-5" />
+                  <path d="M21 12H9" />
+                </svg>
+                <span>如有未提交的快录或编辑内容，请先保存后再继续</span>
+              </div>
+              <div className="dw-update-modal-note is-safe">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <ellipse cx="12" cy="5" rx="8" ry="3" />
+                  <path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5" />
+                  <path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3" />
+                </svg>
+                <span>已保存的任务、日程与偏好设置均完整保留，不会被清除</span>
+              </div>
+            </div>
+            <div className="dw-update-modal-footer">
               <button type="submit" className="dw-btn-ghost" autoFocus>稍后</button>
               <button
                 type="button"

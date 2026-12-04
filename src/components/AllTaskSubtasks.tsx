@@ -1,10 +1,16 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import type { Task } from "../types/dayweave";
+import type { Subtask, Task } from "../types/dayweave";
+import { fmtMinutes } from "../utils/dateUtils";
+import { subtaskCompletionLabel } from "../utils/subtaskSchedule";
+import "../styles/subtaskSchedule.css";
 import { SortableSubtasks } from "./SortableSubtasks";
 import { tip } from "./TooltipHost";
 
 interface AllTaskSubtasksProps {
   task: Task;
+  viewedDate?: string;
+  onQuickScheduleSubtask?: (task: Task, subtask: Subtask) => void;
+  onLocateSubtaskSchedule?: (task: Task, subtask: Subtask) => void;
   onToggleSubtaskDone: (task: Task, subtaskId: string) => void;
   onReorderSubtasks: (task: Task, subtasks: Task["subtasks"]) => Promise<void>;
   onExpand?: (trigger: HTMLButtonElement) => void;
@@ -32,7 +38,30 @@ const ChevronIcon = () => (
   </svg>
 );
 
-export function AllTaskSubtasks({ task, onToggleSubtaskDone, onReorderSubtasks, onExpand }: AllTaskSubtasksProps) {
+const ScheduledClockIcon = () => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="8" cy="8" r="5.75" />
+    <path d="M8 4.8v3.2l2.2 1.3" />
+  </svg>
+);
+
+const ArrangeClockIcon = () => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M13.5 8A5.5 5.5 0 1 1 8 2.5" />
+    <path d="M8 5v3l2 1.2" />
+    <path d="M12.5 2v3.5M10.75 3.75h3.5" />
+  </svg>
+);
+
+export function AllTaskSubtasks({
+  task,
+  viewedDate,
+  onQuickScheduleSubtask,
+  onLocateSubtaskSchedule,
+  onToggleSubtaskDone,
+  onReorderSubtasks,
+  onExpand,
+}: AllTaskSubtasksProps) {
   const [expanded, setExpanded] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
@@ -70,18 +99,88 @@ export function AllTaskSubtasks({ task, onToggleSubtaskDone, onReorderSubtasks, 
       {expanded && (
         <SortableSubtasks className="dw-all-task-subtasks-list" subtasks={task.subtasks}
           onReorder={(subtasks) => onReorderSubtasks(task, subtasks)}>
-          {(subtask) => (
-            <label className="dw-all-task-subtask">
-              <input
-                type="checkbox"
-                className="dw-checkbox"
-                checked={subtask.done}
-                aria-label={subtask.text}
-                onChange={() => onToggleSubtaskDone(task, subtask.id)}
-              />
-              <span className={subtask.done ? "is-done" : undefined}>{subtask.text}</span>
-            </label>
-          )}
+          {(subtask) => {
+            const schedule = subtask.schedule;
+            const isFlex = task.mode === "flex";
+            const canQuickSchedule = isFlex && !task.deletedAt && !subtask.done && !schedule && Boolean(onQuickScheduleSubtask);
+            const planned = schedule
+              ? `${schedule.date} ${fmtMinutes(schedule.startMin)}–${fmtMinutes(schedule.startMin + schedule.duration)}`
+              : null;
+            const completion = subtask.done ? subtaskCompletionLabel(subtask, viewedDate) : null;
+            const completionTip = subtask.done ? subtaskCompletionLabel(subtask) : null;
+            const showFacts = Boolean(completion || canQuickSchedule || (isFlex && planned));
+            return (
+              <div className="dw-subtask-details">
+                <label className="dw-all-task-subtask">
+                  <input type="checkbox" className="dw-checkbox" checked={subtask.done}
+                    aria-label={subtask.text} onChange={() => onToggleSubtaskDone(task, subtask.id)} />
+                  <span className={subtask.done ? "is-done" : undefined} {...tip(subtask.text, { side: "top" })}>
+                    {subtask.text}
+                  </span>
+                </label>
+                {showFacts && (
+                  <div className="dw-subtask-facts">
+                    {completion && (
+                      <span className="dw-subtask-completion" {...tip(completionTip)}>
+                        {completion}
+                      </span>
+                    )}
+                    {isFlex && planned && (
+                      onLocateSubtaskSchedule ? (
+                        <button
+                          type="button"
+                          className="dw-subtask-arrange is-scheduled"
+                          data-no-drag
+                          aria-label={`定位到时间轴（已安排 ${planned}）：${subtask.text}`}
+                          onPointerDown={(event) => event.stopPropagation()}
+                          onMouseDown={(event) => event.stopPropagation()}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onLocateSubtaskSchedule(task, subtask);
+                          }}
+                          {...tip(`已安排：${planned}`, { side: "right" })}
+                        >
+                          <ScheduledClockIcon />
+                        </button>
+                      ) : (
+                        <span
+                          className="dw-subtask-scheduled-icon"
+                          aria-label={`已安排：${planned}`}
+                          {...tip(`已安排：${planned}`, { side: "right" })}
+                        >
+                          <ScheduledClockIcon />
+                        </span>
+                      )
+                    )}
+                    {canQuickSchedule && (
+                      <button
+                        type="button"
+                        draggable
+                        className="dw-subtask-arrange"
+                        data-no-drag
+                        aria-label={`安排到时间线：${subtask.text}`}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onDragStart={(event) => {
+                          event.stopPropagation();
+                          event.dataTransfer.effectAllowed = "move";
+                          event.dataTransfer.setData("application/x-dayweave-subtask", JSON.stringify({ taskId: task.id, subtaskId: subtask.id }));
+                        }}
+                        onDragEnd={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onQuickScheduleSubtask!(task, subtask);
+                        }}
+                        {...tip("拖到时间线，或单击快速安排", { side: "right" })}
+                      >
+                        <ArrangeClockIcon />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          }}
         </SortableSubtasks>
       )}
     </div>

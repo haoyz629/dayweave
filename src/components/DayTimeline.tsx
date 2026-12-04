@@ -1,7 +1,10 @@
 import { FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { resolveTimedDuration, TAG_COLOR_CSS } from "../types/dayweave";
-import type { AppSettings, Priority, RecurringOccurrence, Tag, Task } from "../types/dayweave";
+import type { AppSettings, Priority, RecurringOccurrence, Subtask, SubtaskSchedule, Tag, Task } from "../types/dayweave";
+import { subtaskCompletionLabel } from "../utils/subtaskSchedule";
+import { ScheduledSubtaskBlock, scheduledChildrenOn } from "./ScheduledSubtaskBlock";
+import { useTimelineSubtaskDrop } from "./useTimelineSubtaskDrop";
 import {
   fmtDuration,
   fmtMinutes,
@@ -17,7 +20,7 @@ import { getMaxVisibleSubtasks, selectSubtaskWindow } from "../utils/timelineSub
 import type { IndexedSubtask, SubtaskWindowResult } from "../utils/timelineSubtasks";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
 import { FluentSelect } from "./FluentSelect";
-import { tip } from "./TooltipHost";
+import { taskTip, tip } from "./TooltipHost";
 import { SortableSubtasks } from "./SortableSubtasks";
 
 const TOTAL_MINS = 24 * 60; // 1440px (1px = 1 minute)
@@ -38,6 +41,8 @@ interface DayTimelineProps {
   settings: AppSettings;
   tags: Tag[];
   tasks: Task[];
+  subtaskParents: Task[];
+  onScheduleSubtask: (task: Task, subtask: Subtask, schedule: SubtaskSchedule | null) => Promise<void>;
   occurrences: RecurringOccurrence[];
   selectedTaskId: string | null;
   justWovenTaskId?: string | null;
@@ -73,7 +78,7 @@ interface DayTimelineProps {
 
 interface DragInteraction {
   kind: "move" | "resize-top" | "resize-bottom";
-  entityKind: "task" | "occ";
+  entityKind: "task" | "occ" | "subtask";
   entityId: string;
   startY: number;
   origStart: number;
@@ -154,6 +159,8 @@ export function DayTimeline({
   settings,
   tags,
   tasks,
+  subtaskParents,
+  onScheduleSubtask,
   occurrences,
   selectedTaskId,
   justWovenTaskId,
@@ -193,6 +200,21 @@ export function DayTimeline({
   } | null>(null);
   const [subPopoverCoords, setSubPopoverCoords] = useState<{ left: number; top: number } | null>(null);
   const { pending, saving, save } = useSaveAttempt();
+  const scheduleWrites = useRef(new Set<string>());
+  const changeSchedule = useCallback(async (task: Task, subtask: Subtask, next: SubtaskSchedule | null) => {
+    const key = JSON.stringify([task.id, subtask.id]);
+    if (scheduleWrites.current.has(key) || subtask.done) return;
+    scheduleWrites.current.add(key);
+    try {
+      await onScheduleSubtask(task, subtask, next);
+    } catch (error) {
+      onLocateTodayToast(`子任务安排未保存：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      scheduleWrites.current.delete(key);
+    }
+  }, [onScheduleSubtask, onLocateTodayToast]);
+  const childDrop = useTimelineSubtaskDrop(subtaskParents, selectedDate, settings.snapStep, changeSchedule, onLocateTodayToast);
+  const dropGhost = childDrop.ghost ?? pointerDropGhost;
 
   // Clear batch auto-advance timers on unmount
   useEffect(() => {
@@ -350,28 +372,31 @@ export function DayTimeline({
     () => occurrences.filter((o) => o.mode === "timeline" && o.occurrenceDate === selectedDate),
     [occurrences, selectedDate],
   );
+  const dayChildren = useMemo(() => scheduledChildrenOn(subtaskParents, selectedDate), [subtaskParents, selectedDate]);
 
   useEffect(() => {
     if (didInitialScrollRef.current || !scrollRef.current || monthEntry?.waiting) return;
     didInitialScrollRef.current = true;
     const firstStart = monthEntry
-      ? Math.min(...dayTasks.map((task) => task.startMin), ...dayOccs.map((occ) => occ.startMin ?? 9 * 60 + 30))
+      ? Math.min(...dayTasks.map((task) => task.startMin), ...dayOccs.map((occ) => occ.startMin ?? 9 * 60 + 30), ...dayChildren.map((item) => item.schedule.startMin))
       : Infinity;
     const timeFallback = nowMinutes >= 8 * 60 && nowMinutes <= 22 * 60 ? Math.max(0, nowMinutes - 140) : 8 * 60 - 20;
     scrollRef.current.scrollTop = Number.isFinite(firstStart) ? Math.max(0, firstStart - 120) : timeFallback;
     monthEntry?.finish();
-  }, [dayTasks, dayOccs, monthEntry, nowMinutes]);
+  }, [dayTasks, dayOccs, dayChildren, monthEntry, nowMinutes]);
 
-  // Auto-scroll smoothly to a freshly woven task so it never disappears offscreen
+  // Auto-scroll smoothly to a freshly woven task or located subtask so it never disappears offscreen
   useEffect(() => {
     if (!justWovenTaskId || !scrollRef.current) return;
-    const targetTask = dayTasks.find((t) => t.id === justWovenTaskId);
-    if (!targetTask) return;
+    const targetStart =
+      dayTasks.find((t) => t.id === justWovenTaskId)?.startMin ??
+      dayChildren.find((c) => c.id === justWovenTaskId)?.schedule.startMin;
+    if (targetStart === undefined) return;
     scrollRef.current.scrollTo({
-      top: Math.max(0, targetTask.startMin - 120),
+      top: Math.max(0, targetStart - 120),
       behavior: "smooth",
     });
-  }, [justWovenTaskId, dayTasks]);
+  }, [justWovenTaskId, dayTasks, dayChildren]);
 
   useEffect(() => {
     if (inlineRange) {
@@ -486,6 +511,15 @@ export function DayTimeline({
       if (dragState) {
         const st = dragAt(dragState, e);
         setDragState(null);
+        if (st.entityKind === "subtask") {
+          const item = dayChildren.find((child) => child.id === st.entityId);
+          if (!st.moved) {
+            if (item) onOpenInspector(item.task.id);
+          } else if (item && !item.subtask.done && (st.origStart !== st.curStart || st.origDur !== st.curDur)) {
+            void changeSchedule(item.task, item.subtask, { date: item.schedule.date, startMin: st.curStart, duration: st.curDur });
+          }
+          return;
+        }
         if (!st.moved) {
           if (st.entityKind === "task") {
             onOpenInspector(st.entityId);
@@ -530,6 +564,8 @@ export function DayTimeline({
     tags,
     tasks,
     dayOccs,
+    dayChildren,
+    changeSchedule,
     onOpenInspector,
     onInspectRecurringRule,
     onMoveOrResizeTask,
@@ -578,20 +614,20 @@ export function DayTimeline({
         priority: inlineResolvedPriority,
       };
     }
-    if (pointerDropGhost) {
+    if (dropGhost) {
       return {
         kind: "drop" as const,
-        top: pointerDropGhost.top,
-        height: pointerDropGhost.height,
-        label: pointerDropGhost.title,
-        timeRange: `${fmtMinutes(pointerDropGhost.top)}–${fmtMinutes(pointerDropGhost.top + pointerDropGhost.height)}`,
-        right: fmtDuration(pointerDropGhost.height),
+        top: dropGhost.top,
+        height: dropGhost.height,
+        label: dropGhost.title,
+        timeRange: `${fmtMinutes(dropGhost.top)}–${fmtMinutes(dropGhost.top + dropGhost.height)}`,
+        right: fmtDuration(dropGhost.height),
         colorClass: "",
         priority: "" as Priority,
       };
     }
     return null;
-  }, [selectState, inlineRange, inlineTitle, inlineResolvedTagId, inlineResolvedPriority, tags, pointerDropGhost, selectedDate]);
+  }, [selectState, inlineRange, inlineTitle, inlineResolvedTagId, inlineResolvedPriority, tags, dropGhost, selectedDate]);
 
   // Compute combined overlap layout (including live dragged, pending reschedule, AND active select/drop ghost!)
   const layoutMap = useMemo(() => {
@@ -621,12 +657,16 @@ export function DayTimeline({
               : o.duration,
         };
       }),
+      ...dayChildren.map(({ id, schedule }) => {
+        const live = dragState?.entityKind === "subtask" && dragState.entityId === id && dragState.moved;
+        return { id, startMin: live ? dragState.curStart : schedule.startMin, duration: live ? dragState.curDur : schedule.duration };
+      }),
       ...(activeGhost
         ? [{ id: "__ghost__", startMin: activeGhost.top, duration: activeGhost.height }]
         : []),
     ];
     return layoutOverlappingItems(spans);
-  }, [dayTasks, dayOccs, dragState, pendingOccReschedule, activeGhost]);
+  }, [dayTasks, dayOccs, dayChildren, dragState, pendingOccReschedule, activeGhost]);
 
   const totalCount = dayTasks.length + dayOccs.length;
   const doneCount = dayTasks.filter((t) => t.done).length + dayOccs.filter((o) => o.done).length;
@@ -826,6 +866,7 @@ export function DayTimeline({
             className={`dw-timeline-grid${selectState?.moved ? " is-selecting" : ""}`}
             onMouseDown={handleGridMouseDown}
             onDoubleClick={handleGridDoubleClick}
+            {...childDrop.handlers}
           >
             {/* Hour & Half-Hour Lines (Hide Lines Intersecting Current Time Bar) */}
             {Array.from({ length: 25 }, (_, h) => {
@@ -949,6 +990,9 @@ export function DayTimeline({
                     </button>
                     <span className="dw-sub-step-num tabular-nums">{sub.stepNum}.</span>
                     <span className="dw-sub-text">{sub.text}</span>
+                    {sub.done && subtaskCompletionLabel(sub, selectedDate) && (
+                      <span className="dw-timeline-child-stamp">{subtaskCompletionLabel(sub, selectedDate)}</span>
+                    )}
                   </div>
                 );
 
@@ -1020,6 +1064,7 @@ export function DayTimeline({
                     key={ev.id}
                     tabIndex={0}
                     onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
                         onOpenInspector(ev.id);
@@ -1054,6 +1099,18 @@ export function DayTimeline({
                       left: `calc(${leftPct}% + 4px)`,
                       width: `calc(${widthPct}% - 10px)`,
                     }}
+                    {...taskTip(
+                      {
+                        title: ev.title,
+                        schedule: `${timeRangeStr}（${fmtDuration(duration)}）`,
+                        priority: ev.priority,
+                        tagName: tg?.name,
+                        subtasks: ev.subtasks.length > 0 ? `${subDone}/${ev.subtasks.length}` : undefined,
+                        note: noteText,
+                        done: ev.done,
+                      },
+                      "top",
+                    )}
                   >
                     <div
                       className="dw-resize-top"
@@ -1334,6 +1391,47 @@ export function DayTimeline({
                 );
               })}
 
+              {dayChildren.map((item) => {
+                const live = dragState?.entityKind === "subtask" && dragState.entityId === item.id && dragState.moved;
+                const { col = 0, totalCols = 1 } = layoutMap.get(item.id) ?? {};
+                const { startMin, duration } = item.schedule;
+                const parentColor = getColorClass(item.task.tagId);
+                const parentTag = tagMap.get(item.task.tagId);
+                return (
+                  <ScheduledSubtaskBlock
+                    key={item.id}
+                    item={item}
+                    color={parentColor}
+                    tagHex={TAG_COLOR_CSS[parentColor]}
+                    tagName={parentTag?.name}
+                    selected={selectedTaskId === item.task.id}
+                    justWoven={justWovenTaskId === item.id}
+                    dragging={!!live}
+                    startMin={live ? dragState.curStart : startMin}
+                    duration={live ? dragState.curDur : duration}
+                    style={{ left: `calc(${col * 100 / totalCols}% + 4px)`, width: `calc(${100 / totalCols}% - 10px)` }}
+                    onGesture={(kind, e) => {
+                      if (e.button !== 0) return;
+                      e.stopPropagation();
+                      setDragState({
+                        entityKind: "subtask",
+                        entityId: item.id,
+                        kind,
+                        startY: e.clientY,
+                        origStart: startMin,
+                        origDur: duration,
+                        curStart: startMin,
+                        curDur: duration,
+                        moved: false,
+                      });
+                    }}
+                    onOpenParent={() => onOpenInspector(item.task.id)}
+                    onToggle={() => onToggleSubtaskDone(item.task, item.subtask.id)}
+                    onQuickRemove={() => void changeSchedule(item.task, item.subtask, null)}
+                  />
+                );
+              })}
+
               {/* Recurring Occurrences (Now Draggable & Resizable with Scope Confirmation!) */}
               {dayOccs.map((occ) => {
                 const origStart = occ.startMin ?? 9 * 60 + 30;
@@ -1403,6 +1501,17 @@ export function DayTimeline({
                       left: `calc(${leftPct}% + 4px)`,
                       width: `calc(${widthPct}% - 10px)`,
                     }}
+                    {...taskTip(
+                      {
+                        title: occ.title,
+                        schedule: `${timeRangeStr}（${fmtDuration(duration)}）`,
+                        priority: occ.priority,
+                        tagName: tg?.name,
+                        note: noteText,
+                        done: occ.done,
+                      },
+                      "top",
+                    )}
                   >
                     <div
                       className="dw-resize-top"
@@ -1742,6 +1851,9 @@ export function DayTimeline({
                   </span>
                   <span className="dw-sub-pop-num tabular-nums">{idx + 1}.</span>
                   <span className="dw-sub-pop-text">{s.text}</span>
+                  {s.done && subtaskCompletionLabel(s) && (
+                    <span className="dw-timeline-child-stamp">{subtaskCompletionLabel(s)}</span>
+                  )}
                 </button>
               )}
             </SortableSubtasks>

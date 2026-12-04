@@ -30,3 +30,26 @@ fn tray_uses_a_fine_frame_and_solid_dw_with_transparent_outer_corners() {
     assert_eq!(pixel(9, 16), [38, 40, 37, 255], "D/W uses solid brand ink");
     assert!(pixel(1, 16)[3] > 0 && pixel(1, 16)[0] < 120, "fine frame remains visible");
 }
+
+#[test]
+fn windows_ico_contains_native_small_and_taskbar_png_frames() {
+    let ico: &[u8] = include_bytes!("../icons/icon.ico");
+    assert!(ico.len() > 6);
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    let mut png_sizes = Vec::with_capacity(count);
+    for idx in 0..count {
+        let entry = 6 + idx * 16;
+        let w = if ico[entry] == 0 { 256 } else { ico[entry] as u32 };
+        let h = if ico[entry + 1] == 0 { 256 } else { ico[entry + 1] as u32 };
+        let data_off = u32::from_le_bytes(ico[entry + 12..entry + 16].try_into().unwrap()) as usize;
+        assert_eq!(&ico[data_off..data_off + 4], b"\x89PNG", "frame {w}x{h} should be PNG");
+        assert_eq!(w, h);
+        png_sizes.push(w);
+    }
+    for required in [16, 24, 32, 48, 64, 128, 256] {
+        assert!(
+            png_sizes.contains(&required),
+            "icon.ico must include {required}px frame for Task Manager and Taskbar"
+        );
+    }
+}

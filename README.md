@@ -4,7 +4,7 @@
   <p><strong>让今天，井然有序。</strong><br /><em>Bring order to your day.</em></p>
   <p>面向 Windows 的本地任务与日程工作台。先记下待办，再决定它要占一个时段、留给全天，还是跨几天慢慢推进。</p>
   <p><strong><a href="https://github.com/haoyz629/dayweave/releases">下载 Windows 安装包</a></strong> · <a href="#快速上手">快速上手</a> · <a href="#从源码运行">从源码运行</a></p>
-  <p>源码版本 <strong>0.2.5</strong> · Windows 10 / 11（64 位） · 无需账号 · Apache-2.0</p>
+  <p>源码版本 <strong>0.2.6</strong> · Windows 10 / 11（64 位） · 无需账号 · Apache-2.0</p>
 </div>
 
 ![今序日视图：左侧是迷你日历、全天事项和待安排任务，右侧是支持并排任务的日时间轴](docs/assets/preview-day-timeline.png)

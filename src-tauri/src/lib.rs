@@ -9,9 +9,6 @@ mod floating_window;
 mod holiday_calendar;
 mod legacy;
 
-#[cfg(windows)]
-mod taskbar_icon;
-
 #[cfg(test)]
 mod logo_test;
 
@@ -525,6 +522,7 @@ fn toggle_main_window(app: &AppHandle) {
     }
 }
 
+#[cfg(any(test, not(windows)))]
 fn app_logo(mode: &str) -> Result<tauri::image::Image<'static>, String> {
     if !matches!(mode, "light" | "dark") {
         return Err("不支持的明暗模式".into());
@@ -537,22 +535,76 @@ fn tray_logo() -> tauri::image::Image<'static> {
     tauri::image::Image::new(include_bytes!("../icons/tray.rgba"), 32, 32)
 }
 
+#[cfg(windows)]
+fn apply_windows_window_icons(hwnd: isize) {
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::{
+            GetSystemMetrics, LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+            LR_SHARED, SM_CXSMICON, SM_CYSMICON, WM_SETICON,
+        },
+    };
+
+    const TAURI_EXE_ICON_ID: usize = 32512;
+    const TASKBAR_ICON_SIZE: i32 = 128;
+
+    unsafe {
+        let hmodule = GetModuleHandleW(std::ptr::null());
+        if hmodule.is_null() {
+            return;
+        }
+        let icon_id = TAURI_EXE_ICON_ID as *const u16;
+
+        let small_w = GetSystemMetrics(SM_CXSMICON).max(16);
+        let small_h = GetSystemMetrics(SM_CYSMICON).max(16);
+        let small_icon = LoadImageW(hmodule, icon_id, IMAGE_ICON, small_w, small_h, LR_SHARED);
+        if !small_icon.is_null() {
+            SendMessageW(
+                hwnd as HWND,
+                WM_SETICON,
+                ICON_SMALL as usize,
+                small_icon as isize,
+            );
+        }
+
+        let big_icon = LoadImageW(
+            hmodule,
+            icon_id,
+            IMAGE_ICON,
+            TASKBAR_ICON_SIZE,
+            TASKBAR_ICON_SIZE,
+            LR_SHARED,
+        );
+        if !big_icon.is_null() {
+            SendMessageW(
+                hwnd as HWND,
+                WM_SETICON,
+                ICON_BIG as usize,
+                big_icon as isize,
+            );
+        }
+    }
+}
+
 fn initialize_app_logo(app: AppHandle) -> Result<(), String> {
-    let icon = app_logo("light")?;
-    if let Some(window) = app.get_webview_window("main") {
-        window
-            .set_icon(icon.clone())
-            .map_err(|error| error.to_string())?;
-        #[cfg(windows)]
-        {
+    // On Windows, Tauri's default_window_icon reads icon.ico entry[0] (16x16) for ICON_SMALL and
+    // leaves ICON_BIG unset, causing Taskbar to upscale 16x16 into a blurry icon. Load native
+    // 32-bit PNG frames directly from the embedded multi-size icon.ico resource (32512) for both
+    // ICON_SMALL (Task Manager / small UI) and ICON_BIG (Taskbar / Alt+Tab).
+    #[cfg(windows)]
+    {
+        if let Some(window) = app.get_webview_window("main") {
             let hwnd = window.hwnd().map_err(|error| error.to_string())?.0 as isize;
-            let taskbar_app = app.clone();
+            apply_windows_window_icons(hwnd);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let icon = app_logo("light")?;
+        if let Some(window) = app.get_webview_window("main") {
             window
-                .run_on_main_thread(move || {
-                    taskbar_app
-                        .state::<taskbar_icon::TaskbarIcons>()
-                        .set_for_window(hwnd, "light");
-                })
+                .set_icon(icon)
                 .map_err(|error| error.to_string())?;
         }
     }
@@ -734,8 +786,6 @@ pub fn run() {
             )?
             .initialization_script(DISABLE_CONTEXT_MENU_SCRIPT)
             .build()?;
-            #[cfg(windows)]
-            application.manage(taskbar_icon::TaskbarIcons::new().map_err(std::io::Error::other)?);
             setup_tray(application)?;
             let app_handle = application.handle().clone();
             floating_window::initialize_main_window_theme(&app_handle);

@@ -18,7 +18,7 @@ import {
 import { filterPoolTasks, SHORT_TASK_MAX_MINUTES } from "../utils/poolFilter";
 import type { PoolFilter } from "../utils/poolFilter";
 import { buildMiniCalDotMap } from "../utils/miniCalDots";
-import { formatUpcomingTooltip, formatUpcomingWhen, selectUpcomingTasks } from "../utils/floatingUpcoming";
+import { formatUpcomingSchedule, formatUpcomingWhen, selectUpcomingTasks } from "../utils/floatingUpcoming";
 import { FluentSelect } from "./FluentSelect";
 import { tip } from "./TooltipHost";
 import { AllTaskSubtasks } from "./AllTaskSubtasks";
@@ -35,6 +35,7 @@ interface WorkbenchLeftPanelProps {
   onSelectDate: (date: string) => void;
   onEnterDayView: () => void;
   onOpenInspector: (taskId: string) => void;
+  onJumpToUpcomingTask: (date: string, taskId: string) => void;
   onInspectRecurringRule?: (ruleId: string) => void;
   onToggleTaskDone: (task: Task) => void;
   onToggleOccurrenceDone: (occ: RecurringOccurrence) => void;
@@ -109,6 +110,7 @@ export function WorkbenchLeftPanel({
   onSelectDate,
   onEnterDayView,
   onOpenInspector,
+  onJumpToUpcomingTask,
   onInspectRecurringRule,
   onToggleTaskDone,
   onToggleOccurrenceDone,
@@ -1014,15 +1016,17 @@ export function WorkbenchLeftPanel({
             </div>
           </>
         ) : (
-          <div className="dw-pool-list dw-upcoming-list win-scroll" role="tabpanel" aria-label="未来安排列表（仅浏览）">
+          <div className="dw-pool-list dw-upcoming-list win-scroll" role="tabpanel" aria-label="未来安排列表">
             {upcomingItems.length === 0 ? (
               <div className="dw-pool-empty">今天之后暂无已安排事项</div>
             ) : (
-              upcomingItems.map(({ task: t }) => (
-                <div
+              upcomingItems.map(({ task: t, targetDate }) => (
+                <button
                   key={t.id}
+                  type="button"
                   className="dw-upcoming-row"
-                  {...tip(formatUpcomingTooltip(t, todayDate), { side: "right" })}
+                  {...tip(t.title, { sub: formatUpcomingSchedule(t, todayDate), side: "right" })}
+                  onClick={() => onJumpToUpcomingTask(targetDate, t.id)}
                 >
                   <span
                     className="dw-upcoming-dot"
@@ -1035,7 +1039,7 @@ export function WorkbenchLeftPanel({
                   <span className="dw-upcoming-when font-mono tabular-nums">
                     {formatUpcomingWhen(t, todayDate)}
                   </span>
-                </div>
+                </button>
               ))
             )}
           </div>

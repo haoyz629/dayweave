@@ -88,10 +88,11 @@ import {
 import { layoutWeekMultiDayBars } from "../utils/monthSpanLayout";
 import { parseQuickCapture } from "../utils/quickCapture";
 import { findAvailableSlot } from "../utils/timelineLayout";
-import { formatUpcomingTooltip, formatUpcomingWhen, selectUpcomingTasks } from "../utils/floatingUpcoming";
+import { formatUpcomingSchedule, formatUpcomingWhen, selectUpcomingTasks } from "../utils/floatingUpcoming";
 import { buildFloatingOccurrenceRanges, mergeFloatingOccurrences } from "../utils/floatingOccurrenceRanges";
 import { SortableSubtasks } from "./SortableSubtasks";
 import { ThemeModeIcon } from "./ThemeModeIcon";
+import { tip, TooltipHost } from "./TooltipHost";
 
 const WEEKDAY_TINY = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 const BOARD_SPAN_HEIGHT = 16;
@@ -1015,6 +1016,7 @@ export function FloatingApp() {
   );
 
   useEffect(() => {
+    document.documentElement.dataset.theme = effectiveTheme;
     document.documentElement.style.colorScheme = effectiveTheme;
   }, [effectiveTheme]);
 
@@ -1199,7 +1201,6 @@ export function FloatingApp() {
                 : "is-side-bottom"
           }${isCapsule ? " is-capsule" : ""}`}
           aria-label="展开桌面浮窗"
-          title="移入或点击展开桌面浮窗"
           onPointerDown={(e) => {
             e.stopPropagation();
             void handleExpandDock();
@@ -1240,6 +1241,14 @@ export function FloatingApp() {
         : null;
     const subs = entry.task?.subtasks ?? [];
     const subOpen = Boolean(expandedSubs[entry.id]);
+    const entryTipSub =
+      isNow && entry.startMin !== null
+        ? `${fmtMinutes(entry.startMin)}–${endTimeLabel} · 剩 ${fmtRemain(remain)}`
+        : entry.mode === "timeline" && entry.startMin !== null
+          ? `${fmtMinutes(entry.startMin)}–${fmtMinutes(entry.startMin + entry.duration)}`
+          : multiDayProgress && entry.task
+            ? `${formatDateShortCn(entry.task.dateStart)}–${formatDateShortCn(entry.task.dateEnd)} · ${multiDayProgress}`
+            : "全天";
 
     return (
       <div
@@ -1259,7 +1268,7 @@ export function FloatingApp() {
           <div className="dw-fl-row-top">
             <span
               className="dw-fl-row-title"
-              title="点击在今序日视图查看"
+              {...tip(entry.title, { sub: entryTipSub, side: "top" })}
               onClick={() =>
                 void openMainWindowFocus(
                   entry.task?.mode === "flex"
@@ -1276,7 +1285,7 @@ export function FloatingApp() {
               className={`dw-fl-row-time${!entry.done && entry.mode === "timeline" ? " hide-on-hover" : ""}${
                 multiDayProgress ? " is-multiday" : ""
               }`}
-              title={isNow ? `进行中 · 剩余 ${fmtRemain(remain)}，${endTimeLabel} 结束` : undefined}
+              {...tip(isNow ? `进行中 · 剩余 ${fmtRemain(remain)}，${endTimeLabel} 结束` : null, { side: "top" })}
             >
               {isNow
                 ? `至 ${endTimeLabel}`
@@ -1289,7 +1298,7 @@ export function FloatingApp() {
                 <button
                   type="button"
                   className="dw-fl-micro-btn font-mono"
-                  title="顺延 15 分钟"
+                  {...tip("顺延 15 分钟", { side: "top" })}
                   disabled={savingSubtasks}
                   onClick={() => void handleDeferEntry(entry)}
                 >
@@ -1400,7 +1409,6 @@ export function FloatingApp() {
               if ((e.target as HTMLElement).closest("button")) return;
               void switchView(restoreTarget);
             }}
-            title={`拖动移动，双击${restoreLabel}`}
           >
             <span className="dw-fl-cap-dot" style={{ background: capColor }} />
             {flState.locked && (
@@ -1408,7 +1416,6 @@ export function FloatingApp() {
                 type="button"
                 className="dw-fl-lock-badge"
                 aria-label="位置已锁定，点击解锁"
-                title="位置已锁定，点击解锁"
                 onClick={() => void handleToggleLocked()}
               >
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1421,7 +1428,7 @@ export function FloatingApp() {
               type="button"
               className="dw-fl-cap-title-btn"
               data-fl-drag-passthrough="1"
-              title={capsuleFocus.entry ? `点击在主窗口查看「${capsuleFocus.entry.title}」(Ctrl+M)` : "点击打开今序主窗口 (Ctrl+M)"}
+              aria-label={capsuleFocus.entry ? `在主窗口查看 ${capsuleFocus.entry.title}` : "打开今序主窗口"}
               onClick={() => {
                 if (suppressClickAfterDragRef.current) {
                   suppressClickAfterDragRef.current = false;
@@ -1445,7 +1452,6 @@ export function FloatingApp() {
                   type="button"
                   className="dw-fl-ico"
                   aria-label="完成当前事项"
-                  title="完成当前事项"
                   onClick={() => void handleToggleEntryDone(capsuleFocus.entry!)}
                 >
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
@@ -1457,7 +1463,6 @@ export function FloatingApp() {
                 type="button"
                 className={`dw-fl-ico${capsuleQuickOpen ? " is-active" : ""}`}
                 aria-label="快速记录"
-                title="快速记录"
                 onClick={() => void toggleCapsuleQuick(!capsuleQuickOpen)}
               >
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
@@ -1468,7 +1473,6 @@ export function FloatingApp() {
                 type="button"
                 className="dw-fl-ico"
                 aria-label={restoreLabel}
-                title={restoreLabel}
                 onClick={() => void switchView(restoreTarget)}
               >
                 <svg
@@ -1487,7 +1491,6 @@ export function FloatingApp() {
                 type="button"
                 className="dw-fl-ico is-close"
                 aria-label="隐藏桌面浮窗"
-                title="隐藏桌面浮窗"
                 onClick={() => void handleHideFloating()}
               >
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
@@ -1624,7 +1627,7 @@ export function FloatingApp() {
               role="tab"
               aria-selected={poolOpen && footerTab === "pool"}
               className={`dw-fl-pool-tab${poolOpen && footerTab === "pool" ? " is-active" : ""}`}
-              title={p1PoolCount > 0 ? `待安排（含 ${p1PoolCount} 项 P1）` : "待安排池"}
+              {...tip(p1PoolCount > 0 ? `待安排（含 ${p1PoolCount} 项 P1）` : "待安排池", { side: "top" })}
               onClick={() => handleSelectFooterTab("pool")}
             >
               <span>待安排</span>
@@ -1636,7 +1639,7 @@ export function FloatingApp() {
               role="tab"
               aria-selected={poolOpen && footerTab === "upcoming"}
               className={`dw-fl-pool-tab${poolOpen && footerTab === "upcoming" ? " is-active" : ""}`}
-              title="今天之后已安排的事项（仅浏览）"
+              {...tip("今天之后已安排的事项", { side: "top" })}
               onClick={() => handleSelectFooterTab("upcoming")}
             >
               <span>未来安排</span>
@@ -1648,7 +1651,7 @@ export function FloatingApp() {
             className="dw-fl-pool-chev-btn"
             aria-expanded={poolOpen}
             aria-label={poolOpen ? "收起底部列表" : "展开底部列表"}
-            title={poolOpen ? "收起" : "展开"}
+            {...tip(poolOpen ? "收起" : "展开", { side: "top" })}
             onClick={() => setPoolOpen((v) => !v)}
           >
             <svg className="dw-fl-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -1674,7 +1677,7 @@ export function FloatingApp() {
                   {t.priority === "P1" && <span className="dw-fl-p1">P1</span>}
                   <span
                     className="dw-fl-pool-title"
-                    title={t.title}
+                    {...tip(t.title, { side: "top" })}
                     onClick={() => void openMainWindowFocus(targetDate, t.id, "day")}
                   >
                     {t.title}
@@ -1682,7 +1685,7 @@ export function FloatingApp() {
                   <button
                     type="button"
                     className="dw-fl-micro-btn is-accent"
-                    title={scheduleHint}
+                    {...tip(scheduleHint, { side: "top" })}
                     onClick={() => void handleSchedulePoolTask(t, targetDate)}
                   >
                     排入
@@ -1694,22 +1697,24 @@ export function FloatingApp() {
         )}
 
         {poolOpen && footerTab === "upcoming" && (
-          <div className="dw-fl-pool-list win-scroll" role="tabpanel" aria-label="未来安排列表（仅浏览）">
+          <div className="dw-fl-pool-list win-scroll" role="tabpanel" aria-label="未来安排列表">
             {upcomingTasks.length === 0 ? (
               <div className="dw-fl-empty dw-fl-pool-empty">今天之后暂无已安排事项</div>
             ) : (
-              upcomingTasks.map(({ task: t }) => (
-                <div
+              upcomingTasks.map(({ task: t, targetDate: upcomingDate }) => (
+                <button
                   key={t.id}
+                  type="button"
                   className={`dw-fl-upcoming-row dw-fl-c-${colorOf(t.tagId)}`}
-                  title={formatUpcomingTooltip(t, clock.date)}
+                  {...tip(t.title, { sub: formatUpcomingSchedule(t, clock.date), side: "top" })}
+                  onClick={() => void openMainWindowFocus(upcomingDate, t.id, "day")}
                 >
                   <span className="dw-fl-upcoming-dot" aria-hidden="true" />
                   {t.priority === "P1" && <span className="dw-fl-p1">P1</span>}
                   {t.priority === "P2" && <span className="dw-fl-p2">P2</span>}
                   <span className="dw-fl-upcoming-title">{t.title}</span>
                   <span className="dw-fl-upcoming-when font-mono">{formatUpcomingWhen(t, clock.date)}</span>
-                </div>
+                </button>
               ))
             )}
           </div>
@@ -1742,7 +1747,7 @@ export function FloatingApp() {
               type="button"
               className="dw-fl-title-btn"
               data-fl-drag-passthrough="1"
-              title="点击打开今序主窗口 (Ctrl+M)"
+              {...tip("打开今序主窗口", { shortcut: "Ctrl+M", side: "bottom" })}
               onClick={() => {
                 if (suppressClickAfterDragRef.current) {
                   suppressClickAfterDragRef.current = false;
@@ -1758,7 +1763,7 @@ export function FloatingApp() {
                 type="button"
                 className="dw-fl-lock-badge"
                 aria-label="位置已锁定，点击解锁"
-                title="位置已锁定，点击解锁"
+                {...tip("位置已锁定，点击解锁", { side: "bottom" })}
                 onClick={() => void handleToggleLocked()}
               >
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1796,7 +1801,7 @@ export function FloatingApp() {
               type="button"
               className="dw-fl-ico"
               aria-label="收起为精简悬浮条"
-              title="收起为精简悬浮条"
+              {...tip("收起为精简悬浮条", { side: "bottom" })}
               onClick={() => void switchView("capsule")}
             >
               <svg
@@ -1818,7 +1823,7 @@ export function FloatingApp() {
               className={`dw-fl-ico${popoverOpen ? " is-active" : ""}`}
               data-fl-popover-trigger="1"
               aria-label="通透度与浮窗偏好"
-              title="通透度与浮窗偏好"
+              {...tip("通透度与浮窗偏好", { side: "bottom" })}
               onClick={() => {
                 setCtxMenu(null);
                 setPopoverOpen((v) => !v);
@@ -1833,7 +1838,7 @@ export function FloatingApp() {
               type="button"
               className="dw-fl-ico is-close"
               aria-label="隐藏桌面浮窗"
-              title="隐藏桌面浮窗"
+              {...tip("隐藏桌面浮窗", { side: "bottom" })}
               onClick={() => void handleHideFloating()}
             >
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
@@ -2149,7 +2154,6 @@ export function FloatingApp() {
               <button
                 type="button"
                 className="dw-fl-link-btn"
-                title="快捷键 Ctrl+M 唤起主窗口"
                 onClick={() => void handleOpenMain()}
               >
                 <span>打开今序主工作台</span>
@@ -2157,7 +2161,7 @@ export function FloatingApp() {
                   <path d="M3.5 8h9M9 4.5 12.5 8 9 11.5" />
                 </svg>
               </button>
-              <kbd className="dw-fl-quick-kbd" title="浮窗内按 Ctrl+M 唤起主窗口">
+              <kbd className="dw-fl-quick-kbd" {...tip("浮窗内按 Ctrl+M 唤起主窗口", { side: "top" })}>
                 Ctrl+M
               </kbd>
             </div>
@@ -2271,7 +2275,7 @@ export function FloatingApp() {
                   type="button"
                   className="dw-fl-nav-seg is-icon"
                   aria-label="上个月"
-                  title="上个月"
+                  {...tip("上个月", { side: "bottom" })}
                   onClick={() => setMonthAnchor((d) => shiftMonth(d, -1))}
                 >
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -2281,7 +2285,7 @@ export function FloatingApp() {
                 <button
                   type="button"
                   className="dw-fl-nav-seg"
-                  title="回到今天"
+                  {...tip("回到今天", { side: "bottom" })}
                   onClick={() => {
                     setMonthAnchor(clock.date);
                     setSelectedDate(clock.date);
@@ -2293,7 +2297,7 @@ export function FloatingApp() {
                   type="button"
                   className="dw-fl-nav-seg is-icon"
                   aria-label="下个月"
-                  title="下个月"
+                  {...tip("下个月", { side: "bottom" })}
                   onClick={() => setMonthAnchor((d) => shiftMonth(d, 1))}
                 >
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -2531,7 +2535,6 @@ export function FloatingApp() {
                               setSelectedDate(cell.date);
                               void openMainWindowFocus(cell.date, undefined, "month");
                             }}
-                            title="点击跳转到今序月视图对应一天"
                           >
                             <div className="dw-fl-board-head">
                               <div className="dw-fl-board-num-wrap">
@@ -2558,7 +2561,13 @@ export function FloatingApp() {
                               <div
                                 key={ev.id}
                                 className={`dw-fl-board-ev dw-fl-c-${colorOf(ev.tagId)}${ev.done ? " is-done" : ""}`}
-                                title={ev.title}
+                                {...tip(ev.title, {
+                                  sub:
+                                    ev.mode === "timeline" && ev.startMin !== null
+                                      ? `${fmtMinutes(ev.startMin)}–${fmtMinutes(ev.startMin + ev.duration)}`
+                                      : "全天",
+                                  side: "top",
+                                })}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setSelectedDate(cell.date);
@@ -2597,7 +2606,10 @@ export function FloatingApp() {
                                 setSelectedDate(seg.task.dateStart);
                                 void openMainWindowFocus(seg.task.dateStart, seg.task.id, "month");
                               }}
-                              title={`${seg.task.title} · ${seg.task.dateStart} 至 ${seg.task.dateEnd}（共 ${seg.totalDays} 天）`}
+                              {...tip(seg.task.title, {
+                                sub: `${formatDateShortCn(seg.task.dateStart)}–${formatDateShortCn(seg.task.dateEnd)}（共 ${seg.totalDays} 天）`,
+                                side: "top",
+                              })}
                               className={`dw-fl-board-span-bar dw-fl-c-${color}${seg.task.done ? " is-done" : ""}${
                                 seg.continuesLeft ? " is-cont-left" : ""
                               }${seg.continuesRight ? " is-cont-right" : ""}${isHov ? " is-hovered" : ""}`}
@@ -2648,12 +2660,16 @@ export function FloatingApp() {
           role="separator"
           aria-orientation="horizontal"
           aria-label="拖动调整浮窗高度"
-          title={flState.view === "month-board" ? "拖动四边或四角可自由调整大月历大小" : "按住下拉可加长列表高度"}
+          {...tip(
+            flState.view === "month-board" ? "拖动四边或四角可自由调整大月历大小" : "按住下拉可加长列表高度",
+            { side: "top" },
+          )}
           onPointerDown={handleResizePointerDown("bottom")}
         />
 
         {renderDockOverlays(false, activeAccentHex)}
       </div>
+      <TooltipHost />
     </div>
   );
 }

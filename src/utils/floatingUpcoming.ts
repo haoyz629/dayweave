@@ -90,7 +90,7 @@ export function formatUpcomingWhen(task: Task, todayDate: string): string {
   return `${dateLabel} 全天`;
 }
 
-export function formatUpcomingTooltip(task: Task, todayDate: string): string {
+export function formatUpcomingSchedule(task: Task, todayDate: string): string {
   const targetDate = task.mode === "timeline" ? task.date : task.dateStart;
   const today = parseYmd(todayDate);
   const start = parseYmd(targetDate);
@@ -98,12 +98,16 @@ export function formatUpcomingTooltip(task: Task, todayDate: string): string {
   const prefix = start.year === today.year ? `${start.month}月${start.day}日` : `${start.year}年${start.month}月${start.day}日`;
 
   if (task.mode === "timeline") {
-    return `${prefix} ${wd} ${fmtTimeMin(task.startMin)}–${fmtTimeMin(task.startMin + task.duration)} · ${task.title}`;
+    return `${prefix} ${wd} ${fmtTimeMin(task.startMin)}–${fmtTimeMin(task.startMin + task.duration)}`;
   }
   if (task.dateEnd > task.dateStart) {
     const end = parseYmd(task.dateEnd);
     const endPrefix = end.year === start.year ? `${end.month}月${end.day}日` : `${end.year}年${end.month}月${end.day}日`;
-    return `${prefix}–${endPrefix} 全天 · ${task.title}`;
+    return `${prefix}–${endPrefix} 全天`;
   }
-  return `${prefix} ${wd} 全天 · ${task.title}`;
+  return `${prefix} ${wd} 全天`;
+}
+
+export function formatUpcomingTooltip(task: Task, todayDate: string): string {
+  return `${formatUpcomingSchedule(task, todayDate)} · ${task.title}`;
 }

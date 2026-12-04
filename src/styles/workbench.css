@@ -694,6 +694,8 @@
   gap: 5px;
 }
 .dw-upcoming-row {
+  width: 100%;
+  text-align: left;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -703,12 +705,15 @@
   background: var(--w-upcoming-bg);
   font-size: 12.5px;
   color: var(--w-text);
-  cursor: default;
-  transition: background-color var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease);
+  cursor: pointer;
+  transition: background-color var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease);
 }
 .dw-upcoming-row:hover {
   background: var(--w-card-hover);
   border-color: var(--w-upcoming-border-hover);
+}
+.dw-upcoming-row:hover .dw-upcoming-title {
+  color: var(--w-accent-ink);
 }
 .dw-upcoming-dot {
   width: 6px;

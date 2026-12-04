@@ -12,6 +12,35 @@ html.dw-floating-doc #root {
   height: 100%;
 }
 
+html.dw-floating-doc .dw-tooltip {
+  max-width: min(276px, calc(100vw - 16px));
+  padding: 5px 9px;
+  font-size: 11.5px;
+  flex-wrap: wrap;
+  gap: 2px 7px;
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(15, 23, 42, 0.12);
+  color: #0F172A;
+  box-shadow:
+    0 10px 24px rgba(15, 23, 42, 0.14),
+    0 2px 6px rgba(15, 23, 42, 0.06);
+}
+html.dw-floating-doc .dw-tooltip-sub {
+  font-size: 11px;
+  color: #5B6B82;
+}
+html.dw-floating-doc[data-theme="dark"] .dw-tooltip {
+  background: rgba(36, 36, 38, 0.97);
+  border-color: rgba(255, 255, 255, 0.13);
+  color: #F5F5F7;
+  box-shadow:
+    0 12px 28px rgba(0, 0, 0, 0.50),
+    0 2px 8px rgba(0, 0, 0, 0.30);
+}
+html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
+  color: #AEAEB2;
+}
+
 .dw-fl-root {
   width: 100%;
   height: 100%;
@@ -913,8 +942,12 @@ html.dw-floating-doc #root {
   color: var(--w-accent-ink);
 }
 
-/* Read-Only Upcoming Scheduled Rows (Browse Only) */
+/* Clickable Upcoming Scheduled Rows */
 .dw-fl-upcoming-row {
+  width: 100%;
+  border: none;
+  background: transparent;
+  text-align: left;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -922,11 +955,14 @@ html.dw-floating-doc #root {
   border-radius: var(--w-radius-sm);
   font-size: 12px;
   color: var(--fl-ink-primary);
-  cursor: default;
-  transition: background 130ms var(--w-ease);
+  cursor: pointer;
+  transition: background 130ms var(--w-ease), color 130ms var(--w-ease);
 }
 .dw-fl-upcoming-row:hover {
-  background: rgba(255, 255, 255, 0.36);
+  background: rgba(255, 255, 255, 0.44);
+}
+.dw-fl-upcoming-row:hover .dw-fl-upcoming-title {
+  color: var(--w-accent-ink);
 }
 .dw-fl-upcoming-dot {
   width: 5.5px;
@@ -941,6 +977,7 @@ html.dw-floating-doc #root {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition: color 130ms var(--w-ease);
 }
 .dw-fl-upcoming-when {
   font-variant-numeric: tabular-nums;

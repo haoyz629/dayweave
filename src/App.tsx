@@ -121,7 +121,7 @@ type HistoryStep = -1 | 1;
 
 type InspectorLeaveAction =
   | { kind: "close" }
-  | { kind: "switchTask"; taskId: string }
+  | { kind: "switchTask"; taskId: string; date?: string }
   | { kind: "openDrafts" }
   | { kind: "switchModule"; module: AppModule }
   | { kind: "stepHistory"; step: HistoryStep }
@@ -347,6 +347,10 @@ export default function App() {
     if (action.kind === "close") {
       setSelectedTaskId(null);
     } else if (action.kind === "switchTask") {
+      if (action.date) {
+        setMonthEntryDate(null);
+        navigate({ activeModule: "workbench", calendarView: "day", selectedDate: action.date });
+      }
       setDraftsOpen(false);
       setSelectedTaskId(action.taskId);
     } else if (action.kind === "openDrafts") {
@@ -373,6 +377,10 @@ export default function App() {
   const requestInspectorLeave = useCallback(
     (action: InspectorLeaveAction) => {
       if (action.kind === "switchTask" && action.taskId === selectedTaskId) {
+        if (action.date) {
+          setMonthEntryDate(null);
+          navigate({ activeModule: "workbench", calendarView: "day", selectedDate: action.date });
+        }
         setDraftsOpen(false);
         return;
       }
@@ -382,7 +390,7 @@ export default function App() {
         applyInspectorLeave(action);
       }
     },
-    [selectedTaskId, isInspectorDirty, applyInspectorLeave],
+    [selectedTaskId, isInspectorDirty, applyInspectorLeave, navigate],
   );
 
   // Global keyboard shortcuts (Ctrl+N, Ctrl+Z undo, Escape)
@@ -1334,6 +1342,7 @@ export default function App() {
               onSelectDate={selectWorkbenchDate}
               onEnterDayView={() => enterDayView(selectedDate)}
               onOpenInspector={(id) => requestInspectorLeave({ kind: "switchTask", taskId: id })}
+              onJumpToUpcomingTask={(date, taskId) => requestInspectorLeave({ kind: "switchTask", taskId, date })}
               onInspectRecurringRule={handleInspectRecurringRule}
               onToggleTaskDone={handleToggleTaskDone}
               onToggleSubtaskDone={handleToggleSubtaskDone}

@@ -6,6 +6,8 @@ import { scheduledChildId } from "./components/ScheduledSubtaskBlock";
 import type { PendingOccReschedule } from "./components/DayTimeline";
 import { DraftsDrawer } from "./components/DraftsDrawer";
 import { IconRail } from "./components/IconRail";
+import { InsightsBoardView } from "./components/InsightsBoardView";
+import type { InsightsNotifyAction } from "./components/InsightsBoardView";
 import { hasTaskChanges, InspectorDrawer } from "./components/InspectorDrawer";
 import { MonthView } from "./components/MonthView";
 import { RecurringView } from "./components/RecurringView";
@@ -13,6 +15,7 @@ import { SettingsView } from "./components/SettingsView";
 import { TitleBar } from "./components/TitleBar";
 import { TooltipHost } from "./components/TooltipHost";
 import { TrashView } from "./components/TrashView";
+import { useSubtaskPointerDrag } from "./components/useTimelineSubtaskDrop";
 import { WorkbenchLeftPanel } from "./components/WorkbenchLeftPanel";
 import { useAppUpdate } from "./app-update";
 import { useHolidayCalendarSync } from "./holiday-calendar-sync";
@@ -47,7 +50,7 @@ import {
   setSubtaskSchedule,
   upsertDraft,
 } from "./tauri";
-import { DEFAULT_FLOATING_STATE, DEFAULT_SETTINGS, parseSettingsMap, TAG_COLOR_CSS } from "./types/dayweave";
+import { DEFAULT_FLOATING_STATE, DEFAULT_SETTINGS, parseSettingsMap, resolveTaskDotCss } from "./types/dayweave";
 import type {
   AppModule,
   AppSettings,
@@ -84,6 +87,20 @@ import {
   writeThemeBootCache,
 } from "./utils/theme";
 import { findAvailableSlot, snapMinutes } from "./utils/timelineLayout";
+import {
+  createInitialNavigationState,
+  pushNavigation,
+  stepNavigation,
+} from "./utils/workspaceViewState";
+import type {
+  AllTasksViewSnapshot,
+  InsightsViewSnapshot,
+  LeavingViewSnapshot,
+  RecurringViewSnapshot,
+  ScrollOnlyViewSnapshot,
+  WorkbenchLeftPanelSnapshot,
+  WorkspaceLocationChange,
+} from "./utils/workspaceViewState";
 
 function changedSubtaskDoneIds(original: Task | undefined, draft: Task): string[] {
   if (!original) return [];
@@ -132,12 +149,6 @@ interface PoolPointerDrag {
 
 const NO_OCCURRENCES: RecurringOccurrence[] = [];
 
-interface WorkspaceLocation {
-  activeModule: AppModule;
-  calendarView: CalendarView;
-  selectedDate: string;
-}
-
 type HistoryStep = -1 | 1;
 
 type InspectorLeaveAction =
@@ -152,21 +163,50 @@ export default function App() {
   const holidayKey = useHolidayCalendarSync();
 
   const [clock, setClock] = useState(() => shanghaiNowParts());
-  const [navigation, setNavigation] = useState(() => ({
-    entries: [{ activeModule: "workbench", calendarView: "day", selectedDate: clock.date }] as WorkspaceLocation[],
-    index: 0,
-  }));
-  const { activeModule, calendarView, selectedDate } = navigation.entries[navigation.index];
-  const navigate = useCallback((change: Partial<WorkspaceLocation>) => {
-    setNavigation((prev) => {
-      const current = prev.entries[prev.index];
-      const next = { ...current, ...change };
-      if (next.activeModule === current.activeModule && next.calendarView === current.calendarView && next.selectedDate === current.selectedDate) {
-        return prev;
-      }
-      return { entries: [...prev.entries.slice(0, prev.index + 1), next], index: prev.index + 1 };
-    });
+  const [navigation, setNavigation] = useState(() => createInitialNavigationState(clock.date));
+  const dayScrollGetterRef = useRef<(() => number) | null>(null);
+  const monthScrollGetterRef = useRef<(() => number) | null>(null);
+  const workbenchLeftSnapshotGetterRef = useRef<(() => WorkbenchLeftPanelSnapshot) | null>(null);
+  const tasksSnapshotGetterRef = useRef<(() => AllTasksViewSnapshot) | null>(null);
+  const insightsSnapshotGetterRef = useRef<(() => InsightsViewSnapshot) | null>(null);
+  const recurringSnapshotGetterRef = useRef<(() => RecurringViewSnapshot) | null>(null);
+  const trashSnapshotGetterRef = useRef<(() => ScrollOnlyViewSnapshot) | null>(null);
+  const settingsSnapshotGetterRef = useRef<(() => ScrollOnlyViewSnapshot) | null>(null);
+  const currentLocation = navigation.entries[navigation.index];
+  const { activeModule, calendarView, selectedDate } = currentLocation;
+  const captureLeavingSnapshot = useCallback((): LeavingViewSnapshot | null => {
+    const dayScroll = dayScrollGetterRef.current?.();
+    const monthScroll = monthScrollGetterRef.current?.();
+    const leftPanel = workbenchLeftSnapshotGetterRef.current?.();
+    if (dayScroll !== undefined || monthScroll !== undefined || leftPanel !== undefined) {
+      return {
+        module: "workbench",
+        snapshot: {
+          ...(dayScroll !== undefined ? { dayScrollTop: dayScroll } : {}),
+          ...(monthScroll !== undefined ? { monthScrollTop: monthScroll } : {}),
+          ...(leftPanel !== undefined ? { leftPanel } : {}),
+        },
+      };
+    }
+    const tasksSnap = tasksSnapshotGetterRef.current?.();
+    if (tasksSnap) return { module: "tasks", snapshot: tasksSnap };
+    const insightsSnap = insightsSnapshotGetterRef.current?.();
+    if (insightsSnap) return { module: "insights", snapshot: insightsSnap };
+    const recurringSnap = recurringSnapshotGetterRef.current?.();
+    if (recurringSnap) return { module: "recurring", snapshot: recurringSnap };
+    const trashSnap = trashSnapshotGetterRef.current?.();
+    if (trashSnap) return { module: "trash", snapshot: trashSnap };
+    const settingsSnap = settingsSnapshotGetterRef.current?.();
+    if (settingsSnap) return { module: "settings", snapshot: settingsSnap };
+    return null;
   }, []);
+  const navigate = useCallback(
+    (change: WorkspaceLocationChange) => {
+      const leaving = captureLeavingSnapshot();
+      setNavigation((prev) => pushNavigation(prev, change, leaving));
+    },
+    [captureLeavingSnapshot],
+  );
   const [monthEntryDate, setMonthEntryDate] = useState<string | null>(null);
 
   const [tags, setTags] = useState<Tag[]>([]);
@@ -180,6 +220,7 @@ export default function App() {
     items: RecurringOccurrence[] | null;
   } | null>(null);
   const [occurrenceRetry, setOccurrenceRetry] = useState(0);
+  const [insightsOccVersion, setInsightsOccVersion] = useState(0);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [floatingState, setFloatingState] = useState<FloatingState>(DEFAULT_FLOATING_STATE);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -217,15 +258,31 @@ export default function App() {
   const [pendingOccReschedule, setPendingOccReschedule] = useState<PendingOccReschedule | null>(null);
   const [reschedulingOcc, setReschedulingOcc] = useState(false);
 
-  const [toast, setToast] = useState<{ text: string; isError: boolean; undo?: () => void | Promise<void> } | null>(null);
+  const [toast, setToast] = useState<{
+    text: string;
+    isError: boolean;
+    undo?: () => void | Promise<void>;
+    action?: InsightsNotifyAction;
+  } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const wovenHighlightTimerRef = useRef<number | null>(null);
 
-  const showToast = useCallback((text: string, isError = false, undo?: () => void | Promise<void>) => {
-    setToast({ text, isError, undo });
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), undo ? 10_000 : 3000);
-  }, []);
+  const showToast = useCallback(
+    (
+      text: string,
+      isError = false,
+      undo?: () => void | Promise<void>,
+      action?: InsightsNotifyAction,
+    ) => {
+      setToast({ text, isError, undo, action });
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(
+        () => setToast(null),
+        undo ? 10_000 : action ? 8_000 : 3000,
+      );
+    },
+    [],
+  );
   const appUpdate = useAppUpdate(loaded && !savingSettings, settings, showToast);
 
   const flashWovenTask = useCallback((taskId: string) => {
@@ -396,14 +453,12 @@ export default function App() {
         setFocusRuleId(action.ruleId);
         navigate({ activeModule: "recurring" });
       } else {
+        const leaving = captureLeavingSnapshot();
         setMonthEntryDate(null);
-        setNavigation((prev) => {
-          const index = prev.index + action.step;
-          return prev.entries[index] ? { ...prev, index } : prev;
-        });
+        setNavigation((prev) => stepNavigation(prev, action.step, leaving));
       }
     }
-  }, [navigate]);
+  }, [navigate, captureLeavingSnapshot]);
 
   const requestInspectorLeave = useCallback(
     (action: InspectorLeaveAction) => {
@@ -861,6 +916,35 @@ export default function App() {
     };
   }, [isPoolDragSession, settings.snapStep, handleDropPoolTaskAt, handleDropPoolTaskOnDate]);
 
+  const subtaskParents = useMemo(
+    () => displayedTasks.filter((task) => task.mode === "flex" && !task.deletedAt),
+    [displayedTasks],
+  );
+  const subtaskDropPendingRef = useRef(new Set<string>());
+  const handleDropSubtask = useCallback(
+    (task: Task, subtask: Subtask, next: SubtaskSchedule) => {
+      const key = JSON.stringify([task.id, subtask.id]);
+      if (subtaskDropPendingRef.current.has(key) || subtask.done) return;
+      subtaskDropPendingRef.current.add(key);
+      void handleScheduleSubtask(task, subtask, next)
+        .then(() => {
+          flashWovenTask(scheduledChildId(task.id, subtask.id));
+        })
+        .catch(() => {})
+        .finally(() => {
+          subtaskDropPendingRef.current.delete(key);
+        });
+    },
+    [handleScheduleSubtask, flashWovenTask],
+  );
+  const subtaskDrag = useSubtaskPointerDrag(
+    subtaskParents,
+    selectedDate,
+    settings.snapStep,
+    handleDropSubtask,
+    (msg) => showToast(msg, true),
+  );
+
   const handleMoveOrResizeTask = useCallback(
     (task: Task, nextStartMin: number, nextDuration: number) => {
       handleUpdateTask(task, { startMin: nextStartMin, duration: nextDuration });
@@ -1154,6 +1238,7 @@ export default function App() {
                     : prev.items.map((o) => (o.id === occ.id ? updated : o)),
               },
         );
+        setInsightsOccVersion((v) => v + 1);
       } catch (error) {
         showToast(`更新重复事项失败：${String(error)}`, true);
       }
@@ -1387,8 +1472,24 @@ export default function App() {
     navigate({ activeModule: "workbench", selectedDate: date, calendarView: "day" });
   };
 
+  const currentWorkbenchSnapshot = currentLocation.workbenchSnapshot;
+  const workbenchRestoreLeftPanel =
+    navigation.restoreMountedWorkbench && currentWorkbenchSnapshot?.leftPanel
+      ? { token: navigation.restoreToken, snapshot: currentWorkbenchSnapshot.leftPanel }
+      : null;
+  const workbenchRestoreDayScroll =
+    navigation.restoreMountedWorkbench &&
+    currentWorkbenchSnapshot?.dayScrollTop !== null &&
+    currentWorkbenchSnapshot?.dayScrollTop !== undefined
+      ? { token: navigation.restoreToken, scrollTop: currentWorkbenchSnapshot.dayScrollTop }
+      : null;
+  const workbenchRestoreMonthScroll =
+    navigation.restoreMountedWorkbench && currentWorkbenchSnapshot
+      ? { token: navigation.restoreToken, scrollTop: currentWorkbenchSnapshot.monthScrollTop }
+      : null;
+
   return (
-    <div className={`win-app${poolDrag?.moved ? " is-pool-dragging" : ""}`}>
+    <div className={`win-app${poolDrag?.moved || subtaskDrag.drag?.moved ? " is-pool-dragging" : ""}`}>
       <TitleBar
         activeModule={activeModule}
         calendarView={calendarView}
@@ -1456,6 +1557,9 @@ export default function App() {
               tasks={displayedTasks}
               occurrences={occurrences}
               selectedTaskId={selectedTaskId}
+              initialSnapshot={currentWorkbenchSnapshot?.leftPanel}
+              restoreSnapshot={workbenchRestoreLeftPanel}
+              snapshotGetterRef={workbenchLeftSnapshotGetterRef}
               onSelectDate={selectWorkbenchDate}
               onEnterDayView={() => enterDayView(selectedDate)}
               onOpenInspector={(id) => requestInspectorLeave({ kind: "switchTask", taskId: id })}
@@ -1475,9 +1579,12 @@ export default function App() {
                 showToast(`预计耗时已改为 ${fmtDuration(mins)}`);
               }}
               draggingPoolTaskId={poolDrag?.moved ? poolDrag.task.id : null}
+              draggingSubtaskKey={subtaskDrag.draggingKey}
               pointerDropDate={poolDrag?.moved ? poolDrag.hoverMiniDate : null}
               onPoolPointerDown={handlePoolPointerDown}
               shouldSuppressPoolClick={shouldSuppressPoolClick}
+              onSubtaskPointerDown={subtaskDrag.startDrag}
+              shouldSuppressSubtaskClick={subtaskDrag.shouldSuppressClick}
             />
 
             <div className="dw-canvas">
@@ -1498,10 +1605,13 @@ export default function App() {
                       waiting: loaded && occurrenceStatus === "loading",
                       finish: () => setMonthEntryDate(null),
                     } : undefined}
+                    initialScrollTop={currentWorkbenchSnapshot?.dayScrollTop ?? null}
+                    restoreScroll={workbenchRestoreDayScroll}
+                    scrollTopGetterRef={dayScrollGetterRef}
                     settings={settings}
                     tags={tags}
                     tasks={displayedTasks}
-                    subtaskParents={displayedTasks.filter((task) => task.mode === "flex" && !task.deletedAt)}
+                    subtaskParents={subtaskParents}
                     onScheduleSubtask={handleScheduleSubtask}
                     occurrences={occurrences}
                     selectedTaskId={selectedTaskId}
@@ -1513,7 +1623,13 @@ export default function App() {
                             height: poolDrag.task.duration,
                             title: `排入：${poolDrag.task.title}`,
                           }
-                        : null
+                        : subtaskDrag.drag?.moved && subtaskDrag.drag.hoverTimelineStartMin !== null
+                          ? {
+                              top: subtaskDrag.drag.hoverTimelineStartMin,
+                              height: subtaskDrag.drag.duration,
+                              title: `安排：${subtaskDrag.drag.title}`,
+                            }
+                          : null
                     }
                     pendingOccReschedule={pendingOccReschedule}
                     onSelectDate={selectWorkbenchDate}
@@ -1542,6 +1658,9 @@ export default function App() {
                     occurrences={occurrences}
                     selectedTaskId={selectedTaskId}
                     pointerDropDate={poolDrag?.moved ? poolDrag.hoverMonthDate : null}
+                    initialScrollTop={currentWorkbenchSnapshot?.monthScrollTop ?? 0}
+                    restoreScroll={workbenchRestoreMonthScroll}
+                    scrollTopGetterRef={monthScrollGetterRef}
                     onSelectDate={selectWorkbenchDate}
                     onEnterDayView={enterDayView}
                     onOpenInspector={(id) => requestInspectorLeave({ kind: "switchTask", taskId: id })}
@@ -1561,6 +1680,8 @@ export default function App() {
             todayDate={clock.date}
             selectedDate={selectedDate}
             selectedTaskId={selectedTaskId}
+            initialSnapshot={currentLocation.tasksSnapshot}
+            snapshotGetterRef={tasksSnapshotGetterRef}
             onOpenCreateModal={() => {
               if (createModalOpen) return;
               setDraftsOpen(false);
@@ -1575,6 +1696,32 @@ export default function App() {
           />
         )}
 
+        {/* MODULE 2.5: MULTI-DIMENSIONAL INSIGHTS & UPCOMING BOARD */}
+        {activeModule === "insights" && (
+          <InsightsBoardView
+            tasks={displayedTasks}
+            tags={tags}
+            recurringRules={recurringRules}
+            todayDate={clock.date}
+            selectedTaskId={selectedTaskId}
+            holidayKey={holidayKey}
+            occurrenceVersion={occurrenceRetry + insightsOccVersion}
+            initialSnapshot={currentLocation.insightsSnapshot}
+            snapshotGetterRef={insightsSnapshotGetterRef}
+            onOpenInspector={(id) => requestInspectorLeave({ kind: "switchTask", taskId: id })}
+            onInspectRecurringRule={handleInspectRecurringRule}
+            onToggleTaskDone={handleToggleTaskDone}
+            onToggleSubtaskDone={handleToggleSubtaskDone}
+            onToggleRecurringOccurrence={(occ) => void handleToggleOccurrenceDone(occ)}
+            onLocateInSchedule={(date, highlightId) => {
+              setMonthEntryDate(null);
+              navigate({ activeModule: "workbench", calendarView: "day", selectedDate: date });
+              if (highlightId) flashWovenTask(highlightId);
+            }}
+            onNotify={(text, isError, action) => showToast(text, isError, undefined, action)}
+          />
+        )}
+
         {/* MODULE 3: RECURRING RULES */}
         {activeModule === "recurring" && (
           <RecurringView
@@ -1583,6 +1730,8 @@ export default function App() {
             tags={tags}
             todayDate={clock.date}
             focusRuleId={focusRuleId}
+            initialSnapshot={currentLocation.recurringSnapshot}
+            snapshotGetterRef={recurringSnapshotGetterRef}
             onConsumeFocusRule={() => setFocusRuleId(null)}
             onCreateRule={handleCreateRule}
             onUpdateRule={handleUpdateRule}
@@ -1597,6 +1746,8 @@ export default function App() {
           <TrashView
             items={trash}
             todayDate={clock.date}
+            initialSnapshot={currentLocation.trashSnapshot}
+            snapshotGetterRef={trashSnapshotGetterRef}
             onRestore={handleRestoreTask}
             onPurge={handlePurgeTask}
             onEmptyTrash={handleEmptyTrash}
@@ -1614,6 +1765,8 @@ export default function App() {
             hasUnsavedWork={Boolean(quickText.trim() || createModalOpen || isInspectorDirty || pendingOccReschedule)}
             tags={tags}
             tasks={tasks}
+            initialSnapshot={currentLocation.settingsSnapshot}
+            snapshotGetterRef={settingsSnapshotGetterRef}
             onUpdateSetting={(k, v) => void handleUpdateSetting(k, v)}
             onFloatingStateChange={setFloatingState}
             onCreateTag={handleCreateTag}
@@ -1777,36 +1930,50 @@ export default function App() {
         );
       })()}
 
-      {/* FLOATING POINTER DRAG PREVIEW FOR POOL TASKS */}
-      {poolDrag?.moved && (() => {
-        const tg = tags.find((t) => t.id === poolDrag.task.tagId);
-        const dotHex = tg ? TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue : TAG_COLOR_CSS.blue;
-        const targetBadge =
-          poolDrag.hoverTimelineStartMin !== null
-            ? `排入 ${fmtMinutes(poolDrag.hoverTimelineStartMin)}`
-            : poolDrag.hoverMiniDate
-              ? `排入 ${formatDateShortCn(poolDrag.hoverMiniDate)}`
-              : poolDrag.hoverMonthDate
-                ? `排入 ${formatDateShortCn(poolDrag.hoverMonthDate)}`
-                : null;
+      {/* FLOATING POINTER DRAG PREVIEW FOR POOL TASKS & SUBTASKS */}
+      {(poolDrag?.moved || subtaskDrag.drag?.moved) && (() => {
+        const isPool = Boolean(poolDrag?.moved);
+        const tagId = isPool ? poolDrag!.task.tagId : subtaskDrag.drag!.tagId;
+        const title = isPool ? poolDrag!.task.title : subtaskDrag.drag!.title;
+        const duration = isPool ? poolDrag!.task.duration : subtaskDrag.drag!.duration;
+        const x = isPool ? poolDrag!.x : subtaskDrag.drag!.x;
+        const y = isPool ? poolDrag!.y : subtaskDrag.drag!.y;
+        const tg = tags.find((t) => t.id === tagId);
+        const dotHex = resolveTaskDotCss(tg);
+        const invalidTarget = !isPool && Boolean(subtaskDrag.drag!.hoverInvalidReason);
+        const targetBadge = isPool
+          ? poolDrag!.hoverTimelineStartMin !== null
+            ? `排入 ${fmtMinutes(poolDrag!.hoverTimelineStartMin)}`
+            : poolDrag!.hoverMiniDate
+              ? `排入 ${formatDateShortCn(poolDrag!.hoverMiniDate)}`
+              : poolDrag!.hoverMonthDate
+                ? `排入 ${formatDateShortCn(poolDrag!.hoverMonthDate)}`
+                : null
+          : subtaskDrag.drag!.hoverInvalidReason
+            ? subtaskDrag.drag!.hoverInvalidReason
+            : subtaskDrag.drag!.hoverTimelineStartMin !== null
+              ? `安排 ${fmtMinutes(subtaskDrag.drag!.hoverTimelineStartMin)}`
+              : null;
         return (
           <div
             className="dw-pool-drag-ghost"
             style={{
-              left: `${Math.min(window.innerWidth - 230, poolDrag.x + 14)}px`,
-              top: `${Math.max(12, Math.min(window.innerHeight - 64, poolDrag.y - 18))}px`,
+              left: `${Math.min(window.innerWidth - 230, x + 14)}px`,
+              top: `${Math.max(12, Math.min(window.innerHeight - 64, y - 18))}px`,
             }}
             aria-hidden="true"
           >
             <div className="dw-pool-drag-ghost-row">
               <span className="dw-section-dot" style={{ background: dotHex }} />
-              <span className="dw-pool-drag-ghost-title">{poolDrag.task.title}</span>
+              <span className="dw-pool-drag-ghost-title">{title}</span>
               <span className="dw-pool-drag-ghost-dur font-mono tabular-nums">
-                {fmtDuration(poolDrag.task.duration)}
+                {fmtDuration(duration)}
               </span>
             </div>
             {targetBadge && (
-              <div className="dw-pool-drag-ghost-target font-mono tabular-nums">{targetBadge}</div>
+              <div className={`dw-pool-drag-ghost-target font-mono tabular-nums${invalidTarget ? " is-invalid" : ""}`}>
+                {targetBadge}
+              </div>
             )}
           </div>
         );
@@ -1816,7 +1983,20 @@ export default function App() {
       {toast && (
         <div className={`dw-toast${toast.isError ? " is-error" : ""}`} role="status" aria-live="polite">
           <span className="dw-toast-dot" />
-          <span>{toast.text}</span>
+          <span className="dw-toast-text">{toast.text}</span>
+          {toast.action && (
+            <button
+              type="button"
+              className="dw-toast-action"
+              onClick={() => {
+                const fn = toast.action?.onClick;
+                setToast(null);
+                if (fn) void fn();
+              }}
+            >
+              <span>{toast.action.label}</span>
+            </button>
+          )}
           {toast.undo && (
             <button
               type="button"

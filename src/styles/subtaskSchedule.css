@@ -34,10 +34,12 @@
   color: var(--w-text-2);
   cursor: grab;
   user-select: none;
-  transition: background-color .12s ease, color .12s ease, box-shadow .12s ease;
+  touch-action: none;
+  transition: background-color .12s ease, color .12s ease, box-shadow .12s ease, opacity .12s ease;
 }
 .dw-subtask-arrange:hover { background: var(--w-hover); color: var(--w-text); }
 .dw-subtask-arrange:active { cursor: grabbing; }
+.dw-subtask-arrange.is-dragging { opacity: 0.45; }
 .dw-subtask-scheduled-icon,
 .dw-subtask-arrange.is-scheduled {
   background: var(--w-accent-soft);

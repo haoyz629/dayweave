@@ -1,6 +1,6 @@
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, type MutableRefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { applyTimeWheelSelection } from "../time-range-control";
-import { TAG_COLOR_CSS } from "../types/dayweave";
+import { resolveTaskDotCss, TAG_COLOR_CSS, UNTAGGED_COLOR_CSS } from "../types/dayweave";
 import type { Priority, RecurrenceFrequency, RecurringRule, RecurringRuleInput, Tag } from "../types/dayweave";
 import {
   fmtDuration,
@@ -15,6 +15,7 @@ import {
   weekdayNumMon1,
 } from "../utils/dateUtils";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
+import type { RecurringViewSnapshot } from "../utils/workspaceViewState";
 import { FluentDatePicker } from "./FluentDatePicker";
 import { FluentSelect } from "./FluentSelect";
 import { FluentTimeField } from "./FluentTimeField";
@@ -26,6 +27,8 @@ interface RecurringViewProps {
   tags: Tag[];
   todayDate: string;
   focusRuleId?: string | null;
+  initialSnapshot?: RecurringViewSnapshot;
+  snapshotGetterRef?: MutableRefObject<(() => RecurringViewSnapshot) | null>;
   onConsumeFocusRule?: () => void;
   onCreateRule: (input: RecurringRuleInput) => Promise<boolean>;
   onUpdateRule: (ruleId: string, input: RecurringRuleInput) => Promise<boolean>;
@@ -83,6 +86,8 @@ export function RecurringView({
   tags,
   todayDate,
   focusRuleId = null,
+  initialSnapshot,
+  snapshotGetterRef,
   onConsumeFocusRule,
   onCreateRule,
   onUpdateRule,
@@ -90,7 +95,10 @@ export function RecurringView({
   onArchiveRule,
   onRestoreRule,
 }: RecurringViewProps) {
-  const [tab, setTab] = useState<"active" | "archived">("active");
+  const [tab, setTab] = useState<"active" | "archived">(() => initialSnapshot?.tab ?? "active");
+  const scrollBodyRef = useRef<HTMLDivElement>(null);
+  const latestTabRef = useRef<"active" | "archived">(tab);
+  latestTabRef.current = tab;
   const [highlightedRuleId, setHighlightedRuleId] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const { pending, saving, save } = useSaveAttempt();
@@ -115,6 +123,23 @@ export function RecurringView({
   const [endsOn, setEndsOn] = useState("");
 
   const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags]);
+
+  useEffect(() => {
+    if (!snapshotGetterRef) return;
+    snapshotGetterRef.current = () => ({
+      tab: latestTabRef.current,
+      scrollTop: scrollBodyRef.current?.scrollTop ?? 0,
+    });
+    return () => {
+      snapshotGetterRef.current = null;
+    };
+  }, [snapshotGetterRef]);
+
+  useLayoutEffect(() => {
+    if (focusRuleId || !initialSnapshot || initialSnapshot.scrollTop <= 0 || !scrollBodyRef.current) return;
+    scrollBodyRef.current.scrollTop = initialSnapshot.scrollTop;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (!modalOpen) return;
@@ -157,6 +182,8 @@ export function RecurringView({
 
   useEffect(() => {
     if (!highlightedRuleId) return;
+    const card = scrollBodyRef.current?.querySelector<HTMLElement>(`[data-rule-id="${CSS.escape(highlightedRuleId)}"]`);
+    card?.scrollIntoView({ block: "nearest" });
     const timer = window.setTimeout(() => setHighlightedRuleId(null), 2200);
     return () => window.clearTimeout(timer);
   }, [highlightedRuleId]);
@@ -304,7 +331,7 @@ export function RecurringView({
         </div>
       </div>
 
-      <div className="dw-module-body win-scroll">
+      <div ref={scrollBodyRef} className="dw-module-body win-scroll">
         {visibleRules.length === 0 ? (
           <div className="dw-empty-state">
             {tab === "active" ? "暂无重复规则，点击右上角「+ 新建重复规则」创建" : "暂无已归档的重复规则"}
@@ -314,7 +341,7 @@ export function RecurringView({
             {visibleRules.map((r) => {
               const isArchived = tab === "archived";
               const tg = tagMap.get(r.tagId);
-              const dotColor = !isArchived && r.active && tg ? TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue : "var(--w-prio-dot-normal)";
+              const dotColor = !isArchived && r.active ? resolveTaskDotCss(tg) : "var(--w-prio-dot-normal)";
               const timeText =
                 r.mode === "timeline" && r.startMin !== null
                   ? `${fmtMinutes(r.startMin)}–${fmtMinutes(r.startMin + r.duration)} · ${fmtDuration(r.duration)}`
@@ -323,6 +350,7 @@ export function RecurringView({
               return (
                 <div
                   key={r.id}
+                  data-rule-id={r.id}
                   className={`dw-recurring-card${isArchived ? " is-archived" : r.active ? "" : " is-paused"}${highlightedRuleId === r.id ? " is-focused" : ""}`}
                 >
                   <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
@@ -475,7 +503,7 @@ export function RecurringView({
                       value={tagId}
                       onChange={setTagId}
                       options={[
-                        { value: "", label: "无标签（默认）", dotColor: TAG_COLOR_CSS.blue },
+                        { value: "", label: "无标签（默认）", dotColor: UNTAGGED_COLOR_CSS },
                         ...tags.map((tg) => ({
                           value: tg.id,
                           label: tg.name,

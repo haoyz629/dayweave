@@ -5,15 +5,26 @@ import { subtaskCompletionLabel } from "../utils/subtaskSchedule";
 import "../styles/subtaskSchedule.css";
 import { SortableSubtasks } from "./SortableSubtasks";
 import { tip } from "./TooltipHost";
+import { subtaskDragKey } from "./useTimelineSubtaskDrop";
 
 interface AllTaskSubtasksProps {
   task: Task;
   viewedDate?: string;
   onQuickScheduleSubtask?: (task: Task, subtask: Subtask) => void;
   onLocateSubtaskSchedule?: (task: Task, subtask: Subtask) => void;
+  draggingSubtaskKey?: string | null;
+  onSubtaskPointerDown?: (
+    task: Task,
+    subtask: Subtask,
+    clientX: number,
+    clientY: number,
+    pointerId: number,
+  ) => void;
+  shouldSuppressSubtaskClick?: () => boolean;
   onToggleSubtaskDone: (task: Task, subtaskId: string) => void;
   onReorderSubtasks: (task: Task, subtasks: Task["subtasks"]) => Promise<void>;
   onExpand?: (trigger: HTMLButtonElement) => void;
+  onCollapse?: (trigger: HTMLButtonElement) => void;
 }
 
 const SubtaskIcon = () => (
@@ -58,15 +69,24 @@ export function AllTaskSubtasks({
   viewedDate,
   onQuickScheduleSubtask,
   onLocateSubtaskSchedule,
+  draggingSubtaskKey,
+  onSubtaskPointerDown,
+  shouldSuppressSubtaskClick,
   onToggleSubtaskDone,
   onReorderSubtasks,
   onExpand,
+  onCollapse,
 }: AllTaskSubtasksProps) {
   const [expanded, setExpanded] = useState(false);
+  const prevExpandedRef = useRef(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    if (expanded && triggerRef.current) onExpand?.(triggerRef.current);
-  }, [expanded, onExpand]);
+    const prev = prevExpandedRef.current;
+    prevExpandedRef.current = expanded;
+    if (!triggerRef.current) return;
+    if (expanded && !prev) onExpand?.(triggerRef.current);
+    else if (!expanded && prev) onCollapse?.(triggerRef.current);
+  }, [expanded, onExpand, onCollapse]);
   if (task.subtasks.length === 0) return null;
 
   const doneCount = task.subtasks.filter((subtask) => subtask.done).length;
@@ -92,9 +112,11 @@ export function AllTaskSubtasks({
         }}
         {...tip(toggleText, { side: "top" })}
       >
-        <SubtaskIcon />
-        <span className="tabular-nums">{doneCount}/{task.subtasks.length}</span>
-        <ChevronIcon />
+        <span className="dw-all-task-subtasks-pill">
+          <SubtaskIcon />
+          <span className="tabular-nums">{doneCount}/{task.subtasks.length}</span>
+          <ChevronIcon />
+        </span>
       </button>
       {expanded && (
         <SortableSubtasks className="dw-all-task-subtasks-list" subtasks={task.subtasks}
@@ -155,20 +177,18 @@ export function AllTaskSubtasks({
                     {canQuickSchedule && (
                       <button
                         type="button"
-                        draggable
-                        className="dw-subtask-arrange"
+                        className={`dw-subtask-arrange${draggingSubtaskKey === subtaskDragKey(task.id, subtask.id) ? " is-dragging" : ""}`}
                         data-no-drag
                         aria-label={`安排到时间线：${subtask.text}`}
-                        onPointerDown={(event) => event.stopPropagation()}
-                        onMouseDown={(event) => event.stopPropagation()}
-                        onDragStart={(event) => {
+                        onPointerDown={(event) => {
                           event.stopPropagation();
-                          event.dataTransfer.effectAllowed = "move";
-                          event.dataTransfer.setData("application/x-dayweave-subtask", JSON.stringify({ taskId: task.id, subtaskId: subtask.id }));
+                          if (event.button !== 0 || !event.isPrimary) return;
+                          onSubtaskPointerDown?.(task, subtask, event.clientX, event.clientY, event.pointerId);
                         }}
-                        onDragEnd={(event) => event.stopPropagation()}
+                        onMouseDown={(event) => event.stopPropagation()}
                         onClick={(event) => {
                           event.stopPropagation();
+                          if (shouldSuppressSubtaskClick?.()) return;
                           onQuickScheduleSubtask!(task, subtask);
                         }}
                         {...tip("拖到时间线，或单击快速安排", { side: "right" })}

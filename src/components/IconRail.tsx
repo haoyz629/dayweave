@@ -70,6 +70,21 @@ export function IconRail({
 
         <button
           type="button"
+          aria-label="多维看板"
+          onClick={() => onSelectModule("insights")}
+          className={`dw-rail-btn${activeModule === "insights" && !draftsOpen ? " is-active" : ""}`}
+          {...tip("多维看板", { sub: "复盘洞察 · 未来安排", side: "right" })}
+        >
+          {activeModule === "insights" && !draftsOpen && <span className="dw-rail-pill" />}
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
+            <rect x="3" y="3" width="18" height="18" rx="3" />
+            <path strokeLinecap="round" strokeLinejoin="round" d="M7.5 15.5l3-3.5 2.8 2.2 3.2-4.7" />
+            <path strokeLinecap="round" d="M7.5 18h9" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
           aria-label="草稿箱"
           onClick={onToggleDrafts}
           className={`dw-rail-btn${draftsOpen ? " is-active" : ""}`}

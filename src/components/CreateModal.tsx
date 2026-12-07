@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { applyTimeWheelSelection } from "../time-range-control";
-import { DEFAULT_DURATION_ALL_DAY, resolveTimedDuration, TAG_COLOR_CSS } from "../types/dayweave";
+import { DEFAULT_DURATION_ALL_DAY, resolveTimedDuration, TAG_COLOR_CSS, UNTAGGED_COLOR_CSS } from "../types/dayweave";
 import type { Draft, DraftInput, Priority, ScheduleMode, Tag, TaskInput } from "../types/dayweave";
 import { fmtDuration, fmtMinutes, parseTimeToMinutes } from "../utils/dateUtils";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
@@ -67,7 +67,7 @@ export function CreateModal({
 
   const tagOptions = useMemo(
     () => [
-      { value: "", label: "无标签（默认）", dotColor: TAG_COLOR_CSS.blue },
+      { value: "", label: "无标签（默认）", dotColor: UNTAGGED_COLOR_CSS },
       ...tags.map((tg) => ({
         value: tg.id,
         label: tg.name,

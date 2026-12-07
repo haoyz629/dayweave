@@ -82,6 +82,42 @@ test("layoutOverlappingItems groups connected clusters into equal columns", () =
   assert.deepEqual(placed.get("c"), { col: 0, totalCols: 1 });
 });
 
+test("layoutOverlappingItems prevents visual overlap for short back-to-back blocks", () => {
+  // 11:45-12:00 (15m, visual 26px -> 12:11) touches 12:00-13:00 visually
+  const backToBackShort = layoutOverlappingItems([
+    { id: "change", startMin: 11 * 60 + 45, duration: 15 },
+    { id: "gym", startMin: 12 * 60, duration: 60 },
+  ]);
+  assert.deepEqual(backToBackShort.get("change"), { col: 0, totalCols: 2 });
+  assert.deepEqual(backToBackShort.get("gym"), { col: 1, totalCols: 2 });
+
+  // 11:30-12:00 (30m) before 12:00-13:00 does NOT overlap visually -> both stay full width
+  const backToBack30m = layoutOverlappingItems([
+    { id: "m30", startMin: 11 * 60 + 30, duration: 30 },
+    { id: "next", startMin: 12 * 60, duration: 60 },
+  ]);
+  assert.deepEqual(backToBack30m.get("m30"), { col: 0, totalCols: 1 });
+  assert.deepEqual(backToBack30m.get("next"), { col: 0, totalCols: 1 });
+
+  // 11:45-12:00 (15m) with 15m gap before 12:15-13:00 -> both stay full width
+  const gappedShort = layoutOverlappingItems([
+    { id: "short", startMin: 11 * 60 + 45, duration: 15 },
+    { id: "later", startMin: 12 * 60 + 15, duration: 45 },
+  ]);
+  assert.deepEqual(gappedShort.get("short"), { col: 0, totalCols: 1 });
+  assert.deepEqual(gappedShort.get("later"), { col: 0, totalCols: 1 });
+
+  // Three consecutive 15m blocks alternate across 2 columns instead of expanding to 3
+  const tripleShort = layoutOverlappingItems([
+    { id: "s1", startMin: 11 * 60 + 45, duration: 15 },
+    { id: "s2", startMin: 12 * 60, duration: 15 },
+    { id: "s3", startMin: 12 * 60 + 15, duration: 15 },
+  ]);
+  assert.deepEqual(tripleShort.get("s1"), { col: 0, totalCols: 2 });
+  assert.deepEqual(tripleShort.get("s2"), { col: 1, totalCols: 2 });
+  assert.deepEqual(tripleShort.get("s3"), { col: 0, totalCols: 2 });
+});
+
 test("findAvailableSlot avoids occupied ranges and respects snapStep", () => {
   const slot = findAvailableSlot(
     [
@@ -92,6 +128,14 @@ test("findAvailableSlot avoids occupied ranges and respects snapStep", () => {
     { preferredStartMin: 9 * 60 + 30, snapStep: 15 },
   );
   assert.equal(slot, 11 * 60);
+
+  // Logical scheduling still allows 12:00 right after a 15-minute 11:45-12:00 task
+  const rightAfterShort = findAvailableSlot(
+    [{ startMin: 11 * 60 + 45, duration: 15 }],
+    60,
+    { preferredStartMin: 11 * 60 + 45, snapStep: 15 },
+  );
+  assert.equal(rightAfterShort, 12 * 60);
 });
 
 test("layoutWeekMultiDayBars packs overlapping multi-day flex tasks into continuous lanes and clips cross-week spans", () => {

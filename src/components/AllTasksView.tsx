@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
-import { TAG_COLOR_CSS } from "../types/dayweave";
-import type { Priority, Tag, Task } from "../types/dayweave";
+import { type MutableRefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { resolveTaskDotCss, TAG_COLOR_CSS, UNTAGGED_COLOR_CSS } from "../types/dayweave";
+import type { Priority, ScheduleMode, Tag, Task } from "../types/dayweave";
 import { fmtDuration, fmtMinutes, formatDateShortCn } from "../utils/dateUtils";
+import type { AllTasksStatusTab, AllTasksViewSnapshot } from "../utils/workspaceViewState";
 import { FluentSelect } from "./FluentSelect";
 import { tip } from "./TooltipHost";
 import { AllTaskSubtasks } from "./AllTaskSubtasks";
@@ -12,6 +13,8 @@ interface AllTasksViewProps {
   todayDate: string;
   selectedDate: string;
   selectedTaskId: string | null;
+  initialSnapshot?: AllTasksViewSnapshot;
+  snapshotGetterRef?: MutableRefObject<(() => AllTasksViewSnapshot) | null>;
   onOpenCreateModal: () => void;
   onOpenInspector: (taskId: string) => void;
   onToggleTaskDone: (task: Task) => void;
@@ -19,7 +22,7 @@ interface AllTasksViewProps {
   onReorderSubtasks: (task: Task, subtasks: Task["subtasks"]) => Promise<void>;
   onQuickWeaveTask: (task: Task) => void;
 }
-type StatusTab = "all" | "active" | "pool" | "overdue" | "done";
+type StatusTab = AllTasksStatusTab;
 
 const MODE_LABELS = {
   timeline: "已安排",
@@ -33,6 +36,8 @@ export function AllTasksView({
   todayDate,
   selectedDate,
   selectedTaskId,
+  initialSnapshot,
+  snapshotGetterRef,
   onOpenCreateModal,
   onOpenInspector,
   onToggleTaskDone,
@@ -40,12 +45,49 @@ export function AllTasksView({
   onToggleSubtaskDone,
   onReorderSubtasks,
 }: AllTasksViewProps) {
-  const [tab, setTab] = useState<StatusTab>("all");
-  const [search, setSearch] = useState("");
-  const [tagFilter, setTagFilter] = useState("all");
-  const [prioFilter, setPrioFilter] = useState<"all" | Priority>("all");
+  const [tab, setTab] = useState<StatusTab>(() => initialSnapshot?.tab ?? "all");
+  const [search, setSearch] = useState(() => initialSnapshot?.search ?? "");
+  const [tagFilter, setTagFilter] = useState(() => initialSnapshot?.tagFilter ?? "all");
+  const [prioFilter, setPrioFilter] = useState<"all" | Priority>(() => initialSnapshot?.prioFilter ?? "all");
+  const [modeFilter, setModeFilter] = useState<"all" | ScheduleMode>(() => initialSnapshot?.modeFilter ?? "all");
+  const scrollBodyRef = useRef<HTMLDivElement>(null);
 
   const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags]);
+  const effectiveTagFilter =
+    tagFilter === "all" || tagFilter === "" || tagMap.has(tagFilter) ? tagFilter : "all";
+
+  const latestStateRef = useRef<Omit<AllTasksViewSnapshot, "scrollTop">>({
+    tab,
+    search,
+    tagFilter: effectiveTagFilter,
+    prioFilter,
+    modeFilter,
+  });
+  latestStateRef.current = {
+    tab,
+    search,
+    tagFilter: effectiveTagFilter,
+    prioFilter,
+    modeFilter,
+  };
+
+  useEffect(() => {
+    if (!snapshotGetterRef) return;
+    snapshotGetterRef.current = () => ({
+      ...latestStateRef.current,
+      scrollTop: scrollBodyRef.current?.scrollTop ?? 0,
+    });
+    return () => {
+      snapshotGetterRef.current = null;
+    };
+  }, [snapshotGetterRef]);
+
+  useLayoutEffect(() => {
+    if (!initialSnapshot || initialSnapshot.scrollTop <= 0 || !scrollBodyRef.current) return;
+    scrollBodyRef.current.scrollTop = initialSnapshot.scrollTop;
+    // Restore only on initial mount for this snapshot instance.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const counts = useMemo(() => {
     const active = tasks.filter((t) => !t.done).length;
@@ -72,12 +114,13 @@ export function AllTasksView({
           (t.mode === "timeline" && t.date < todayDate) || (t.mode === "flex" && t.dateEnd < todayDate);
         if (!isOverdue) return false;
       }
-      if (tagFilter !== "all" && t.tagId !== tagFilter) return false;
+      if (effectiveTagFilter !== "all" && t.tagId !== effectiveTagFilter) return false;
       if (prioFilter !== "all" && t.priority !== prioFilter) return false;
+      if (modeFilter !== "all" && t.mode !== modeFilter) return false;
       if (q && !(t.title.toLowerCase().includes(q) || t.note.toLowerCase().includes(q))) return false;
       return true;
     });
-  }, [tasks, tab, search, tagFilter, prioFilter, todayDate]);
+  }, [tasks, tab, search, effectiveTagFilter, prioFilter, modeFilter, todayDate]);
 
   return (
     <main className="dw-module" aria-label="全部任务管理">
@@ -144,7 +187,7 @@ export function AllTasksView({
               compact
               ariaLabel="按标签筛选"
               style={{ width: 128 }}
-              value={tagFilter}
+              value={effectiveTagFilter}
               onChange={setTagFilter}
               options={[
                 { value: "all", label: "全部标签" },
@@ -153,6 +196,7 @@ export function AllTasksView({
                   label: tg.name,
                   dotColor: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue,
                 })),
+                { value: "", label: "无标签", dotColor: UNTAGGED_COLOR_CSS },
               ]}
             />
 
@@ -166,17 +210,32 @@ export function AllTasksView({
                 { value: "all", label: "全部优先级" },
                 { value: "P1", label: "仅 P1 紧急", dotColor: "var(--w-prio-dot-p1)" },
                 { value: "P2", label: "仅 P2 重要", dotColor: "var(--w-prio-dot-p2)" },
+                { value: "", label: "普通", dotColor: "var(--w-prio-dot-normal)" },
+              ]}
+            />
+
+            <FluentSelect<"all" | ScheduleMode>
+              compact
+              ariaLabel="按类型筛选"
+              style={{ width: 118 }}
+              value={modeFilter}
+              onChange={setModeFilter}
+              options={[
+                { value: "all", label: "全部类型" },
+                { value: "timeline", label: "定时任务" },
+                { value: "flex", label: "全天 / 多日" },
+                { value: "pool", label: "待安排" },
               ]}
             />
           </div>
         </div>
       </div>
 
-      <div className="dw-module-body win-scroll">
+      <div ref={scrollBodyRef} className="dw-module-body win-scroll">
         {filtered.length === 0 ? (
           <div className="dw-empty-state" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
             <span>没有符合条件的任务</span>
-            {(tab !== "all" || search || tagFilter !== "all" || prioFilter !== "all") && (
+            {(tab !== "all" || search || effectiveTagFilter !== "all" || prioFilter !== "all" || modeFilter !== "all") && (
               <button
                 type="button"
                 className="dw-btn-ghost"
@@ -186,6 +245,7 @@ export function AllTasksView({
                   setSearch("");
                   setTagFilter("all");
                   setPrioFilter("all");
+                  setModeFilter("all");
                 }}
               >
                 重置筛选
@@ -225,15 +285,13 @@ export function AllTasksView({
                     <div style={{ minWidth: 0 }}>
                       <div className={`dw-task-row-title${t.done ? " is-done" : ""}`}>{t.title}</div>
                       <div className="dw-task-row-meta">
-                        {tg && (
-                          <span className="dw-pool-tag-inline">
-                            <span
-                              className="dw-section-dot"
-                              style={{ background: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue }}
-                            />
-                            {tg.name}
-                          </span>
-                        )}
+                        <span className="dw-pool-tag-inline">
+                          <span
+                            className="dw-section-dot"
+                            style={{ background: resolveTaskDotCss(tg) }}
+                          />
+                          {tg ? tg.name : "无标签"}
+                        </span>
                         <span className="dw-badge-subtle">{MODE_LABELS[t.mode]}</span>
                         {isOverdue && <span className="dw-badge-overdue">逾期</span>}
                         {t.mode === "timeline" ? (

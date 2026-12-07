@@ -10,6 +10,7 @@ import "./styles/shell.css";
 import "./styles/workbench.css";
 import "./styles/overlays.css";
 import "./styles/modules.css";
+import "./styles/insights.css";
 import "./styles/floating.css";
 
 function detectFloatingWindow(): boolean {

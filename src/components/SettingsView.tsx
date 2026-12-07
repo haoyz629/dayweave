@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { FormEvent, type MutableRefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CopySeparator } from "../copy-separator";
 import { HolidayCalendarSettings } from "../holiday-calendar-status";
 import { Logo } from "../logo";
@@ -32,6 +32,7 @@ import type {
 import type { useAppUpdate } from "../app-update";
 import { AppUpdateSettings } from "./AppUpdateSettings";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
+import type { ScrollOnlyViewSnapshot } from "../utils/workspaceViewState";
 import { FluentSelect } from "./FluentSelect";
 import { ThemeModeIcon } from "./ThemeModeIcon";
 
@@ -44,6 +45,8 @@ interface SettingsViewProps {
   hasUnsavedWork: boolean;
   tags: Tag[];
   tasks: Task[];
+  initialSnapshot?: ScrollOnlyViewSnapshot;
+  snapshotGetterRef?: MutableRefObject<(() => ScrollOnlyViewSnapshot) | null>;
   onUpdateSetting: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
   onFloatingStateChange: (next: FloatingState) => void;
   onCreateTag: (name: string, color: TagColor) => Promise<boolean>;
@@ -60,12 +63,15 @@ export function SettingsView({
   hasUnsavedWork,
   tags,
   tasks,
+  initialSnapshot,
+  snapshotGetterRef,
   onUpdateSetting,
   onFloatingStateChange,
   onCreateTag,
   onDeleteTag,
   onNotify,
 }: SettingsViewProps) {
+  const scrollBodyRef = useRef<HTMLDivElement>(null);
   const [newTagName, setNewTagName] = useState("");
   const [newTagColor, setNewTagColor] = useState<TagColor>("blue");
   const [autostart, setAutostart] = useState(false);
@@ -74,6 +80,22 @@ export function SettingsView({
   const [deleteTagFailed, setDeleteTagFailed] = useState(false);
   const createTagAttempt = useSaveAttempt();
   const deleteTagAttempt = useSaveAttempt();
+
+  useEffect(() => {
+    if (!snapshotGetterRef) return;
+    snapshotGetterRef.current = () => ({
+      scrollTop: scrollBodyRef.current?.scrollTop ?? 0,
+    });
+    return () => {
+      snapshotGetterRef.current = null;
+    };
+  }, [snapshotGetterRef]);
+
+  useLayoutEffect(() => {
+    if (!initialSnapshot || initialSnapshot.scrollTop <= 0 || !scrollBodyRef.current) return;
+    scrollBodyRef.current.scrollTop = initialSnapshot.scrollTop;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     void getAutostartEnabled()
@@ -129,7 +151,7 @@ export function SettingsView({
         </div>
       </div>
 
-      <div className="dw-module-body win-scroll">
+      <div ref={scrollBodyRef} className="dw-module-body win-scroll">
         <div className="dw-settings-stack">
           {/* 1. Appearance & Calendar Display */}
           <div className="dw-settings-card">

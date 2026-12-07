@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { applyTimeWheelSelection } from "../time-range-control";
-import { TAG_COLOR_CSS } from "../types/dayweave";
+import { TAG_COLOR_CSS, UNTAGGED_COLOR_CSS } from "../types/dayweave";
 import type { Priority, ScheduleMode, Subtask, Tag, Task } from "../types/dayweave";
 import {
   calcDaySpan,
@@ -314,6 +314,7 @@ export function InspectorDrawer({
                 onClick={() => applyPatch({ tagId: "" })}
                 className={`dw-choice-pill${!draft.tagId ? " is-neutral-active" : ""}`}
               >
+                <span className="dw-section-dot" style={{ background: UNTAGGED_COLOR_CSS }} />
                 无标签
               </button>
             </div>

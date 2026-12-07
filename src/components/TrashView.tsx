@@ -1,12 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { type MutableRefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Task } from "../types/dayweave";
 import { formatRelativeTimestamp } from "../utils/dateUtils";
 import { formatTrashRetentionCountdown } from "../utils/trashRetention";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
+import type { ScrollOnlyViewSnapshot } from "../utils/workspaceViewState";
 
 interface TrashViewProps {
   items: Task[];
   todayDate: string;
+  initialSnapshot?: ScrollOnlyViewSnapshot;
+  snapshotGetterRef?: MutableRefObject<(() => ScrollOnlyViewSnapshot) | null>;
   onRestore: (task: Task) => Promise<boolean>;
   onPurge: (taskId: string) => Promise<boolean>;
   onEmptyTrash: () => Promise<boolean>;
@@ -17,12 +20,37 @@ type TrashConfirmAction =
   | { kind: "empty" }
   | { kind: "restore"; task: Task };
 
-export function TrashView({ items, todayDate, onRestore, onPurge, onEmptyTrash }: TrashViewProps) {
+export function TrashView({
+  items,
+  todayDate,
+  initialSnapshot,
+  snapshotGetterRef,
+  onRestore,
+  onPurge,
+  onEmptyTrash,
+}: TrashViewProps) {
+  const scrollBodyRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [action, setAction] = useState<TrashConfirmAction | null>(null);
   const [failed, setFailed] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const { pending, saving, save } = useSaveAttempt();
+
+  useEffect(() => {
+    if (!snapshotGetterRef) return;
+    snapshotGetterRef.current = () => ({
+      scrollTop: scrollBodyRef.current?.scrollTop ?? 0,
+    });
+    return () => {
+      snapshotGetterRef.current = null;
+    };
+  }, [snapshotGetterRef]);
+
+  useLayoutEffect(() => {
+    if (!initialSnapshot || initialSnapshot.scrollTop <= 0 || !scrollBodyRef.current) return;
+    scrollBodyRef.current.scrollTop = initialSnapshot.scrollTop;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
@@ -76,7 +104,7 @@ export function TrashView({ items, todayDate, onRestore, onPurge, onEmptyTrash }
         </button>
       </div>
 
-      <div className="dw-module-body win-scroll">
+      <div ref={scrollBodyRef} className="dw-module-body win-scroll">
         {items.length === 0 ? (
           <div className="dw-empty-state">回收站空空如也</div>
         ) : (

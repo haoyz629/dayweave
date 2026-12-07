@@ -27,6 +27,7 @@ use tauri::{
     AppHandle, Emitter, Manager, State, Window, WindowEvent,
 };
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
+use tauri_plugin_opener::OpenerExt;
 
 pub(crate) const DISABLE_CONTEXT_MENU_SCRIPT: &str =
     "window.addEventListener('contextmenu', function (e) { e.preventDefault(); }, true);";
@@ -779,6 +780,112 @@ pub(crate) fn complete_task_block_reminder(
     Ok(completed)
 }
 
+fn sanitize_export_filename(raw: &str) -> String {
+    let base = raw
+        .rsplit(|c| c == '/' || c == '\\')
+        .next()
+        .unwrap_or("")
+        .trim();
+    let mut cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    cleaned = cleaned.trim().trim_matches('.').to_string();
+    if cleaned.is_empty() {
+        return "dayweave-export.md".to_string();
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    if lower.ends_with(".md") || lower.ends_with(".txt") {
+        cleaned
+    } else {
+        format!("{cleaned}.md")
+    }
+}
+
+fn resolve_unique_export_path(dir: &std::path::Path, filename: &str) -> std::path::PathBuf {
+    let candidate = dir.join(filename);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = std::path::Path::new(filename);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("dayweave-export");
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("md");
+    for idx in 2..=999 {
+        let next = dir.join(format!("{stem} ({idx}).{ext}"));
+        if !next.exists() {
+            return next;
+        }
+    }
+    dir.join(format!("{stem}-{}.{ext}", chrono::Utc::now().timestamp()))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RevealTarget {
+    Item(std::path::PathBuf),
+    Dir(std::path::PathBuf),
+}
+
+fn resolve_reveal_target(raw_path: &str) -> Result<RevealTarget, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("文件路径为空".to_string());
+    }
+    let path = std::path::PathBuf::from(trimmed);
+    if path.is_file() {
+        return Ok(RevealTarget::Item(path));
+    }
+    if path.is_dir() {
+        return Ok(RevealTarget::Dir(path));
+    }
+    if let Some(parent) = path.parent().filter(|p| p.is_dir()) {
+        return Ok(RevealTarget::Dir(parent.to_path_buf()));
+    }
+    Err("导出文件或所在文件夹不存在".to_string())
+}
+
+#[tauri::command]
+fn reveal_exported_file(app: AppHandle, path: String) -> Result<(), String> {
+    match resolve_reveal_target(&path)? {
+        RevealTarget::Item(file_path) => app
+            .opener()
+            .reveal_item_in_dir(&file_path)
+            .map_err(|error| format!("无法打开所在文件夹：{error}")),
+        RevealTarget::Dir(dir_path) => app
+            .opener()
+            .open_path(dir_path.to_string_lossy().to_string(), None::<&str>)
+            .map_err(|error| format!("无法打开所在文件夹：{error}")),
+    }
+}
+
+#[tauri::command]
+fn export_text_to_downloads(
+    app: AppHandle,
+    filename: String,
+    content: String,
+) -> Result<String, String> {
+    let target_dir = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().document_dir())
+        .or_else(|_| app.path().desktop_dir())
+        .map_err(|error| format!("无法定位下载目录：{error}"))?;
+    fs::create_dir_all(&target_dir).map_err(|error| format!("无法创建导出目录：{error}"))?;
+    let safe_name = sanitize_export_filename(&filename);
+    let target_path = resolve_unique_export_path(&target_dir, &safe_name);
+    fs::write(&target_path, content.as_bytes()).map_err(|error| format!("导出文件写入失败：{error}"))?;
+    Ok(target_path.to_string_lossy().to_string())
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(single_instance_plugin())
@@ -905,6 +1012,8 @@ pub fn run() {
             set_autostart_enabled,
             send_test_notification,
             set_app_window_title,
+            export_text_to_downloads,
+            reveal_exported_file,
             get_floating_state,
             set_floating_visible,
             toggle_floating_window,
@@ -944,5 +1053,58 @@ mod reminder_toggle_tests {
         assert!(!reminders_enabled_for_settings(Some("false"), 5));
         assert!(!reminders_enabled_for_settings(Some("true"), 0));
         assert!(!reminders_enabled_for_settings(None, 0));
+    }
+}
+
+#[cfg(test)]
+mod export_text_tests {
+    use super::{resolve_reveal_target, resolve_unique_export_path, sanitize_export_filename, RevealTarget};
+    use std::fs;
+
+    #[test]
+    fn sanitize_export_filename_strips_paths_and_invalid_chars() {
+        assert_eq!(
+            sanitize_export_filename("../../secret:plan?.md"),
+            "secret-plan-.md"
+        );
+        assert_eq!(
+            sanitize_export_filename("dayweave-review-2026-12-01_2026-12-07.md"),
+            "dayweave-review-2026-12-01_2026-12-07.md"
+        );
+        assert_eq!(sanitize_export_filename("   "), "dayweave-export.md");
+        assert_eq!(sanitize_export_filename("summary"), "summary.md");
+        assert_eq!(sanitize_export_filename("summary.txt"), "summary.txt");
+    }
+
+    #[test]
+    fn resolve_unique_export_path_avoids_overwriting_existing_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = resolve_unique_export_path(dir.path(), "report.md");
+        assert_eq!(first.file_name().and_then(|n| n.to_str()), Some("report.md"));
+        fs::write(&first, b"a").expect("write first");
+        let second = resolve_unique_export_path(dir.path(), "report.md");
+        assert_eq!(
+            second.file_name().and_then(|n| n.to_str()),
+            Some("report (2).md")
+        );
+    }
+
+    #[test]
+    fn resolve_reveal_target_prefers_file_and_falls_back_to_parent_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("report.md");
+        fs::write(&file, b"hello").expect("write file");
+        assert_eq!(
+            resolve_reveal_target(&file.to_string_lossy()).expect("existing file"),
+            RevealTarget::Item(file.clone())
+        );
+
+        let missing_in_dir = dir.path().join("removed.md");
+        assert_eq!(
+            resolve_reveal_target(&missing_in_dir.to_string_lossy()).expect("parent fallback"),
+            RevealTarget::Dir(dir.path().to_path_buf())
+        );
+
+        assert!(resolve_reveal_target("   ").is_err());
     }
 }

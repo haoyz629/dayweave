@@ -1,10 +1,9 @@
-import { FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, type MutableRefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { resolveTimedDuration, TAG_COLOR_CSS } from "../types/dayweave";
+import { EVENT_COLOR_CSS, resolveTaskColor, resolveTaskDotCss, resolveTimedDuration, TAG_COLOR_CSS, UNTAGGED_COLOR_CSS } from "../types/dayweave";
 import type { AppSettings, Priority, RecurringOccurrence, Subtask, SubtaskSchedule, Tag, Task } from "../types/dayweave";
 import { subtaskCompletionLabel } from "../utils/subtaskSchedule";
 import { ScheduledSubtaskBlock, scheduledChildrenOn } from "./ScheduledSubtaskBlock";
-import { useTimelineSubtaskDrop } from "./useTimelineSubtaskDrop";
 import {
   fmtDuration,
   fmtMinutes,
@@ -15,7 +14,7 @@ import {
   shiftDate,
 } from "../utils/dateUtils";
 import { extractTagFromText } from "../utils/quickCapture";
-import { layoutOverlappingItems, snapMinutes } from "../utils/timelineLayout";
+import { layoutOverlappingItems, MIN_TIMELINE_BLOCK_HEIGHT, snapMinutes } from "../utils/timelineLayout";
 import { getMaxVisibleSubtasks, selectSubtaskWindow } from "../utils/timelineSubtasks";
 import type { IndexedSubtask, SubtaskWindowResult } from "../utils/timelineSubtasks";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
@@ -38,6 +37,9 @@ interface DayTimelineProps {
   todayDate: string;
   nowMinutes: number;
   monthEntry?: { waiting: boolean; finish: () => void };
+  initialScrollTop?: number | null;
+  restoreScroll?: { token: number; scrollTop: number } | null;
+  scrollTopGetterRef?: MutableRefObject<(() => number) | null>;
   settings: AppSettings;
   tags: Tag[];
   tasks: Task[];
@@ -156,6 +158,9 @@ export function DayTimeline({
   todayDate,
   nowMinutes,
   monthEntry,
+  initialScrollTop = null,
+  restoreScroll = null,
+  scrollTopGetterRef,
   settings,
   tags,
   tasks,
@@ -185,6 +190,7 @@ export function DayTimeline({
   const inlineInputRef = useRef<HTMLInputElement>(null);
   const subPopoverRef = useRef<HTMLDivElement>(null);
   const didInitialScrollRef = useRef(false);
+  const lastAppliedRestoreTokenRef = useRef<number | null>(null);
   const batchTimersRef = useRef<Record<string, number>>({});
 
   const [dragState, setDragState] = useState<DragInteraction | null>(null);
@@ -213,8 +219,7 @@ export function DayTimeline({
       scheduleWrites.current.delete(key);
     }
   }, [onScheduleSubtask, onLocateTodayToast]);
-  const childDrop = useTimelineSubtaskDrop(subtaskParents, selectedDate, settings.snapStep, changeSchedule, onLocateTodayToast);
-  const dropGhost = childDrop.ghost ?? pointerDropGhost;
+  const dropGhost = pointerDropGhost;
 
   // Clear batch auto-advance timers on unmount
   useEffect(() => {
@@ -341,11 +346,11 @@ export function DayTimeline({
 
   const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags]);
   const getTag = (tagId: string) => tagMap.get(tagId) ?? null;
-  const getColorClass = (tagId: string) => getTag(tagId)?.color ?? "blue";
+  const getColorClass = (tagId: string) => resolveTaskColor(getTag(tagId));
 
   const inlineTagOptions = useMemo(
     () => [
-      { value: "", label: "无标签（默认）", dotColor: TAG_COLOR_CSS.blue },
+      { value: "", label: "无标签（默认）", dotColor: UNTAGGED_COLOR_CSS },
       ...tags.map((tg) => ({
         value: tg.id,
         label: tg.name,
@@ -373,6 +378,34 @@ export function DayTimeline({
     [occurrences, selectedDate],
   );
   const dayChildren = useMemo(() => scheduledChildrenOn(subtaskParents, selectedDate), [subtaskParents, selectedDate]);
+
+  useEffect(() => {
+    if (!scrollTopGetterRef) return;
+    scrollTopGetterRef.current = () => scrollRef.current?.scrollTop ?? 0;
+    return () => {
+      scrollTopGetterRef.current = null;
+    };
+  }, [scrollTopGetterRef]);
+
+  useLayoutEffect(() => {
+    if (restoreScroll) {
+      lastAppliedRestoreTokenRef.current = restoreScroll.token;
+    }
+    if (monthEntry || initialScrollTop === null || initialScrollTop === undefined || !scrollRef.current) return;
+    scrollRef.current.scrollTop = initialScrollTop;
+    didInitialScrollRef.current = true;
+    // Restore initial scroll position synchronously on mount only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!restoreScroll || !scrollRef.current) return;
+    if (restoreScroll.token === lastAppliedRestoreTokenRef.current) return;
+    lastAppliedRestoreTokenRef.current = restoreScroll.token;
+    if (monthEntry) return;
+    didInitialScrollRef.current = true;
+    scrollRef.current.scrollTop = restoreScroll.scrollTop;
+  }, [restoreScroll, monthEntry]);
 
   useEffect(() => {
     if (didInitialScrollRef.current || !scrollRef.current || monthEntry?.waiting) return;
@@ -871,7 +904,6 @@ export function DayTimeline({
             className={`dw-timeline-grid${selectState?.moved ? " is-selecting" : ""}`}
             onMouseDown={handleGridMouseDown}
             onDoubleClick={handleGridDoubleClick}
-            {...childDrop.handlers}
           >
             {/* Hour & Half-Hour Lines (Hide Lines Intersecting Current Time Bar) */}
             {Array.from({ length: 25 }, (_, h) => {
@@ -903,7 +935,7 @@ export function DayTimeline({
                 }${activeGhost.kind === "select" ? " is-selecting" : ""}`}
                 style={{
                   top: `${activeGhost.top}px`,
-                  height: `${activeGhost.height}px`,
+                  height: `${Math.max(MIN_TIMELINE_BLOCK_HEIGHT, activeGhost.height)}px`,
                   left: `calc(${ghostLeftPct}% + 4px)`,
                   width: `calc(${ghostWidthPct}% - 10px)`,
                 }}
@@ -944,7 +976,7 @@ export function DayTimeline({
                   dragState?.entityKind === "task" && dragState.entityId === ev.id && dragState.moved;
                 const startMin = isDragging ? dragState.curStart : ev.startMin;
                 const duration = isDragging ? dragState.curDur : ev.duration;
-                const height = Math.max(26, duration);
+                const height = Math.max(MIN_TIMELINE_BLOCK_HEIGHT, duration);
                 const compact = height <= 35;
                 const spacious = height >= 76;
                 const durCls = getDurClass(height);
@@ -952,7 +984,7 @@ export function DayTimeline({
                 const widthPct = 100 / pos.totalCols;
                 const leftPct = pos.col * widthPct;
                 const tg = getTag(ev.tagId);
-                const tagHex = tg ? TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue : TAG_COLOR_CSS.blue;
+                const tagHex = resolveTaskDotCss(tg);
                 const subDone = ev.subtasks.filter((s) => s.done).length;
                 const allSubDone = ev.subtasks.length > 0 && subDone === ev.subtasks.length;
                 const firstUndoneIdx = ev.subtasks.findIndex((s) => !s.done);
@@ -1407,7 +1439,7 @@ export function DayTimeline({
                     key={item.id}
                     item={item}
                     color={parentColor}
-                    tagHex={TAG_COLOR_CSS[parentColor]}
+                    tagHex={EVENT_COLOR_CSS[parentColor]}
                     tagName={parentTag?.name}
                     selected={selectedTaskId === item.task.id}
                     justWoven={justWovenTaskId === item.id}
@@ -1454,7 +1486,7 @@ export function DayTimeline({
                   : isPending
                     ? pendingOccReschedule.nextDuration
                     : origDur;
-                const height = Math.max(26, duration);
+                const height = Math.max(MIN_TIMELINE_BLOCK_HEIGHT, duration);
                 const compact = height <= 35;
                 const spacious = height >= 76;
                 const durCls = getDurClass(height);
@@ -1462,7 +1494,7 @@ export function DayTimeline({
                 const widthPct = 100 / pos.totalCols;
                 const leftPct = pos.col * widthPct;
                 const tg = getTag(occ.tagId);
-                const tagHex = tg ? TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue : TAG_COLOR_CSS.blue;
+                const tagHex = resolveTaskDotCss(tg);
                 const noteText = occ.note.trim();
                 const hasNote = noteText.length > 0;
                 const hudAbove = startMin + duration > 22 * 60;
@@ -1675,7 +1707,7 @@ export function DayTimeline({
               const scrollEl = scrollRef.current;
               const viewTop = scrollEl ? scrollEl.scrollTop : 0;
               const viewBottom = scrollEl ? scrollEl.scrollTop + scrollEl.clientHeight : TOTAL_MINS;
-              const belowTop = inlineRange.startMin + inlineRange.duration + 8;
+              const belowTop = inlineRange.startMin + Math.max(MIN_TIMELINE_BLOCK_HEIGHT, inlineRange.duration) + 8;
               const aboveTop = inlineRange.startMin - popEstHeight - 8;
               const fitsBelow = belowTop + popEstHeight <= Math.min(TOTAL_MINS, viewBottom - 8);
               const fitsAbove = aboveTop >= Math.max(8, viewTop + 8);
@@ -1802,7 +1834,7 @@ export function DayTimeline({
       {subPopover && activeSubPopoverTask && activeSubPopoverTask.subtasks.length > 0 && (() => {
         const popTask = activeSubPopoverTask;
         const popTg = getTag(popTask.tagId);
-        const popHex = popTg ? TAG_COLOR_CSS[popTg.color] ?? TAG_COLOR_CSS.blue : TAG_COLOR_CSS.blue;
+        const popHex = resolveTaskDotCss(popTg);
         const popDone = popTask.subtasks.filter((s) => s.done).length;
         const popAllDone = popDone === popTask.subtasks.length;
         return createPortal(

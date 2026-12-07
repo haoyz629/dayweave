@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { TAG_COLOR_CSS } from "../types/dayweave";
+import { type CSSProperties, type MutableRefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { resolveTaskColor, resolveTaskDotCss, TAG_COLOR_CSS, UNTAGGED_COLOR_CSS } from "../types/dayweave";
 import type { CalendarView, RecurringOccurrence, Subtask, Tag, Task } from "../types/dayweave";
 import {
   buildMonthGrid,
@@ -19,6 +19,7 @@ import { filterPoolTasks, SHORT_TASK_MAX_MINUTES } from "../utils/poolFilter";
 import type { PoolFilter } from "../utils/poolFilter";
 import { buildMiniCalDotMap } from "../utils/miniCalDots";
 import { formatUpcomingSchedule, formatUpcomingWhen, selectUpcomingTasks } from "../utils/floatingUpcoming";
+import type { WorkbenchLeftPanelSnapshot } from "../utils/workspaceViewState";
 import { FluentSelect } from "./FluentSelect";
 import { taskTip, tip } from "./TooltipHost";
 import { AllTaskSubtasks } from "./AllTaskSubtasks";
@@ -32,6 +33,9 @@ interface WorkbenchLeftPanelProps {
   tasks: Task[];
   occurrences: RecurringOccurrence[];
   selectedTaskId: string | null;
+  initialSnapshot?: WorkbenchLeftPanelSnapshot;
+  restoreSnapshot?: { token: number; snapshot: WorkbenchLeftPanelSnapshot } | null;
+  snapshotGetterRef?: MutableRefObject<(() => WorkbenchLeftPanelSnapshot) | null>;
   onSelectDate: (date: string) => void;
   onEnterDayView: () => void;
   onOpenInspector: (taskId: string) => void;
@@ -48,9 +52,18 @@ interface WorkbenchLeftPanelProps {
   onQuickWeaveTask: (task: Task, targetDate?: string) => void;
   onUpdatePoolDuration: (task: Task, mins: number) => void;
   draggingPoolTaskId: string | null;
+  draggingSubtaskKey: string | null;
   pointerDropDate: string | null;
   onPoolPointerDown: (task: Task, clientX: number, clientY: number) => void;
   shouldSuppressPoolClick: () => boolean;
+  onSubtaskPointerDown: (
+    task: Task,
+    subtask: Subtask,
+    clientX: number,
+    clientY: number,
+    pointerId: number,
+  ) => void;
+  shouldSuppressSubtaskClick: () => boolean;
 }
 
 const ReturnIcon = () => (
@@ -100,6 +113,17 @@ function locateExpandedFlexTask(trigger: HTMLButtonElement) {
   list.scrollTop += card.getBoundingClientRect().top - list.getBoundingClientRect().top - inset;
 }
 
+function keepCollapsedCardVisible(trigger: HTMLButtonElement) {
+  const card = trigger.closest<HTMLElement>(".dw-flex-card, .dw-woven-flex-item");
+  const list = card?.parentElement;
+  if (!card || !list) return;
+  const inset = parseFloat(getComputedStyle(list).paddingTop);
+  const delta = card.getBoundingClientRect().top - list.getBoundingClientRect().top - inset;
+  if (delta < 0) {
+    list.scrollTop += delta;
+  }
+}
+
 export function WorkbenchLeftPanel({
   calendarView,
   selectedDate,
@@ -109,6 +133,9 @@ export function WorkbenchLeftPanel({
   tasks,
   occurrences,
   selectedTaskId,
+  initialSnapshot,
+  restoreSnapshot = null,
+  snapshotGetterRef,
   onSelectDate,
   onEnterDayView,
   onOpenInspector,
@@ -125,16 +152,30 @@ export function WorkbenchLeftPanel({
   onQuickWeaveTask,
   onUpdatePoolDuration,
   draggingPoolTaskId,
+  draggingSubtaskKey,
   pointerDropDate,
   onPoolPointerDown,
   shouldSuppressPoolClick,
+  onSubtaskPointerDown,
+  shouldSuppressSubtaskClick,
 }: WorkbenchLeftPanelProps) {
-  const [miniExpanded, setMiniExpanded] = useState(false);
-  const [flexCollapsed, setFlexCollapsed] = useState(false);
-  const [bottomTab, setBottomTab] = useState<"pool" | "upcoming">("pool");
-  const [poolFilter, setPoolFilter] = useState<PoolFilter>("all");
-  const [poolTagFilter, setPoolTagFilter] = useState<string>("all");
+  const [miniExpanded, setMiniExpanded] = useState(() => initialSnapshot?.miniExpanded ?? false);
+  const [flexCollapsed, setFlexCollapsed] = useState(() => initialSnapshot?.flexCollapsed ?? false);
+  const [bottomTab, setBottomTab] = useState<"pool" | "upcoming">(() => initialSnapshot?.bottomTab ?? "pool");
+  const [poolFilter, setPoolFilter] = useState<PoolFilter>(() => initialSnapshot?.poolFilter ?? "all");
+  const [poolTagFilter, setPoolTagFilter] = useState<string>(() => initialSnapshot?.poolTagFilter ?? "all");
   const [durPopoverId, setDurPopoverId] = useState<string | null>(null);
+  const wovenListRef = useRef<HTMLDivElement>(null);
+  const flexListRef = useRef<HTMLDivElement>(null);
+  const poolListRef = useRef<HTMLDivElement>(null);
+  const upcomingListRef = useRef<HTMLDivElement>(null);
+  const scrollPositionsRef = useRef({
+    wovenScrollTop: initialSnapshot?.wovenScrollTop ?? 0,
+    flexScrollTop: initialSnapshot?.flexScrollTop ?? 0,
+    poolScrollTop: initialSnapshot?.poolScrollTop ?? 0,
+    upcomingScrollTop: initialSnapshot?.upcomingScrollTop ?? 0,
+  });
+  const lastAppliedRestoreTokenRef = useRef<number | null>(restoreSnapshot?.token ?? null);
 
   useEffect(() => {
     if (!durPopoverId) return;
@@ -155,10 +196,84 @@ export function WorkbenchLeftPanel({
   }, [durPopoverId]);
 
   const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags]);
+  const effectivePoolTagFilter =
+    poolTagFilter === "all" || poolTagFilter === "" || tagMap.has(poolTagFilter) ? poolTagFilter : "all";
+
+  const latestPanelStateRef = useRef({
+    miniExpanded,
+    flexCollapsed,
+    bottomTab,
+    poolFilter,
+    poolTagFilter: effectivePoolTagFilter,
+  });
+  latestPanelStateRef.current = {
+    miniExpanded,
+    flexCollapsed,
+    bottomTab,
+    poolFilter,
+    poolTagFilter: effectivePoolTagFilter,
+  };
+
+  useEffect(() => {
+    if (!snapshotGetterRef) return;
+    snapshotGetterRef.current = () => ({
+      ...latestPanelStateRef.current,
+      wovenScrollTop: wovenListRef.current?.scrollTop ?? scrollPositionsRef.current.wovenScrollTop,
+      flexScrollTop: flexListRef.current?.scrollTop ?? scrollPositionsRef.current.flexScrollTop,
+      poolScrollTop: poolListRef.current?.scrollTop ?? scrollPositionsRef.current.poolScrollTop,
+      upcomingScrollTop: upcomingListRef.current?.scrollTop ?? scrollPositionsRef.current.upcomingScrollTop,
+    });
+    return () => {
+      snapshotGetterRef.current = null;
+    };
+  }, [snapshotGetterRef]);
+
+  useLayoutEffect(() => {
+    if (!restoreSnapshot || restoreSnapshot.token === lastAppliedRestoreTokenRef.current) return;
+    lastAppliedRestoreTokenRef.current = restoreSnapshot.token;
+    const snap = restoreSnapshot.snapshot;
+    setMiniExpanded(snap.miniExpanded);
+    setFlexCollapsed(snap.flexCollapsed);
+    setBottomTab(snap.bottomTab);
+    setPoolFilter(snap.poolFilter);
+    setPoolTagFilter(snap.poolTagFilter);
+    scrollPositionsRef.current = {
+      wovenScrollTop: snap.wovenScrollTop,
+      flexScrollTop: snap.flexScrollTop,
+      poolScrollTop: snap.poolScrollTop,
+      upcomingScrollTop: snap.upcomingScrollTop,
+    };
+    if (wovenListRef.current) wovenListRef.current.scrollTop = snap.wovenScrollTop;
+    if (flexListRef.current) flexListRef.current.scrollTop = snap.flexScrollTop;
+    if (poolListRef.current) poolListRef.current.scrollTop = snap.poolScrollTop;
+    if (upcomingListRef.current) upcomingListRef.current.scrollTop = snap.upcomingScrollTop;
+  }, [restoreSnapshot]);
+
+  const isMonth = calendarView === "month";
+
+  useLayoutEffect(() => {
+    if (isMonth && wovenListRef.current) {
+      wovenListRef.current.scrollTop = scrollPositionsRef.current.wovenScrollTop;
+    }
+  }, [isMonth, restoreSnapshot?.token]);
+
+  useLayoutEffect(() => {
+    if (!isMonth && !flexCollapsed && flexListRef.current) {
+      flexListRef.current.scrollTop = scrollPositionsRef.current.flexScrollTop;
+    }
+  }, [isMonth, flexCollapsed, restoreSnapshot?.token]);
+
+  useLayoutEffect(() => {
+    if (bottomTab === "pool" && poolListRef.current) {
+      poolListRef.current.scrollTop = scrollPositionsRef.current.poolScrollTop;
+    } else if (bottomTab === "upcoming" && upcomingListRef.current) {
+      upcomingListRef.current.scrollTop = scrollPositionsRef.current.upcomingScrollTop;
+    }
+  }, [bottomTab, restoreSnapshot?.token]);
 
   const getTag = (tagId: string) => tagMap.get(tagId) ?? null;
-  const getTaskColor = (tagId: string) => getTag(tagId)?.color ?? "blue";
-  const getTaskDotHex = (tagId: string) => TAG_COLOR_CSS[getTaskColor(tagId)] ?? TAG_COLOR_CSS.blue;
+  const getTaskColor = (tagId: string) => resolveTaskColor(getTag(tagId));
+  const getTaskDotHex = (tagId: string) => resolveTaskDotCss(getTag(tagId));
 
   const tagFilterOptions = useMemo(
     () => [
@@ -168,6 +283,7 @@ export function WorkbenchLeftPanel({
         label: tg.name,
         dotColor: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue,
       })),
+      { value: "", label: "无标签", dotColor: UNTAGGED_COLOR_CSS },
     ],
     [tags],
   );
@@ -219,8 +335,8 @@ export function WorkbenchLeftPanel({
 
   // Scrollable Ready-to-Weave Pool & Read-Only Upcoming Schedule
   const poolItems = useMemo(
-    () => filterPoolTasks(tasks, poolFilter, poolTagFilter),
-    [tasks, poolFilter, poolTagFilter],
+    () => filterPoolTasks(tasks, poolFilter, effectivePoolTagFilter),
+    [tasks, poolFilter, effectivePoolTagFilter],
   );
   const p1PoolCount = useMemo(
     () => tasks.filter((t) => t.mode === "pool" && !t.done && t.priority === "P1").length,
@@ -238,8 +354,6 @@ export function WorkbenchLeftPanel({
       onSelectDate(shiftDate(selectedDate, dir * 7));
     }
   }
-
-  const isMonth = calendarView === "month";
 
   return (
     <div className="dw-left-panel">
@@ -396,7 +510,13 @@ export function WorkbenchLeftPanel({
             </div>
           </div>
 
-          <div className="dw-woven-list win-scroll">
+          <div
+            ref={wovenListRef}
+            className="dw-woven-list win-scroll"
+            onScroll={(e) => {
+              scrollPositionsRef.current.wovenScrollTop = e.currentTarget.scrollTop;
+            }}
+          >
             {totalDayCount === 0 ? (
               <div
                 style={{
@@ -431,47 +551,52 @@ export function WorkbenchLeftPanel({
                           onOpenInspector(t.id);
                         }
                       }}
-                      className={`dw-woven-item ev-${getTaskColor(t.tagId)}${t.done ? " is-done" : ""}${
+                      className={`dw-woven-item dw-woven-flex-item ev-${getTaskColor(t.tagId)}${t.done ? " is-done" : ""}${
                         selectedTaskId === t.id ? " is-selected" : ""
                       }`}
                     >
-                      <div className="dw-woven-item-main">
+                      <div className="dw-woven-flex-top">
                         <input
                           type="checkbox"
                           className="dw-checkbox"
-                          style={{ marginTop: 2 }}
                           checked={t.done}
                           onClick={(e) => e.stopPropagation()}
                           onChange={() => onToggleTaskDone(t)}
                         />
-                        <div style={{ minWidth: 0, flex: 1 }}>
-                          <div className="dw-woven-head">
-                            <div className={`dw-woven-item-title${t.done ? " is-done" : ""}`}>{t.title}</div>
-                            {t.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
-                            {t.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
-                          </div>
-                          <div className="dw-woven-item-meta tabular-nums">
-                            <span className={`dw-woven-meta-time${spanBadge ? " font-mono" : ""}`}>
-                              {spanBadge ? formatCompactRange(t.dateStart, t.dateEnd) : "全天"}
-                            </span>
-                            {tg && (
-                              <span className="dw-event-micro-chip">
-                                <span
-                                  className="dw-event-tag-dot"
-                                  style={{ background: getTaskDotHex(t.tagId) }}
-                                  aria-hidden="true"
-                                />
-                                {tg.name}
-                              </span>
-                            )}
-                            {compactSpanProgress && (
-                              <span className="dw-event-micro-chip is-mono">{compactSpanProgress}</span>
-                            )}
-                          </div>
-                          {noteText && <div className="dw-woven-item-note">{noteText}</div>}
-                          <AllTaskSubtasks task={t} viewedDate={selectedDate} onToggleSubtaskDone={onToggleSubtaskDone} onReorderSubtasks={onReorderSubtasks} />
+                        <div className="dw-woven-head">
+                          <div className={`dw-woven-item-title${t.done ? " is-done" : ""}`}>{t.title}</div>
+                          {t.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
+                          {t.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
                         </div>
                       </div>
+                      <div className="dw-woven-flex-meta-wrap">
+                        <div className="dw-woven-item-meta tabular-nums">
+                          <span className={`dw-woven-meta-time${spanBadge ? " font-mono" : ""}`}>
+                            {spanBadge ? formatCompactRange(t.dateStart, t.dateEnd) : "全天"}
+                          </span>
+                          {tg && (
+                            <span className="dw-event-micro-chip">
+                              <span
+                                className="dw-event-tag-dot"
+                                style={{ background: getTaskDotHex(t.tagId) }}
+                                aria-hidden="true"
+                              />
+                              {tg.name}
+                            </span>
+                          )}
+                          {compactSpanProgress && (
+                            <span className="dw-event-micro-chip is-mono">{compactSpanProgress}</span>
+                          )}
+                        </div>
+                        {noteText && <div className="dw-woven-item-note">{noteText}</div>}
+                      </div>
+                      <AllTaskSubtasks
+                        task={t}
+                        viewedDate={selectedDate}
+                        onToggleSubtaskDone={onToggleSubtaskDone}
+                        onReorderSubtasks={onReorderSubtasks}
+                        onCollapse={keepCollapsedCardVisible}
+                      />
                     </div>
                   );
                 })}
@@ -706,7 +831,12 @@ export function WorkbenchLeftPanel({
             type="button"
             className="dw-section-toggle"
             aria-expanded={!flexCollapsed}
-            onClick={() => setFlexCollapsed((v) => !v)}
+            onClick={() => {
+              if (!flexCollapsed && flexListRef.current) {
+                scrollPositionsRef.current.flexScrollTop = flexListRef.current.scrollTop;
+              }
+              setFlexCollapsed((v) => !v);
+            }}
           >
             <div className="dw-section-title-group">
               <span className="dw-section-title">全天 / 多日</span>
@@ -731,7 +861,13 @@ export function WorkbenchLeftPanel({
           </button>
 
           {!flexCollapsed && (
-            <div className="dw-flex-list win-scroll">
+            <div
+              ref={flexListRef}
+              className="dw-flex-list win-scroll"
+              onScroll={(e) => {
+                scrollPositionsRef.current.flexScrollTop = e.currentTarget.scrollTop;
+              }}
+            >
               {totalFlexCount === 0 ? (
                 <div style={{ fontSize: 12, color: "var(--w-text-3)", padding: "2px 0" }}>
                   当日暂无全天或多日任务
@@ -759,7 +895,7 @@ export function WorkbenchLeftPanel({
                           }
                         }}
                         className={`dw-flex-card${selectedTaskId === t.id ? " is-selected" : ""}`}
-                        style={{ boxShadow: `inset 2.5px 0 0 0 ${getTaskDotHex(t.tagId)}` }}
+                        style={{ "--dw-flex-accent": getTaskDotHex(t.tagId) } as CSSProperties}
                         {...taskTip(
                           {
                             title: t.title,
@@ -773,24 +909,28 @@ export function WorkbenchLeftPanel({
                           "right",
                         )}
                       >
-                        <div className="dw-flex-card-left">
-                          <input
-                            type="checkbox"
-                            className="dw-checkbox"
-                            checked={t.done}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={() => onToggleTaskDone(t)}
-                          />
-                          <span className={`dw-flex-card-title${t.done ? " is-done" : ""}`}>{t.title}</span>
-                        </div>
-                        <div className="dw-flex-card-right">
-                          {t.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
-                          {t.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
-                          <span className="dw-meta-inline tabular-nums">{spanBadge ?? "全天"}</span>
+                        <div className="dw-flex-card-head">
+                          <div className="dw-flex-card-left">
+                            <input
+                              type="checkbox"
+                              className="dw-checkbox"
+                              checked={t.done}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={() => onToggleTaskDone(t)}
+                            />
+                            <span className={`dw-flex-card-title${t.done ? " is-done" : ""}`}>{t.title}</span>
+                          </div>
+                          <div className="dw-flex-card-right">
+                            {t.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
+                            {t.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
+                            <span className="dw-meta-inline tabular-nums">{spanBadge ?? "全天"}</span>
+                          </div>
                         </div>
                         <AllTaskSubtasks task={t} viewedDate={selectedDate} onQuickScheduleSubtask={onQuickScheduleSubtask}
-                          onLocateSubtaskSchedule={onLocateSubtaskSchedule} onToggleSubtaskDone={onToggleSubtaskDone}
-                          onReorderSubtasks={onReorderSubtasks} onExpand={locateExpandedFlexTask} />
+                          onLocateSubtaskSchedule={onLocateSubtaskSchedule} draggingSubtaskKey={draggingSubtaskKey}
+                          onSubtaskPointerDown={onSubtaskPointerDown} shouldSuppressSubtaskClick={shouldSuppressSubtaskClick}
+                          onToggleSubtaskDone={onToggleSubtaskDone} onReorderSubtasks={onReorderSubtasks}
+                          onExpand={locateExpandedFlexTask} onCollapse={keepCollapsedCardVisible} />
                       </div>
                     );
                   })}
@@ -807,7 +947,7 @@ export function WorkbenchLeftPanel({
                         }
                       }}
                       className="dw-flex-card has-hover-action"
-                      style={{ boxShadow: `inset 2.5px 0 0 0 ${getTaskDotHex(occ.tagId)}` }}
+                      style={{ "--dw-flex-accent": getTaskDotHex(occ.tagId) } as CSSProperties}
                     >
                       <div className="dw-flex-card-left">
                         <input
@@ -857,7 +997,12 @@ export function WorkbenchLeftPanel({
               role="tab"
               aria-selected={bottomTab === "pool"}
               className={`dw-pool-tab${bottomTab === "pool" ? " is-active" : ""}`}
-              onClick={() => setBottomTab("pool")}
+              onClick={() => {
+                if (upcomingListRef.current) {
+                  scrollPositionsRef.current.upcomingScrollTop = upcomingListRef.current.scrollTop;
+                }
+                setBottomTab("pool");
+              }}
               {...tip(p1PoolCount > 0 ? `待安排（含 ${p1PoolCount} 项 P1）` : "待安排池", { side: "top" })}
             >
               <span>待安排</span>
@@ -870,6 +1015,9 @@ export function WorkbenchLeftPanel({
               aria-selected={bottomTab === "upcoming"}
               className={`dw-pool-tab${bottomTab === "upcoming" ? " is-active" : ""}`}
               onClick={() => {
+                if (poolListRef.current) {
+                  scrollPositionsRef.current.poolScrollTop = poolListRef.current.scrollTop;
+                }
                 setDurPopoverId(null);
                 setBottomTab("upcoming");
               }}
@@ -916,14 +1064,22 @@ export function WorkbenchLeftPanel({
                 <FluentSelect
                   compact
                   ariaLabel="按标签筛选待安排"
-                  value={poolTagFilter}
+                  value={effectivePoolTagFilter}
                   options={tagFilterOptions}
                   onChange={setPoolTagFilter}
                 />
               </div>
             </div>
 
-            <div className="dw-pool-list win-scroll" role="tabpanel" aria-label="待安排列表">
+            <div
+              ref={poolListRef}
+              className="dw-pool-list win-scroll"
+              role="tabpanel"
+              aria-label="待安排列表"
+              onScroll={(e) => {
+                scrollPositionsRef.current.poolScrollTop = e.currentTarget.scrollTop;
+              }}
+            >
               {poolItems.length === 0 ? (
                 <div className="dw-pool-empty">当前筛选下暂无待安排任务</div>
               ) : (
@@ -1030,7 +1186,15 @@ export function WorkbenchLeftPanel({
             </div>
           </>
         ) : (
-          <div className="dw-pool-list dw-upcoming-list win-scroll" role="tabpanel" aria-label="未来安排列表">
+          <div
+            ref={upcomingListRef}
+            className="dw-pool-list dw-upcoming-list win-scroll"
+            role="tabpanel"
+            aria-label="未来安排列表"
+            onScroll={(e) => {
+              scrollPositionsRef.current.upcomingScrollTop = e.currentTarget.scrollTop;
+            }}
+          >
             {upcomingItems.length === 0 ? (
               <div className="dw-pool-empty">今天之后暂无已安排事项</div>
             ) : (

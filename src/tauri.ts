@@ -754,7 +754,7 @@ export async function listRecurringOccurrencesRange(fromDate: string, toDate: st
     .map(resolveDevOccurrence);
   let cur = fromDate;
   let guard = 0;
-  while (cur <= toDate && guard++ < 95) {
+  while (cur <= toDate && guard++ < 405) {
     for (const rule of s.recurringRules) {
       if (!devRuleOccursOn(rule, cur)) continue;
       const occurrence = devOccurrenceFromRule(rule, cur);
@@ -1262,4 +1262,40 @@ export async function onMainThemeSynced(handler: (isDark: boolean) => void): Pro
     return listen<boolean>("main-theme-synced", (ev) => handler(Boolean(ev.payload)));
   }
   return () => {};
+}
+
+export async function exportTextFile(
+  filename: string,
+  content: string,
+): Promise<{ path: string | null; fileName: string }> {
+  if (isDesktopRuntime()) {
+    const savedPath = await invokeDesktop<string | null>("export_text_to_downloads", {
+      filename,
+      content,
+    });
+    if (typeof savedPath === "string" && savedPath.length > 0) {
+      const fileName = savedPath.split(/[/\\]/).pop() || filename;
+      return { path: savedPath, fileName };
+    }
+  }
+  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  return { path: null, fileName: filename };
+}
+
+export async function revealExportedFile(path: string): Promise<void> {
+  if (!path.trim()) return;
+  if (isDesktopRuntime()) {
+    await invokeDesktop<void>("reveal_exported_file", { path });
+  }
 }

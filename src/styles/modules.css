@@ -204,6 +204,17 @@
   flex-basis: 100%;
   padding-inline-start: 20px;
 }
+.dw-woven-flex-item > .dw-all-task-subtasks {
+  width: 100%;
+  padding-inline-start: 24px;
+  box-sizing: border-box;
+}
+.dw-all-task-subtasks-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
 .dw-all-task-subtasks-toggle {
   display: inline-flex;
   align-items: center;
@@ -246,6 +257,132 @@
   max-width: 100%;
   gap: 4px;
   padding: 2px 4px;
+  box-sizing: border-box;
+  position: relative;
+  z-index: 1;
+}
+
+/* Sticky parent task headers inside Day/Month left panel when subtasks are expanded */
+.dw-flex-card:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 0 0 7px 0;
+}
+.dw-flex-card:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-flex-card-head {
+  position: sticky;
+  top: -4px;
+  z-index: 6;
+  height: 30px;
+  padding: 6px 10px 4px 11px;
+  box-sizing: border-box;
+  background: var(--dw-flex-bg);
+  border-top-left-radius: 8px;
+  border-top-right-radius: 8px;
+  box-shadow: 0 -1px 0 0 var(--w-card-border), inset 2.5px 0 0 0 var(--dw-flex-accent, transparent);
+}
+.dw-flex-card.is-selected:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-flex-card-head {
+  box-shadow: 0 -1.5px 0 0 var(--w-accent), inset 2.5px 0 0 0 var(--dw-flex-accent, transparent);
+}
+.dw-flex-card:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks {
+  width: 100%;
+  padding-inline-start: 0;
+  margin-top: 0;
+  gap: 0;
+}
+.dw-flex-card:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-toggle {
+  position: sticky;
+  top: 26px;
+  z-index: 6;
+  width: 100%;
+  height: 26px;
+  padding: 2px 10px 4px 31px;
+  box-sizing: border-box;
+  border-radius: 0;
+  justify-content: flex-start;
+  background: var(--dw-flex-bg);
+  box-shadow: inset 2.5px 0 0 0 var(--dw-flex-accent, transparent);
+  border-bottom: 1px solid var(--w-border);
+  outline-offset: -2px;
+  transition: none;
+}
+.dw-flex-card:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-toggle .dw-all-task-subtasks-pill {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+  transition: background-color var(--w-dur-fast) var(--w-ease);
+}
+.dw-flex-card:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-toggle:hover {
+  background: var(--dw-flex-bg);
+}
+.dw-flex-card:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-toggle:hover .dw-all-task-subtasks-pill {
+  background: var(--w-accent-border);
+}
+.dw-flex-card:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-list {
+  padding: 5px 10px 0 31px;
+}
+
+.dw-woven-flex-item:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) {
+  padding: 0 0 8px 0;
+}
+.dw-woven-flex-item:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-woven-flex-top {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  height: 30px;
+  padding: 7px 10px 3px 12px;
+  box-sizing: border-box;
+  background: var(--ev-bg, #F0F6FF);
+  border-top-left-radius: 7px;
+  border-top-right-radius: 7px;
+  box-shadow: 0 -1px 0 0 var(--ev-bd, #C8DDFD), inset 3px 0 0 0 var(--ev-bar, #2563EB);
+}
+.dw-woven-flex-item.is-selected:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-woven-flex-top {
+  box-shadow: 0 -1px 0 0 var(--w-accent), inset 3px 0 0 0 var(--ev-bar, #2563EB);
+}
+.dw-woven-flex-item:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-woven-flex-meta-wrap {
+  padding: 0 10px 2px 36px;
+}
+.dw-woven-flex-item:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks {
+  width: 100%;
+  padding-inline-start: 0;
+  margin-top: 0;
+  gap: 0;
+}
+.dw-woven-flex-item:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-toggle {
+  position: sticky;
+  top: 30px;
+  z-index: 6;
+  width: 100%;
+  height: 26px;
+  padding: 2px 10px 4px 36px;
+  box-sizing: border-box;
+  border-radius: 0;
+  justify-content: flex-start;
+  background: var(--ev-bg, #F0F6FF);
+  box-shadow: inset 3px 0 0 0 var(--ev-bar, #2563EB);
+  border-bottom: 1px solid var(--ev-bd, #C8DDFD);
+  outline-offset: -2px;
+  transition: none;
+}
+.dw-woven-flex-item:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-toggle .dw-all-task-subtasks-pill {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+  transition: background-color var(--w-dur-fast) var(--w-ease);
+}
+.dw-woven-flex-item:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-toggle:hover {
+  background: var(--ev-bg, #F0F6FF);
+}
+.dw-woven-flex-item:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-toggle:hover .dw-all-task-subtasks-pill {
+  background: var(--w-accent-border);
+}
+.dw-woven-flex-item:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-list {
+  padding: 5px 10px 0 36px;
 }
 .dw-all-task-subtask {
   display: inline-flex;

@@ -646,7 +646,13 @@ dialog.dw-modal::backdrop {
   align-items: center;
   gap: 10px;
   pointer-events: auto;
-  max-width: min(520px, calc(100% - 32px));
+  max-width: min(580px, calc(100% - 32px));
+}
+.dw-toast-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .dw-toast.is-error {
   border-color: var(--w-toast-error-border);
@@ -663,9 +669,10 @@ dialog.dw-modal::backdrop {
 .dw-toast.is-error .dw-toast-dot {
   background: var(--w-rose);
 }
-.dw-toast-undo {
+.dw-toast-undo,
+.dw-toast-action {
   height: 26px;
-  padding: 0 8px;
+  padding: 0 9px;
   border-radius: 6px;
   border: 1px solid var(--w-accent-border);
   background: var(--w-accent-soft);
@@ -677,9 +684,11 @@ dialog.dw-modal::backdrop {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+  white-space: nowrap;
   transition: background var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease);
 }
-.dw-toast-undo:hover {
+.dw-toast-undo:hover,
+.dw-toast-action:hover {
   background: var(--w-accent);
   border-color: var(--w-accent);
   color: var(--w-accent-on);

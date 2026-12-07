@@ -125,6 +125,13 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
   --fl-card-bd: rgba(225, 29, 72, 0.26);
   --fl-badge-bg: rgba(225, 29, 72, 0.12);
 }
+.dw-fl-c-slate {
+  --fl-dot: #64748B;
+  --fl-ink: #334155;
+  --fl-card-bg: rgba(244, 246, 249, 0.84);
+  --fl-card-bd: rgba(100, 116, 139, 0.28);
+  --fl-badge-bg: rgba(100, 116, 139, 0.12);
+}
 
 /* Main Crisp Square-Rounded Acrylic Surface (matches native Win11 DWMWCP_ROUND 8px) */
 .dw-fl-surface {
@@ -155,9 +162,9 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
   height: 42px;
   padding: 0 8px 0 12px;
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   background: rgba(255, 255, 255, 0.14);
   border-bottom: 1px solid var(--fl-hairline);
   cursor: grab;
@@ -176,14 +183,13 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
   gap: 4px;
   min-width: 0;
   max-width: 100%;
-  overflow: hidden;
 }
 
 .dw-fl-title-btn {
   display: inline-flex;
   align-items: center;
   min-width: 0;
-  max-width: 100%;
+  max-width: calc(100% + 5px);
   height: 24px;
   padding: 0 5px;
   margin-left: -5px;
@@ -214,27 +220,43 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
 }
 
 .dw-fl-lock-badge {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   border-radius: 5px;
-  border: 1px solid rgba(15, 23, 42, 0.10);
-  background: rgba(255, 255, 255, 0.42);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--fl-ink-muted);
   display: inline-grid;
   place-items: center;
   padding: 0;
   flex-shrink: 0;
   cursor: pointer;
-  transition: background 140ms var(--w-ease), color 140ms var(--w-ease), border-color 140ms var(--w-ease);
+  opacity: 0.48;
+  transition: opacity 160ms var(--w-ease), background 140ms var(--w-ease), color 140ms var(--w-ease), border-color 140ms var(--w-ease);
 }
 .dw-fl-lock-badge svg {
-  width: 11px;
-  height: 11px;
+  width: 12px;
+  height: 12px;
 }
 .dw-fl-lock-badge:hover {
-  background: var(--w-accent-soft);
-  border-color: var(--w-accent-border);
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.56);
+  color: var(--fl-ink-primary);
+}
+.dw-fl-lock-badge.is-active {
+  opacity: 1;
+  background: rgba(37, 99, 235, 0.13);
+  border-color: rgba(37, 99, 235, 0.22);
   color: var(--w-accent-ink);
+}
+.dw-fl-lock-badge.is-active:hover {
+  background: rgba(37, 99, 235, 0.19);
+}
+.dw-fl-root:hover .dw-fl-lock-badge,
+.dw-fl-root:focus-within .dw-fl-lock-badge,
+.dw-fl-root.is-popover-open .dw-fl-lock-badge,
+.dw-fl-root.is-interacting .dw-fl-lock-badge {
+  opacity: 1;
 }
 
 /* Unified Segmented Switcher — strictly centered in all views (incl. Month Board) */
@@ -298,14 +320,16 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
-  opacity: var(--fl-tools-idle-opacity, 0.42);
-  transition: opacity 160ms var(--w-ease);
 }
-.dw-fl-root:hover .dw-fl-tools,
-.dw-fl-root:focus-within .dw-fl-tools,
-.dw-fl-root.is-popover-open .dw-fl-tools,
-.dw-fl-root.is-ctx-open .dw-fl-tools,
-.dw-fl-root.is-interacting .dw-fl-tools {
+.dw-fl-tools .dw-fl-ico {
+  opacity: var(--fl-tools-idle-opacity, 0.42);
+}
+.dw-fl-tools .dw-fl-ico.is-active,
+.dw-fl-root:hover .dw-fl-tools .dw-fl-ico,
+.dw-fl-root:focus-within .dw-fl-tools .dw-fl-ico,
+.dw-fl-root.is-popover-open .dw-fl-tools .dw-fl-ico,
+.dw-fl-root.is-ctx-open .dw-fl-tools .dw-fl-ico,
+.dw-fl-root.is-interacting .dw-fl-tools .dw-fl-ico {
   opacity: 1;
 }
 
@@ -320,7 +344,7 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
   place-items: center;
   cursor: pointer;
   padding: 0;
-  transition: background 140ms var(--w-ease), color 140ms var(--w-ease), border-color 140ms var(--w-ease);
+  transition: opacity 160ms var(--w-ease), background 140ms var(--w-ease), color 140ms var(--w-ease), border-color 140ms var(--w-ease);
 }
 .dw-fl-ico:hover {
   background: rgba(255, 255, 255, 0.56);
@@ -1485,7 +1509,7 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
   padding: 0 7px 0 12px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   cursor: grab;
   flex-shrink: 0;
 }
@@ -2229,6 +2253,13 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
   --fl-card-bd: rgba(255, 55, 95, 0.34);
   --fl-badge-bg: rgba(48, 23, 30, 0.92);
 }
+.dw-fl-root[data-theme="dark"] .dw-fl-c-slate {
+  --fl-dot: #8E8E93;
+  --fl-ink: #AEAEB2;
+  --fl-card-bg: rgba(36, 36, 38, 0.90);
+  --fl-card-bd: rgba(255, 255, 255, 0.14);
+  --fl-badge-bg: rgba(44, 44, 46, 0.92);
+}
 
 /* Dark Neutral Main Surface (#161618 canvas synced with Main App) */
 .dw-fl-root[data-theme="dark"] .dw-fl-surface {
@@ -2272,15 +2303,17 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
 .dw-fl-root[data-theme="dark"] .dw-fl-title-btn:hover {
   background: rgba(44, 44, 46, 0.85);
 }
-.dw-fl-root[data-theme="dark"] .dw-fl-lock-badge {
-  border-color: rgba(255, 255, 255, 0.12);
-  background: rgba(44, 44, 46, 0.72);
-  color: var(--fl-ink-secondary);
-}
 .dw-fl-root[data-theme="dark"] .dw-fl-lock-badge:hover {
-  background: var(--w-accent-soft);
-  border-color: var(--w-accent-border);
+  background: rgba(44, 44, 46, 0.88);
+  color: var(--fl-ink-primary);
+}
+.dw-fl-root[data-theme="dark"] .dw-fl-lock-badge.is-active {
   color: var(--w-accent-ink);
+  background: rgba(10, 132, 255, 0.18);
+  border-color: rgba(100, 181, 255, 0.34);
+}
+.dw-fl-root[data-theme="dark"] .dw-fl-lock-badge.is-active:hover {
+  background: rgba(10, 132, 255, 0.26);
 }
 .dw-fl-root[data-theme="dark"] .dw-fl-ico:hover {
   background: rgba(44, 44, 46, 0.88);

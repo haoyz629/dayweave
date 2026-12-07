@@ -5,7 +5,7 @@ const {spawn} = require('node:child_process');
 const pause = ms => new Promise(r => setTimeout(r, ms));
 const dir = path.resolve('Temp/cache/dayweave-interactions');
 const mode = process.argv[2] || 'core';
-assert.ok(['core', 'calendar', 'trash', 'consistency', 'subtasks', 'updates'].includes(mode), `Unknown suite: ${mode}`);
+assert.ok(['core', 'calendar', 'trash', 'consistency', 'subtasks', 'updates', 'navigation'].includes(mode), `Unknown suite: ${mode}`);
 fs.mkdirSync(dir, {recursive:true});
 const profile = fs.mkdtempSync(path.join(dir, `profile-${mode}-`));
 const browser = process.env.DAYWEAVE_TEST_CHROME || [process.env.ProgramFiles, process.env['ProgramFiles(x86)']]
@@ -82,13 +82,53 @@ function fixture(mode) {
     state.snap.recurringRules = [rule, {...rule,id:'makeup',title:'周末补班',startsOn:'2026-10-10'}];
     state.occurrences = ['2026-11-20','2026-12-20','2027-01-20'].map((date,i) => ({...rule,id:date,ruleId:rule.id,occurrenceDate:date,title:`Range ${i+1}`,done:false,skipped:false}));
   }
+  if (mode === 'navigation') {
+    state.snap.tags = [{id:'work',name:'工作',color:'blue'}, {id:'study',name:'学习',color:'emerald'}];
+    const pad = n => String(n).padStart(2, '0');
+    const shift = delta => {
+      const d = new Date(Date.UTC(2026, 9, 1 + delta));
+      return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+    };
+    state.snap.tasks = [
+      ...Array.from({length: 14}, (_, i) => {
+        const dt = i < 6 ? day : shift(i - 5);
+        return {...task, id:`nav-tl-${i}`, title:`Nav timeline ${i+1}`, mode:'timeline', tagId:i%2===0?'work':'study', priority:i%3===0?'P1':'', done:i%4===0, date:dt, startMin:480 + (i % 8) * 60, duration:45, dateStart:dt, dateEnd:dt};
+      }),
+      ...Array.from({length: 14}, (_, i) => {
+        const dt = shift(-(i + 1));
+        return {...task, id:`nav-past-${i}`, title:`Nav past ${i+1}`, mode:'timeline', tagId:'work', priority:i%2===0?'P2':'', done:true, date:dt, startMin:540 + (i % 6) * 60, duration:60, dateStart:dt, dateEnd:dt};
+      }),
+      ...Array.from({length: 12}, (_, i) => ({
+        ...task, id:`nav-flex-${i}`, title:`Nav flex ${i+1}`, mode:'flex', tagId:'study', priority:i===0?'P1':'', done:false, date:day, startMin:0, duration:60, dateStart:day, dateEnd:shift(2),
+        note: i === 0 ? '月视图备注行测试' : '',
+        subtasks: i === 0 ? Array.from({length: 14}, (_, j) => ({id:`nf-sub-${j}`, text:`长子任务项 ${j+1}`, done:j<2, completedAt:null, schedule:null})) : [],
+      })),
+      ...Array.from({length: 16}, (_, i) => ({
+        ...task, id:`nav-pool-${i}`, title:`Nav pool ${i+1}`, mode:'pool', tagId:i%2===0?'work':'study', priority:i%3===0?'P1':'', done:false, date:day, startMin:0, duration:30, dateStart:day, dateEnd:day,
+      })),
+      ...Array.from({length: 16}, (_, i) => {
+        const dt = shift(i + 2);
+        return {...task, id:`nav-up-${i}`, title:`Nav upcoming ${i+1}`, mode:'timeline', tagId:'work', priority:i%4===0?'P1':'', done:false, date:dt, startMin:600 + (i % 6) * 45, duration:45, dateStart:dt, dateEnd:dt};
+      }),
+    ];
+    const mkRule = (id, title, active) => ({
+      id, title, note:'', tagId:'work', priority:'', frequency:'daily', weekdays:[], monthDay:null,
+      mode:'timeline', startMin:540, duration:30, startsOn:'2026-09-01', endsOn:null, active, createdAt:day, updatedAt:day,
+    });
+    state.snap.recurringRules = Array.from({length: 16}, (_, i) => mkRule(`rule-a-${i}`, `Active rule ${i+1}`, true));
+    state.snap.archivedRecurringRules = Array.from({length: 16}, (_, i) => mkRule(`rule-z-${i}`, `Archived rule ${i+1}`, false));
+    state.snap.trash = Array.from({length: 18}, (_, i) => ({...task, id:`trash-${i}`, title:`Deleted task ${i+1}`, deletedAt:day}));
+  }
   window.__TAURI_INTERNALS__ = {metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}},transformCallback:cb=>ls.push(cb),unregisterCallback:()=>{},invoke:async(cmd,args)=>{
     calls.push({cmd,args:structuredClone(args)});
     if(state.fail.has(cmd)) throw 'audit injected SQLite write failure';
     if(state.defer.has(cmd)) await new Promise(resolve=>state.pending.push({cmd,args,resolve}));
     switch(cmd) {
       case 'get_workspace_snapshot': return structuredClone(state.snap);
-      case 'get_floating_state': return mode === 'subtasks' ? {theme:'dark', view:'today'} : null;
+      case 'get_floating_state': return mode === 'subtasks' ? (state.floating ??= {theme:'dark', view:'today', locked:false}) : null;
+      case 'set_floating_locked':
+        state.floating = {...(state.floating ?? {theme:'dark', view:'today'}), locked: Boolean(args.locked)};
+        return structuredClone(state.floating);
       case 'list_recurring_occurrences_range': return state.occurrences.filter(o=>o.occurrenceDate>=args.fromDate && o.occurrenceDate<=args.toDate);
       case 'set_ui_setting':
         state.snap.settings[args.key] = args.value;
@@ -895,7 +935,8 @@ async function run() {
       assert.deepEqual(await js(() => [...document.querySelectorAll('.dw-upcoming-title')].map(e => e.textContent)), ['Mini calendar drop', 'Month drop', 'send']);
       assert.deepEqual(await js(() => [...document.querySelectorAll('.dw-upcoming-when')].map(e => e.textContent)), ['明天 09:30', '后天 09:30', '2027/1/1 全天']);
       await click('.dw-upcoming-row');
-      assert.equal(await count('.dw-drawer-right'), 0);
+      await wait('document.querySelector(".dw-drawer-right input[placeholder=任务标题]")?.value === "Mini calendar drop"');
+      await wait('[...document.querySelectorAll(".dw-timeline-grid .dw-event-title")].some(el=>el.textContent === "Mini calendar drop")');
       assert.equal(await writes('update_task'), 6);
       await click('.dw-pool-tabs [role=tab]:nth-child(1)');
       await wait('document.querySelector(".dw-pool-toolbar")');
@@ -984,6 +1025,38 @@ async function run() {
       await wait('!document.querySelector(".dw-drawer-right")');
       await switchWindow('?window=floating');
       await wait('document.querySelector(".dw-fl-root[data-theme=dark] .dw-fl-sub-trigger")');
+      await rpc('Emulation.setDeviceMetricsOverride',{width:332,height:480,deviceScaleFactor:1,mobile:false});
+      await js(() => document.fonts.ready);
+      const headerMetrics = await js(() => {
+        const title = document.querySelector('.dw-fl-title');
+        const titleBtn = document.querySelector('.dw-fl-title-btn');
+        const sw = document.querySelector('.dw-fl-view-switch');
+        const tools = document.querySelector('.dw-fl-tools');
+        const lockBtn = document.querySelector('.dw-fl-tools .dw-fl-ico.is-lock');
+        return {
+          truncated: title.scrollWidth > title.clientWidth,
+          gapTitleToSwitch: sw.getBoundingClientRect().left - titleBtn.getBoundingClientRect().right,
+          gapSwitchToTools: tools.getBoundingClientRect().left - sw.getBoundingClientRect().right,
+          lockPresent: Boolean(lockBtn),
+          lockPressed: lockBtn?.getAttribute('aria-pressed'),
+          leftLockBadge: Boolean(document.querySelector('.dw-fl-head-meta .dw-fl-lock-badge')),
+        };
+      });
+      assert.equal(headerMetrics.truncated, false, 'floating header date must not be truncated at 332px');
+      assert.ok(headerMetrics.gapTitleToSwitch >= 4 && headerMetrics.gapSwitchToTools >= 4, 'floating header columns must not overlap');
+      assert.equal(headerMetrics.lockPresent, true, 'floating lock icon must always be visible when unlocked');
+      assert.equal(headerMetrics.lockPressed, 'false');
+      assert.equal(headerMetrics.leftLockBadge, false, 'lock badge must not crowd the left date slot');
+      await click('.dw-fl-tools .dw-fl-ico.is-lock');
+      await wait('document.querySelector(".dw-fl-tools .dw-fl-ico.is-lock.is-active")?.getAttribute("aria-pressed") === "true"');
+      await wait('getComputedStyle(document.querySelector(".dw-fl-tools .dw-fl-ico.is-lock")).opacity === "1"');
+      assert.equal(await js(() => {
+        const t = document.querySelector('.dw-fl-title');
+        return t.scrollWidth > t.clientWidth;
+      }), false, 'floating header date must remain untruncated when locked');
+      await click('.dw-fl-tools .dw-fl-ico.is-lock');
+      await wait('document.querySelector(".dw-fl-tools .dw-fl-ico.is-lock")?.getAttribute("aria-pressed") === "false"');
+      await rpc('Emulation.setDeviceMetricsOverride',{width:960,height:640,deviceScaleFactor:1,mobile:false});
       assert.equal(await js(() => {
         const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
         document.body.dispatchEvent(ev);
@@ -1229,6 +1302,59 @@ async function run() {
 
       await click('.dw-flex-list .dw-all-task-subtasks > button');
       await wait('document.querySelector(".dw-subtask-arrange")');
+      assert.equal(await js(() => document.querySelector('.dw-subtask-arrange')?.hasAttribute('draggable')), false,
+        'subtask arrange trigger must use pointer drag instead of native HTML5 draggable');
+      const subtaskPointAt = async (minute) => js((min) => {
+        const scroll = document.querySelector('.dw-timeline-scroll');
+        const grid = document.querySelector('.dw-timeline-grid');
+        scroll.scrollTop = Math.max(0, min - scroll.clientHeight / 2);
+        const r = grid.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + min) };
+      }, minute);
+      const arrangeBtnCenter = async () => js(() => {
+        const r = document.querySelector('.dw-subtask-arrange').getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      });
+      const arrangeSrc = await arrangeBtnCenter();
+      const dropTarget = await subtaskPointAt(753);
+      // 1) Drag to timeline, verify live cursor + grid ghost, drag back onto button and release -> cancel with 0 writes (no click trigger)
+      await mouse('mouseMoved', arrangeSrc, 0);
+      await mouse('mousePressed', arrangeSrc, 1);
+      await mouse('mouseMoved', { x: arrangeSrc.x + 16, y: arrangeSrc.y }, 1);
+      await mouse('mouseMoved', dropTarget, 1);
+      await wait('document.querySelector(".dw-pool-drag-ghost")?.textContent.includes("整理销售数据")');
+      await wait('document.querySelector(".dw-grid-ghost")?.style.top === "750px" && document.querySelector(".dw-grid-ghost")?.style.height === "30px" && document.querySelector(".dw-grid-ghost")?.textContent.includes("安排：整理销售数据")');
+      await mouse('mouseMoved', arrangeSrc, 1);
+      await wait('!document.querySelector(".dw-grid-ghost")');
+      await mouse('mouseReleased', arrangeSrc, 0);
+      await wait('!document.querySelector(".dw-pool-drag-ghost")');
+      assert.equal(await writes('set_subtask_schedule'), 0, 'canceling drag back onto arrange button must not trigger click scheduling');
+      // 2) Drag to timeline and press Escape -> cancel with 0 writes
+      await mouse('mouseMoved', arrangeSrc, 0);
+      await mouse('mousePressed', arrangeSrc, 1);
+      await mouse('mouseMoved', dropTarget, 1);
+      await wait('document.querySelector(".dw-grid-ghost")?.style.top === "750px"');
+      await press('Escape');
+      await wait('!document.querySelector(".dw-pool-drag-ghost") && !document.querySelector(".dw-grid-ghost")');
+      await mouse('mouseReleased', arrangeSrc, 0);
+      assert.equal(await writes('set_subtask_schedule'), 0, 'Escape cancel must not schedule subtask');
+      // 3) Drag to timeline and drop -> commits exact snapped schedule
+      await mouse('mouseMoved', arrangeSrc, 0);
+      await mouse('mousePressed', arrangeSrc, 1);
+      await mouse('mouseMoved', { x: arrangeSrc.x + 16, y: arrangeSrc.y }, 1);
+      await mouse('mouseMoved', dropTarget, 1);
+      await wait('document.querySelector(".dw-grid-ghost")?.style.top === "750px"');
+      await mouse('mouseReleased', dropTarget, 0);
+      await wait('document.querySelector(".dw-progress-val")?.textContent?.trim() === "0/1"');
+      assert.equal(await writes('set_subtask_schedule'), 1);
+      assert.deepEqual(await evaluate('audit.calls.findLast(x=>x.cmd==="set_subtask_schedule").args'), {
+        taskId: 'audit-task',
+        subtaskId: 'A',
+        schedule: { date: '2026-10-01', startMin: 750, duration: 30 },
+      });
+      // Return subtask to flex list and verify single-click quick schedule still works
+      await click('.dw-events-layer .dw-event-block .dw-return-pool-btn');
+      await wait('document.querySelector(".dw-subtask-arrange") && document.querySelector(".dw-progress-val")?.textContent?.trim() === "暂无安排"');
       await click('.dw-subtask-arrange');
       await wait('document.querySelector(".dw-progress-val")?.textContent?.trim() === "0/1"');
       assert.equal(await count('.dw-timeline-empty'), 0, 'scheduled subtask must clear timeline empty card');
@@ -1278,6 +1404,242 @@ async function run() {
       await wait('![...document.querySelectorAll(".dw-canvas-header .dw-step-group button")].some(b => b.textContent.trim() === "回到今天")');
       assert.equal(await evaluate('document.querySelector(".dw-month-day-progress")?.textContent?.trim()'), '0/1', 'month left panel must not include scheduled subtasks');
       log('DAY_HEADER_AND_SUBTASK_PROGRESS',{leftProgress:true,scheduledSubtaskCounted:true,emptyCleared:true,todayBtnHiddenOnToday:true,stableAt1280And960:true,monthUnchanged:true});
+    }
+    if(mode==='navigation') {
+      await rpc('Emulation.setDeviceMetricsOverride',{width:960,height:640,deviceScaleFactor:1,mobile:false});
+      const navigationWrites = () => js(() => audit.calls.filter(({cmd}) => /^(create_|update_|set_ui_setting|upsert_|delete_|purge_|restore_|empty_)/.test(cmd)));
+      const step = label => pointerByText(`.dw-history-nav button[aria-label="${label}"]:enabled`, '');
+      const setScroll = (sel, target) => js((s, y) => {
+        const el = document.querySelector(s);
+        if (!el) throw Error(`Missing scroll container: ${s}`);
+        const max = el.scrollHeight - el.clientHeight;
+        if (max <= 40) throw Error(`Scroll container does not overflow (${s}): scrollHeight=${el.scrollHeight}, clientHeight=${el.clientHeight}`);
+        const applied = Math.min(y, max);
+        el.scrollTop = applied;
+        return Math.round(el.scrollTop);
+      }, sel, target);
+      const getScroll = sel => js(s => {
+        const el = document.querySelector(s);
+        if (!el) throw Error(`Missing scroll container: ${s}`);
+        return Math.round(el.scrollTop);
+      }, sel);
+      const assertScrollNear = (actual, expected, msg) => {
+        assert.ok(Math.abs(actual - expected) <= 4, `${msg}: expected ~${expected}, got ${actual}`);
+      };
+
+      const clickContains = (sel, text) => js((s, t) => {
+        const el = [...document.querySelectorAll(s)].find(b => b.textContent.includes(t));
+        if (!el) throw Error(`Missing button "${t}" in ${s}`);
+        el.click();
+      }, sel, text);
+      const beforeWrites = await navigationWrites();
+      await wait('document.querySelector(".dw-timeline-scroll") && document.querySelector(".dw-pool-list")');
+
+      // 1) Workbench day view: scroll timeline + switch left panel to 未来安排 & scroll it
+      const dayTarget = await setScroll('.dw-timeline-scroll', 680);
+      await clickContains('.dw-pool-tabs button', '未来安排');
+      await wait('document.querySelector(".dw-upcoming-list")');
+      const upcomingTarget = await setScroll('.dw-upcoming-list', 160);
+
+      // 2) Switch to Insights -> switch to 未来安排 & scroll down
+      await click('button[aria-label="多维看板"]');
+      await wait('document.querySelector(".dw-insights-container")');
+      await clickContains('[aria-label="看板视角"] button', '未来安排');
+      await wait('document.querySelector(\'[aria-label="看板视角"] button.is-active\')?.textContent.includes("未来安排")');
+      const insightsTarget = await setScroll('.dw-module-body', 420);
+
+      // 3) Click 日程 directly (NOT Back!) -> must restore day timeline scroll AND left panel tab + scroll
+      await click('button[aria-label="日程"]');
+      await wait('document.querySelector(".dw-timeline-scroll") && document.querySelector(".dw-upcoming-list")');
+      assertScrollNear(await getScroll('.dw-timeline-scroll'), dayTarget, 'direct click back to 日程 must restore day timeline scroll');
+      assertScrollNear(await getScroll('.dw-upcoming-list'), upcomingTarget, 'direct click back to 日程 must restore left panel upcoming scroll');
+
+      // 4) Click 多维看板 directly (NOT Back!) -> must restore 未来安排 mode AND scroll position
+      await click('button[aria-label="多维看板"]');
+      await wait('document.querySelector(".dw-insights-container")');
+      await pause(60);
+      assert.ok(await evaluate('document.querySelector(\'[aria-label="看板视角"] button.is-active\')?.textContent.includes("未来安排")'), 'direct click to 看板 must restore boardMode');
+      assertScrollNear(await getScroll('.dw-module-body'), insightsTarget, 'direct click to 看板 must restore scrollTop');
+
+      // 5) AllTasksView: switch tab, filter search, scroll -> switch away -> click back directly
+      await click('button[aria-label="全部任务管理"]');
+      await wait('document.querySelector(".dw-task-row")');
+      await clickContains('.dw-tab-group button', '进行中');
+      await js(() => {
+        const input = document.querySelector('.dw-search-wrap input');
+        input.focus();
+      });
+      await type('Nav');
+      await wait('document.querySelector(".dw-search-wrap input")?.value === "Nav"');
+      const tasksTarget = await setScroll('.dw-module-body', 260);
+
+      // 6) RecurringView: switch to 已归档, scroll
+      await click('button[aria-label="重复规则"]');
+      await wait('document.querySelector(".dw-recurring-card")');
+      await clickContains('.dw-tab-group button', '已归档');
+      await wait('document.querySelector(".dw-recurring-card.is-archived")');
+      const recurringTarget = await setScroll('.dw-module-body', 220);
+
+      // 7) TrashView: scroll
+      await click('button[aria-label="回收站"]');
+      await wait('document.querySelector(".dw-task-row")');
+      const trashTarget = await setScroll('.dw-module-body', 240);
+
+      // 8) SettingsView: scroll
+      await click('button[aria-label="设置"]');
+      await wait('document.querySelector(".dw-settings-stack")');
+      const settingsTarget = await setScroll('.dw-module-body', 380);
+
+      // 9) Direct re-entries across all modules via IconRail must restore each page's previous position & filters
+      await click('button[aria-label="全部任务管理"]');
+      await wait('document.querySelector(".dw-task-row")');
+      assert.ok(await evaluate('document.querySelector(".dw-tab-group button.is-active")?.textContent.includes("进行中")'), '全部任务 must restore active tab');
+      assert.equal(await evaluate('document.querySelector(".dw-search-wrap input")?.value'), 'Nav', '全部任务 must restore search');
+      assertScrollNear(await getScroll('.dw-module-body'), tasksTarget, '全部任务 must restore scrollTop');
+
+      await click('button[aria-label="重复规则"]');
+      await wait('document.querySelector(".dw-recurring-card.is-archived")');
+      assert.ok(await evaluate('document.querySelector(".dw-tab-group button.is-active")?.textContent.includes("已归档")'), '重复规则 must restore archived tab');
+      assertScrollNear(await getScroll('.dw-module-body'), recurringTarget, '重复规则 must restore scrollTop');
+
+      await click('button[aria-label="回收站"]');
+      await wait('document.querySelector(".dw-task-row")');
+      assertScrollNear(await getScroll('.dw-module-body'), trashTarget, '回收站 must restore scrollTop');
+
+      await click('button[aria-label="设置"]');
+      await wait('document.querySelector(".dw-settings-stack")');
+      assertScrollNear(await getScroll('.dw-module-body'), settingsTarget, '设置 must restore scrollTop');
+
+      // 10) Workbench Month view & History Back/Forward across dates in Day view
+      await click('button[aria-label="日程"]');
+      await wait('document.querySelector(".dw-timeline-scroll")');
+      assertScrollNear(await getScroll('.dw-timeline-scroll'), dayTarget, '日程 must still preserve day scroll after visiting all modules');
+
+      // Day 10-01 -> Day 10-02 (scroll to 140) -> Back (restores dayTarget) -> Forward (restores 140)
+      await click('.dw-step-group button[aria-label="后一天"]');
+      await wait('document.querySelector(".dw-canvas-title")?.textContent.includes("10月2日")');
+      const day2Target = await setScroll('.dw-timeline-scroll', 140);
+      await step('后退');
+      await wait('document.querySelector(".dw-canvas-title")?.textContent.includes("10月1日")');
+      assertScrollNear(await getScroll('.dw-timeline-scroll'), dayTarget, 'Back between day dates must restore previous day scroll');
+      await step('前进');
+      await wait('document.querySelector(".dw-canvas-title")?.textContent.includes("10月2日")');
+      assertScrollNear(await getScroll('.dw-timeline-scroll'), day2Target, 'Forward between day dates must restore next day scroll');
+
+      // Month view: scroll woven list -> leave to Insights -> return directly to 日程 (Month view)
+      await byText('.dw-view-switch button', '月');
+      await wait('document.querySelector(".dw-month-weeks") && document.querySelector(".dw-woven-list")');
+      await click('.dw-month-cell[data-date="2026-10-01"]');
+      await wait('document.querySelector(".dw-month-cell.is-selected")?.dataset.date === "2026-10-01"');
+      const wovenTarget = await setScroll('.dw-woven-list', 180);
+      await click('button[aria-label="多维看板"]');
+      await wait('document.querySelector(".dw-insights-container")');
+      await pause(60);
+      assertScrollNear(await getScroll('.dw-module-body'), insightsTarget, '看板 must still keep its scroll after month visit');
+      await click('button[aria-label="日程"]');
+      await wait('document.querySelector(".dw-month-weeks") && document.querySelector(".dw-woven-list")');
+      assertScrollNear(await getScroll('.dw-woven-list'), wovenTarget, 'direct click back to 日程 (月视图) must restore left woven list scroll');
+
+      // Back to 看板 must ALSO restore 看板 position
+      await step('后退');
+      await wait('document.querySelector(".dw-insights-container")');
+      await pause(60);
+      assertScrollNear(await getScroll('.dw-module-body'), insightsTarget, 'Back to 看板 must restore scrollTop');
+
+      // 11) Sticky parent headers when expanding long subtask lists in Day & Month left panels (light + dark)
+      await click('button[aria-label="日程"]');
+      await wait('document.querySelector(".dw-month-weeks") && document.querySelector(".dw-woven-list")');
+      const verifySticky = async (listSel, cardSel, headSel, label) => {
+        const toggleSel = `${cardSel} .dw-all-task-subtasks > button`;
+        await wait(`document.querySelector('${toggleSel}')`);
+        await click(toggleSel);
+        await wait(`document.querySelector('${cardSel} .dw-all-task-subtasks-list')`);
+        for (const theme of ['light', 'dark']) {
+          const metrics = await js((t, lSel, cSel, hSel, tSel) => {
+            document.documentElement.dataset.theme = t;
+            const list = document.querySelector(lSel);
+            const card = document.querySelector(cSel);
+            const head = card.querySelector(hSel);
+            const toggle = card.querySelector(tSel);
+            const rows = card.querySelectorAll('.dw-all-task-subtasks-list .dw-sortable-subtask-row');
+            const lastRow = rows[rows.length - 1];
+            const cardStart = list.scrollTop + card.getBoundingClientRect().top - list.getBoundingClientRect().top;
+            list.scrollTop = Math.max(0, cardStart + card.offsetHeight - list.clientHeight + 2);
+            const lr = list.getBoundingClientRect();
+            const cr = card.getBoundingClientRect();
+            const hr = head.getBoundingClientRect();
+            const tr = toggle.getBoundingClientRect();
+            const rr = lastRow.getBoundingClientRect();
+            const headStyle = getComputedStyle(head);
+            const toggleStyle = getComputedStyle(toggle);
+            const headBg = headStyle.backgroundColor;
+            const toggleBg = toggleStyle.backgroundColor;
+            const isOpaque = bg => bg.startsWith('rgb(') || (bg.startsWith('rgba(') && !bg.endsWith(', 0)'));
+            return {
+              scrollTop: Math.round(list.scrollTop),
+              headPinned: Math.abs(hr.top - lr.top) <= 1.5,
+              toggleDocked: Math.abs(tr.top - hr.bottom) <= 1.5,
+              lastRowBelowSticky: rr.top >= tr.bottom - 1 && rr.bottom <= lr.bottom + 2,
+              headOpaque: isOpaque(headBg),
+              toggleOpaque: isOpaque(toggleBg),
+              headBg,
+              toggleBg,
+              headPos: headStyle.position,
+              togglePos: toggleStyle.position,
+              crTop: cr.top,
+              crBottom: cr.bottom,
+              hrTop: hr.top,
+              lrTop: lr.top,
+              trTop: tr.top,
+              hrBottom: hr.bottom,
+            };
+          }, theme, listSel, cardSel, headSel, toggleSel);
+          assert.ok(metrics.scrollTop > 40, `${label} (${theme}) must actually scroll: ${JSON.stringify(metrics)}`);
+          assert.equal(metrics.headPinned, true, `${label} (${theme}) head must stay sticky at list top: ${JSON.stringify(metrics)}`);
+          assert.equal(metrics.toggleDocked, true, `${label} (${theme}) toggle must dock flush beneath head: ${JSON.stringify(metrics)}`);
+          assert.equal(metrics.headOpaque && metrics.toggleOpaque, true, `${label} (${theme}) sticky surfaces must be opaque: ${JSON.stringify(metrics)}`);
+        }
+        await js(() => { document.documentElement.dataset.theme = 'light'; });
+        await click(toggleSel);
+        await wait(`!document.querySelector('${cardSel} .dw-all-task-subtasks-list')`);
+        const afterCollapse = await js((lSel, cSel) => {
+          const lr = document.querySelector(lSel).getBoundingClientRect();
+          const cr = document.querySelector(cSel).getBoundingClientRect();
+          return cr.top >= lr.top - 1 && cr.bottom <= lr.bottom + 1;
+        }, listSel, cardSel);
+        assert.equal(afterCollapse, true, `${label} collapsed card must remain visible after collapsing from scrolled subtasks`);
+      };
+
+      // Verify Month view sticky parent header
+      await verifySticky('.dw-woven-list', '.dw-woven-flex-item', '.dw-woven-flex-top', 'Month flex sticky');
+
+      // Switch to Day view and verify Day view expanded height budget + sticky parent header
+      await byText('.dw-view-switch button', '日');
+      await wait('document.querySelector(".dw-flex-list")');
+      const collapsedMaxH = await evaluate('parseFloat(getComputedStyle(document.querySelector(".dw-flex-list")).maxHeight)');
+      assert.equal(collapsedMaxH, 164, 'collapsed day flex list must stay compact at 164px');
+      await verifySticky('.dw-flex-list', '.dw-flex-card', '.dw-flex-card-head', 'Day flex sticky');
+      const expandedMaxHCheck = await js(() => {
+        document.querySelector('.dw-flex-card .dw-all-task-subtasks > button').click();
+      });
+      await wait('document.querySelector(".dw-flex-card .dw-all-task-subtasks-list")');
+      const expandedMaxH = await evaluate('parseFloat(getComputedStyle(document.querySelector(".dw-flex-list")).maxHeight)');
+      assert.equal(expandedMaxH, 212, 'expanded day flex list must relax to 212px');
+      await click('.dw-flex-card .dw-all-task-subtasks > button');
+      await wait('!document.querySelector(".dw-flex-card .dw-all-task-subtasks-list")');
+
+      assert.deepEqual(await navigationWrites(), beforeWrites);
+      log('NAVIGATION_VIEW_MEMORY', {
+        directWorkbenchInsightsLoop: true,
+        allTasks: true,
+        recurring: true,
+        trash: true,
+        settings: true,
+        monthWovenList: true,
+        dayDateHistoryBackForward: true,
+        stickySubtaskHeadersLightAndDark: true,
+        navigationWrites: 0,
+      });
     }
     assert.deepEqual(errors.map(e=>e.exception?.description||e.text),[]);
   } finally {if(ws)ws.close();if(chrome)chrome.kill();await vite.close();}

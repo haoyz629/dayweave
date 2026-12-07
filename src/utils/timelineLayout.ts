@@ -1,3 +1,5 @@
+export const MIN_TIMELINE_BLOCK_HEIGHT = 26;
+
 export interface TimelineItemSpan {
   id: string;
   startMin: number;
@@ -11,8 +13,9 @@ export interface OverlapPlacement {
 
 /**
  * Connected-component overlap column layout:
- * Overlapping intervals share a cluster and are assigned evenly-divided columns
- * (`width = 100% / totalCols`) without hiding any item.
+ * Uses each block's visual span (`Math.max(MIN_TIMELINE_BLOCK_HEIGHT, duration)` at 1px/min)
+ * so short back-to-back blocks (e.g. 11:45–12:00 before 12:00–13:00) split into side-by-side
+ * columns instead of painting over the following block's header.
  */
 export function layoutOverlappingItems(items: TimelineItemSpan[]): Map<string, OverlapPlacement> {
   const sorted = [...items].sort(
@@ -21,6 +24,10 @@ export function layoutOverlappingItems(items: TimelineItemSpan[]): Map<string, O
   const placed = new Map<string, OverlapPlacement>();
   let cluster: TimelineItemSpan[] = [];
   let clusterEnd = -1;
+
+  function visualEnd(item: TimelineItemSpan): number {
+    return item.startMin + Math.max(MIN_TIMELINE_BLOCK_HEIGHT, item.duration);
+  }
 
   function flush() {
     if (!cluster.length) return;
@@ -31,7 +38,7 @@ export function layoutOverlappingItems(items: TimelineItemSpan[]): Map<string, O
         col = colEnds.length;
         colEnds.push(0);
       }
-      colEnds[col] = item.startMin + Math.max(15, item.duration);
+      colEnds[col] = visualEnd(item);
       placed.set(item.id, { col, totalCols: 0 });
     }
     const totalCols = colEnds.length;
@@ -43,7 +50,7 @@ export function layoutOverlappingItems(items: TimelineItemSpan[]): Map<string, O
   }
 
   for (const item of sorted) {
-    const itemEnd = item.startMin + Math.max(15, item.duration);
+    const itemEnd = visualEnd(item);
     if (cluster.length > 0 && item.startMin >= clusterEnd) {
       flush();
     }

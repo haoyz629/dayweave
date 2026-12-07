@@ -1358,8 +1358,8 @@ impl Database {
     ) -> AppResult<Vec<RecurringOccurrenceDto>> {
         let start = validate_date(from_date, "起始日期")?;
         let end = validate_date(to_date, "结束日期")?;
-        if end < start || (end - start).num_days() > 93 {
-            return Err(AppError::Schema("查询日期跨度无效（最多 93 天）".into()));
+        if end < start || (end - start).num_days() > 400 {
+            return Err(AppError::Schema("查询日期跨度无效（最多 400 天）".into()));
         }
         let rules = self.list_recurring_rules()?;
         let active_rule_ids: std::collections::HashSet<&str> =
@@ -2252,5 +2252,34 @@ mod tests {
             .list_recurring_occurrences_range("2026-11-25", "2026-11-27")
             .unwrap();
         assert_eq!(occs.len(), 3);
+    }
+
+    #[test]
+    fn recurring_occurrences_support_full_year_range_and_guard_overflow() {
+        let mut db = Database::in_memory().unwrap();
+        db.create_recurring_rule(RecurringRuleInput {
+            title: "每月复盘".into(),
+            note: "".into(),
+            tag_id: "".into(),
+            priority: "".into(),
+            frequency: "monthly".into(),
+            weekdays: vec![],
+            month_day: Some(15),
+            mode: "flex".into(),
+            start_min: None,
+            duration: 60,
+            starts_on: "2026-01-01".into(),
+            ends_on: None,
+            active: true,
+        })
+        .unwrap();
+
+        let year_occs = db
+            .list_recurring_occurrences_range("2026-01-01", "2026-12-31")
+            .unwrap();
+        assert_eq!(year_occs.len(), 12);
+        assert!(db
+            .list_recurring_occurrences_range("2026-01-01", "2027-03-01")
+            .is_err());
     }
 }

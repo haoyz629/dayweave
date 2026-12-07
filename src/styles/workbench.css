@@ -318,7 +318,7 @@
 }
 
 .dw-woven-header {
-  padding: 10px 14px 3px;
+  padding: 10px 14px 7px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -326,7 +326,7 @@
 .dw-woven-list {
   flex: 1;
   overflow-y: auto;
-  padding: 4px 14px 12px;
+  padding: 0 14px 12px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -362,6 +362,26 @@
   gap: 8px;
   min-width: 0;
   flex: 1;
+}
+.dw-woven-flex-item {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+}
+.dw-woven-flex-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+.dw-woven-flex-top > .dw-woven-head {
+  flex: 1;
+  min-width: 0;
+}
+.dw-woven-flex-meta-wrap {
+  min-width: 0;
+  padding-inline-start: 24px;
 }
 .dw-woven-head {
   display: flex;
@@ -508,7 +528,11 @@
   padding: 4px 3px;
   margin: -4px -3px;
 }
+.dw-flex-list:has(.dw-all-task-subtasks-list) {
+  max-height: 212px;
+}
 .dw-flex-card {
+  --dw-flex-bg: var(--w-card);
   position: relative;
   display: flex;
   align-items: center;
@@ -517,18 +541,26 @@
   padding: 7px 10px 7px 11px;
   border-radius: 9px;
   border: 1px solid var(--w-card-border);
-  background: var(--w-card);
-  box-shadow: var(--w-rim-top);
+  background: var(--dw-flex-bg);
+  box-shadow: inset 2.5px 0 0 0 var(--dw-flex-accent, transparent), var(--w-rim-top);
   cursor: pointer;
   transition: border-color var(--w-dur-fast) var(--w-ease), box-shadow var(--w-dur-fast) var(--w-ease), background var(--w-dur-fast) var(--w-ease);
 }
 .dw-flex-card:hover {
-  background: var(--w-card-hover);
+  --dw-flex-bg: var(--w-card-hover);
   border-color: var(--w-accent-border);
-  box-shadow: var(--w-shadow-card);
+  box-shadow: inset 2.5px 0 0 0 var(--dw-flex-accent, transparent), var(--w-shadow-card);
 }
 .dw-flex-card.is-selected {
-  box-shadow: 0 0 0 1.5px var(--w-accent);
+  box-shadow: inset 2.5px 0 0 0 var(--dw-flex-accent, transparent), 0 0 0 1.5px var(--w-accent);
+}
+.dw-flex-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
 }
 .dw-flex-card-left {
   display: flex;
@@ -877,6 +909,9 @@
   font-weight: 600;
   color: var(--w-accent-ink);
   padding-left: 13px;
+}
+.dw-pool-drag-ghost-target.is-invalid {
+  color: var(--w-rose-text);
 }
 .dw-pool-card-top {
   display: flex;

@@ -2,6 +2,7 @@ import type { CSSProperties, MouseEvent } from "react";
 import type { Subtask, SubtaskSchedule, Task } from "../types/dayweave";
 import { fmtDuration, fmtMinutes } from "../utils/dateUtils";
 import { subtaskCompletionLabel } from "../utils/subtaskSchedule";
+import { MIN_TIMELINE_BLOCK_HEIGHT } from "../utils/timelineLayout";
 import { taskTip, tip } from "./TooltipHost";
 
 export interface ScheduledChild {
@@ -65,7 +66,7 @@ export function ScheduledSubtaskBlock({
   onQuickRemove: () => void;
 }) {
   const { task, subtask } = item;
-  const height = Math.max(26, duration);
+  const height = Math.max(MIN_TIMELINE_BLOCK_HEIGHT, duration);
   const compact = height <= 35;
   const spacious = height >= 76;
   const durCls = getDurClass(height);

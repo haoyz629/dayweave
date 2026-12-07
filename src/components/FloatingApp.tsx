@@ -47,9 +47,10 @@ import {
 } from "../tauri";
 import { subtaskCompletionLabel } from "../utils/subtaskSchedule";
 import type { FloatingResizeEdge } from "../tauri";
-import { DEFAULT_FLOATING_STATE, DEFAULT_SETTINGS, parseSettingsMap, resolveTimedDuration, TAG_COLOR_CSS } from "../types/dayweave";
+import { DEFAULT_FLOATING_STATE, DEFAULT_SETTINGS, EVENT_COLOR_CSS, parseSettingsMap, resolveTaskColor, resolveTimedDuration } from "../types/dayweave";
 import type {
   AppSettings,
+  EventBlockColor,
   FloatingDockEdge,
   FloatingLayer,
   FloatingState,
@@ -60,7 +61,6 @@ import type {
   ResolvedTheme,
   Subtask,
   Tag,
-  TagColor,
   Task,
   TaskInput,
   ThemeMode,
@@ -166,6 +166,27 @@ function fmtRemain(mins: number): string {
   const h = Math.floor(mins / 60);
   const m = mins % 60;
   return m ? `${h}h${m}m` : `${h}h`;
+}
+
+function LockIcon({ locked }: { locked: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.45"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3.5" y="7.25" width="9" height="6.25" rx="1.6" />
+      {locked ? (
+        <path d="M5.5 7.25V5.5a2.5 2.5 0 0 1 5 0v1.75" />
+      ) : (
+        <path d="M5.5 7.25V5.5a2.5 2.5 0 0 1 4.65-1.25" />
+      )}
+    </svg>
+  );
 }
 
 export function FloatingApp() {
@@ -423,7 +444,7 @@ export function FloatingApp() {
   }, [tags]);
 
   const colorOf = useCallback(
-    (tagId: string): TagColor => tagMap.get(tagId)?.color ?? "blue",
+    (tagId: string): EventBlockColor => resolveTaskColor(tagMap.get(tagId)),
     [tagMap],
   );
 
@@ -1259,7 +1280,7 @@ export function FloatingApp() {
 
   const isMonthView = flState.view === "month-compact" || flState.view === "month-board";
   const todayHeaderTitle = `${formatDateShortCn(clock.date)} ${WEEKDAY_TINY[weekdayIndexSun0(clock.date)]}`;
-  const activeAccentHex = activeNowEntry ? TAG_COLOR_CSS[colorOf(activeNowEntry.tagId)] : undefined;
+  const activeAccentHex = activeNowEntry ? EVENT_COLOR_CSS[colorOf(activeNowEntry.tagId)] : undefined;
 
   const renderDockOverlays = (isCapsule: boolean, pillAccent?: string) => (
     <>
@@ -1495,7 +1516,7 @@ export function FloatingApp() {
         : restoreTarget === "month-compact"
           ? "展开紧凑月历"
           : "展开今日轻单";
-    const capColor = capsuleFocus.entry ? TAG_COLOR_CSS[colorOf(capsuleFocus.entry.tagId)] : "var(--w-emerald, #10B981)";
+    const capColor = capsuleFocus.entry ? EVENT_COLOR_CSS[colorOf(capsuleFocus.entry.tagId)] : "var(--w-emerald, #10B981)";
     const capEndLabel =
       capsuleFocus.isNow && capsuleFocus.entry?.startMin != null
         ? fmtMinutes(capsuleFocus.entry.startMin + capsuleFocus.entry.duration)
@@ -1534,19 +1555,16 @@ export function FloatingApp() {
             }}
           >
             <span className="dw-fl-cap-dot" style={{ background: capColor }} />
-            {flState.locked && (
-              <button
-                type="button"
-                className="dw-fl-lock-badge"
-                aria-label="位置已锁定，点击解锁"
-                onClick={() => void handleToggleLocked()}
-              >
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect x="3.5" y="7.25" width="9" height="6.25" rx="1.6" />
-                  <path d="M5.5 7.25V5.5a2.5 2.5 0 0 1 5 0v1.75" />
-                </svg>
-              </button>
-            )}
+            <button
+              type="button"
+              className={`dw-fl-lock-badge${flState.locked ? " is-active" : ""}`}
+              aria-pressed={flState.locked}
+              aria-label={flState.locked ? "位置已锁定，点击解锁" : "锁定浮窗位置"}
+              {...tip(flState.locked ? "位置已锁定，点击解锁" : "锁定位置", { side: "bottom" })}
+              onClick={() => void handleToggleLocked()}
+            >
+              <LockIcon locked={flState.locked} />
+            </button>
             <button
               type="button"
               className="dw-fl-cap-title-btn"
@@ -1890,20 +1908,6 @@ export function FloatingApp() {
             >
               <span className="dw-fl-title">{isMonthView ? formatYearMonthCn(monthAnchor) : todayHeaderTitle}</span>
             </button>
-            {flState.locked && (
-              <button
-                type="button"
-                className="dw-fl-lock-badge"
-                aria-label="位置已锁定，点击解锁"
-                {...tip("位置已锁定，点击解锁", { side: "bottom" })}
-                onClick={() => void handleToggleLocked()}
-              >
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect x="3.5" y="7.25" width="9" height="6.25" rx="1.6" />
-                  <path d="M5.5 7.25V5.5a2.5 2.5 0 0 1 5 0v1.75" />
-                </svg>
-              </button>
-            )}
           </div>
 
           <div className="dw-fl-view-switch" role="tablist" aria-label="浮窗视图">
@@ -1929,6 +1933,16 @@ export function FloatingApp() {
           </div>
 
           <div className="dw-fl-tools">
+            <button
+              type="button"
+              className={`dw-fl-ico is-lock${flState.locked ? " is-active" : ""}`}
+              aria-pressed={flState.locked}
+              aria-label={flState.locked ? "位置已锁定，点击解锁" : "锁定浮窗位置"}
+              {...tip(flState.locked ? "位置已锁定，点击解锁" : "锁定位置", { side: "bottom" })}
+              onClick={() => void handleToggleLocked()}
+            >
+              <LockIcon locked={flState.locked} />
+            </button>
             <button
               type="button"
               className="dw-fl-ico"

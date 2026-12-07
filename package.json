@@ -1,13 +1,13 @@
 {
   "name": "dayweave",
   "private": true,
-  "version": "0.2.8",
+  "version": "0.2.9",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test:frontend": "node --experimental-strip-types --test src/utils/workbench.test.mjs src/calendar-data.test.mjs src/official-holiday-calendar.test.mjs src/logo-assets.test.mjs",
-    "test:interactions": "node scripts/test-interactions.cjs core && node scripts/test-interactions.cjs calendar && node scripts/test-interactions.cjs trash && node scripts/test-interactions.cjs consistency && node scripts/test-interactions.cjs subtasks && node scripts/test-interactions.cjs updates",
+    "test:frontend": "node --experimental-strip-types --test src/utils/workbench.test.mjs src/utils/insightsBoard.test.mjs src/utils/workspaceViewState.test.mjs src/calendar-data.test.mjs src/official-holiday-calendar.test.mjs src/logo-assets.test.mjs",
+    "test:interactions": "node scripts/test-interactions.cjs core && node scripts/test-interactions.cjs calendar && node scripts/test-interactions.cjs trash && node scripts/test-interactions.cjs consistency && node scripts/test-interactions.cjs subtasks && node scripts/test-interactions.cjs updates && node scripts/test-interactions.cjs navigation",
     "test:rust": "set \"PATH=%USERPROFILE%\\.cargo\\bin;%PATH%\" && cd src-tauri && cargo test",
     "tauri": "tauri",
     "tauri:dev": "set \"PATH=%USERPROFILE%\\.cargo\\bin;%PATH%\" && tauri dev",

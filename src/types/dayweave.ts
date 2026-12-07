@@ -1,8 +1,9 @@
 export type ScheduleMode = "pool" | "flex" | "timeline";
 export type TagColor = "blue" | "indigo" | "emerald" | "amber" | "rose";
+export type EventBlockColor = TagColor | "slate";
 export type Priority = "" | "P1" | "P2";
 export type RecurrenceFrequency = "daily" | "weekdays" | "weekly" | "monthly";
-export type AppModule = "workbench" | "tasks" | "recurring" | "trash" | "settings";
+export type AppModule = "workbench" | "tasks" | "insights" | "recurring" | "trash" | "settings";
 export type CalendarView = "day" | "month";
 export type FloatingExpandedView = "today" | "month-compact" | "month-board";
 export type FloatingView = FloatingExpandedView | "capsule";
@@ -218,6 +219,21 @@ export const TAG_COLOR_CSS: Record<TagColor, string> = {
   amber: "var(--w-tag-amber, #F59E0B)",
   rose: "var(--w-tag-rose, #F43F5E)",
 };
+
+export const UNTAGGED_COLOR_CSS = "var(--w-slate, #64748B)";
+
+export const EVENT_COLOR_CSS: Record<EventBlockColor, string> = {
+  ...TAG_COLOR_CSS,
+  slate: UNTAGGED_COLOR_CSS,
+};
+
+export function resolveTaskColor(tag: Tag | null | undefined): EventBlockColor {
+  return tag?.color ?? "slate";
+}
+
+export function resolveTaskDotCss(tag: Tag | null | undefined): string {
+  return tag ? (TAG_COLOR_CSS[tag.color] ?? UNTAGGED_COLOR_CSS) : UNTAGGED_COLOR_CSS;
+}
 
 export const TAG_COLOR_LABELS: Record<TagColor, string> = {
   blue: "蓝色",

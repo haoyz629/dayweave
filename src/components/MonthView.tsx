@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { type MutableRefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { resolveTaskColor } from "../types/dayweave";
 import type { RecurringOccurrence, Tag, Task } from "../types/dayweave";
 import {
   buildMonthGrid,
@@ -24,6 +25,9 @@ interface MonthViewProps {
   occurrences: RecurringOccurrence[];
   selectedTaskId: string | null;
   pointerDropDate?: string | null;
+  initialScrollTop?: number;
+  restoreScroll?: { token: number; scrollTop: number } | null;
+  scrollTopGetterRef?: MutableRefObject<(() => number) | null>;
   onSelectDate: (date: string) => void;
   onEnterDayView: (date: string) => void;
   onOpenInspector: (taskId: string) => void;
@@ -43,15 +47,45 @@ export function MonthView({
   occurrences,
   selectedTaskId,
   pointerDropDate = null,
+  initialScrollTop = 0,
+  restoreScroll = null,
+  scrollTopGetterRef,
   onSelectDate,
   onEnterDayView,
   onOpenInspector,
   onInspectRecurringRule,
 }: MonthViewProps) {
   const [hoveredSpanTaskId, setHoveredSpanTaskId] = useState<string | null>(null);
+  const weeksScrollRef = useRef<HTMLDivElement>(null);
+  const lastAppliedRestoreTokenRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!scrollTopGetterRef) return;
+    scrollTopGetterRef.current = () => weeksScrollRef.current?.scrollTop ?? 0;
+    return () => {
+      scrollTopGetterRef.current = null;
+    };
+  }, [scrollTopGetterRef]);
+
+  useLayoutEffect(() => {
+    if (restoreScroll) {
+      lastAppliedRestoreTokenRef.current = restoreScroll.token;
+    }
+    if (initialScrollTop > 0 && weeksScrollRef.current) {
+      weeksScrollRef.current.scrollTop = initialScrollTop;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!restoreScroll || !weeksScrollRef.current) return;
+    if (restoreScroll.token === lastAppliedRestoreTokenRef.current) return;
+    lastAppliedRestoreTokenRef.current = restoreScroll.token;
+    weeksScrollRef.current.scrollTop = restoreScroll.scrollTop;
+  }, [restoreScroll]);
 
   const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags]);
-  const getColor = (tagId: string) => tagMap.get(tagId)?.color ?? "blue";
+  const getColor = (tagId: string) => resolveTaskColor(tagMap.get(tagId));
   const getTagName = (tagId: string) => tagMap.get(tagId)?.name ?? "";
 
   const multiDayFlexTasks = useMemo(
@@ -130,7 +164,7 @@ export function MonthView({
         ))}
       </div>
 
-      <div className="dw-month-weeks win-scroll">
+      <div ref={weeksScrollRef} className="dw-month-weeks win-scroll">
         {weeks.map((week) => {
           const { visibleSegments, hiddenCountByCol } = week.spanLayout;
 

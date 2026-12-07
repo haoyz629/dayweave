@@ -1052,10 +1052,13 @@
   color: var(--w-amber-text);
 }
 
-.dw-canvas-controls {
+.dw-canvas-header-left {
   display: flex;
+  flex: 1 1 280px;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 
 .dw-progress-box {
@@ -1069,6 +1072,7 @@
   background: var(--w-progress-bg);
   font-size: 12px;
   color: var(--w-text-2);
+  flex-shrink: 0;
 }
 .dw-progress-track {
   width: 72px;
@@ -1094,6 +1098,8 @@
   display: flex;
   align-items: center;
   gap: 5px;
+  margin-left: auto;
+  flex-shrink: 0;
 }
 .dw-step-group .dw-btn-ghost {
   height: 30px;

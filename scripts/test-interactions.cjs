@@ -1193,6 +1193,91 @@ async function run() {
       await openFlexDrawer();
       assert.deepEqual(await order('.dw-subtask-text'), savedSubtasks.map(s => s.text));
       log('DRAWER_SUBTASK_EDIT',{tooltipLightAndDark:true,escape:true,blankPreserved:true,shortcutSave:true,reopen:true});
+
+      await rpc('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:1,mobile:false});
+      await switchWindow('?schedule=light');
+      await wait('location.search === "?schedule=light" && audit.calls.some(x => x.cmd === "list_recurring_occurrences_range") && document.querySelector(".dw-progress-box") && !document.querySelector(".dw-occurrence-status")');
+      await js(() => new Promise(r => setTimeout(r, 250)));
+      const dayHeaderBefore = await js(() => {
+        const heading = document.querySelector('.dw-canvas-heading').getBoundingClientRect();
+        const progress = document.querySelector('.dw-progress-box').getBoundingClientRect();
+        const prevBtn = document.querySelector('.dw-step-group button[aria-label="前一天"]').getBoundingClientRect();
+        const nextBtn = document.querySelector('.dw-step-group button[aria-label="后一天"]').getBoundingClientRect();
+        const todayBtn = [...document.querySelectorAll('.dw-step-group button')].find(b => b.textContent.trim() === '回到今天');
+        return {
+          inLeftGroup: Boolean(document.querySelector('.dw-canvas-header-left .dw-progress-box')),
+          progressAfterHeading: progress.left >= heading.right - 1 && Math.abs((progress.top + progress.height / 2) - (heading.top + heading.height / 2)) < 4,
+          progressBeforeNav: progress.right <= prevBtn.left + 1,
+          hasTodayBtn: Boolean(todayBtn),
+          progressVal: document.querySelector('.dw-progress-val')?.textContent?.trim(),
+          hasEmpty: Boolean(document.querySelector('.dw-timeline-empty')),
+          progressLeft: progress.left,
+          progressTop: progress.top,
+          progressGap: progress.left - heading.right,
+          prevRight: prevBtn.right,
+          prevTop: prevBtn.top,
+          nextRight: nextBtn.right,
+          nextTop: nextBtn.top,
+        };
+      });
+      assert.equal(dayHeaderBefore.inLeftGroup, true);
+      assert.equal(dayHeaderBefore.progressAfterHeading, true);
+      assert.equal(dayHeaderBefore.progressBeforeNav, true);
+      assert.equal(dayHeaderBefore.hasTodayBtn, false, 'today button must be hidden on today in day view');
+      assert.equal(dayHeaderBefore.progressVal, '暂无安排');
+      assert.equal(dayHeaderBefore.hasEmpty, true);
+
+      await click('.dw-flex-list .dw-all-task-subtasks > button');
+      await wait('document.querySelector(".dw-subtask-arrange")');
+      await click('.dw-subtask-arrange');
+      await wait('document.querySelector(".dw-progress-val")?.textContent?.trim() === "0/1"');
+      assert.equal(await count('.dw-timeline-empty'), 0, 'scheduled subtask must clear timeline empty card');
+      assert.equal(await js(() => {
+        const dot = document.querySelector('.dw-minical-cell[data-date="2026-10-01"] .dw-minical-dot');
+        return Boolean(dot && !dot.classList.contains('is-flex'));
+      }), true, 'scheduled subtask must upgrade mini-calendar dot to timeline');
+      await click('.dw-events-layer .dw-event-block input[type=checkbox]');
+      await wait('document.querySelector(".dw-progress-val")?.textContent?.trim() === "1/1"');
+
+      await click('.dw-step-group button[aria-label="后一天"]');
+      await wait('[...document.querySelectorAll(".dw-step-group button")].some(b => b.textContent.trim() === "回到今天")');
+      const dayHeaderOther = await js(() => {
+        const heading = document.querySelector('.dw-canvas-heading').getBoundingClientRect();
+        const progress = document.querySelector('.dw-progress-box').getBoundingClientRect();
+        const prevBtn = document.querySelector('.dw-step-group button[aria-label="前一天"]').getBoundingClientRect();
+        const nextBtn = document.querySelector('.dw-step-group button[aria-label="后一天"]').getBoundingClientRect();
+        return { progressTop: progress.top, progressGap: progress.left - heading.right, prevRight: prevBtn.right, prevTop: prevBtn.top, nextRight: nextBtn.right, nextTop: nextBtn.top };
+      });
+      assert.ok(Math.abs(dayHeaderOther.progressGap - dayHeaderBefore.progressGap) < 0.5 && Math.abs(dayHeaderOther.progressTop - dayHeaderBefore.progressTop) < 0.5, `left progress box must stay anchored beside heading: before=${JSON.stringify(dayHeaderBefore)} other=${JSON.stringify(dayHeaderOther)}`);
+      assert.ok(Math.abs(dayHeaderOther.prevRight - dayHeaderBefore.prevRight) < 0.5 && Math.abs(dayHeaderOther.prevTop - dayHeaderBefore.prevTop) < 0.5, 'prev arrow must not shift when today button appears');
+      assert.ok(Math.abs(dayHeaderOther.nextRight - dayHeaderBefore.nextRight) < 0.5 && Math.abs(dayHeaderOther.nextTop - dayHeaderBefore.nextTop) < 0.5, 'next arrow must not shift when today button appears');
+
+      // Also verify stability at minimum desktop window width (960x640)
+      await rpc('Emulation.setDeviceMetricsOverride',{width:960,height:640,deviceScaleFactor:1,mobile:false});
+      const narrowOther = await js(() => {
+        const header = document.querySelector('.dw-canvas-header');
+        const prevBtn = document.querySelector('.dw-step-group button[aria-label="前一天"]').getBoundingClientRect();
+        const nextBtn = document.querySelector('.dw-step-group button[aria-label="后一天"]').getBoundingClientRect();
+        return { overflow: header.scrollWidth > header.clientWidth + 1, prevRight: prevBtn.right, prevTop: prevBtn.top, nextRight: nextBtn.right, nextTop: nextBtn.top };
+      });
+      assert.equal(narrowOther.overflow, false, 'header must not overflow at 960px');
+      await byText('.dw-canvas-header .dw-step-group button', '回到今天');
+      await wait('![...document.querySelectorAll(".dw-canvas-header .dw-step-group button")].some(b => b.textContent.trim() === "回到今天")');
+      const narrowToday = await js(() => {
+        const prevBtn = document.querySelector('.dw-step-group button[aria-label="前一天"]').getBoundingClientRect();
+        const nextBtn = document.querySelector('.dw-step-group button[aria-label="后一天"]').getBoundingClientRect();
+        return { prevRight: prevBtn.right, prevTop: prevBtn.top, nextRight: nextBtn.right, nextTop: nextBtn.top };
+      });
+      assert.ok(Math.abs(narrowToday.prevRight - narrowOther.prevRight) < 0.5 && Math.abs(narrowToday.prevTop - narrowOther.prevTop) < 0.5, '960px prev arrow must stay stable');
+      assert.ok(Math.abs(narrowToday.nextRight - narrowOther.nextRight) < 0.5 && Math.abs(narrowToday.nextTop - narrowOther.nextTop) < 0.5, '960px next arrow must stay stable');
+
+      await click('.dw-step-group button[aria-label="后一天"]');
+      await byText('.dw-view-switch button', '月');
+      await wait('[...document.querySelectorAll(".dw-canvas-header .dw-step-group button")].some(b => b.textContent.trim() === "回到今天")');
+      await byText('.dw-canvas-header .dw-step-group button', '回到今天');
+      await wait('![...document.querySelectorAll(".dw-canvas-header .dw-step-group button")].some(b => b.textContent.trim() === "回到今天")');
+      assert.equal(await evaluate('document.querySelector(".dw-month-day-progress")?.textContent?.trim()'), '0/1', 'month left panel must not include scheduled subtasks');
+      log('DAY_HEADER_AND_SUBTASK_PROGRESS',{leftProgress:true,scheduledSubtaskCounted:true,emptyCleared:true,todayBtnHiddenOnToday:true,stableAt1280And960:true,monthUnchanged:true});
     }
     assert.deepEqual(errors.map(e=>e.exception?.description||e.text),[]);
   } finally {if(ws)ws.close();if(chrome)chrome.kill();await vite.close();}

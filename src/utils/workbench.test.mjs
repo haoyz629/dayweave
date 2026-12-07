@@ -257,7 +257,19 @@ test("buildMiniCalDotMap distinguishes timeline (blue) and flex/multi-day (amber
     dates,
     [
       mkTask("t1", { mode: "timeline", date: "2026-11-24" }),
-      mkTask("f-multi", { mode: "flex", dateStart: "2026-11-24", dateEnd: "2026-11-26" }),
+      mkTask("f-multi", {
+        mode: "flex",
+        dateStart: "2026-11-24",
+        dateEnd: "2026-11-26",
+        subtasks: [
+          {
+            id: "s1",
+            text: "scheduled child",
+            done: false,
+            schedule: { date: "2026-11-25", startMin: 600, duration: 60 },
+          },
+        ],
+      }),
       mkTask("p1", { mode: "pool", date: "2026-11-29" }),
     ],
     [
@@ -269,8 +281,8 @@ test("buildMiniCalDotMap distinguishes timeline (blue) and flex/multi-day (amber
 
   assert.equal(dots.get("2026-11-23"), undefined); // skipped occ ignored
   assert.equal(dots.get("2026-11-24"), "timeline"); // timeline wins over multi-day flex on same day
-  assert.equal(dots.get("2026-11-25"), "flex"); // middle day of multi-day flex
-  assert.equal(dots.get("2026-11-26"), "flex"); // end day of multi-day flex
+  assert.equal(dots.get("2026-11-25"), "timeline"); // scheduled subtask elevates flex day to timeline dot
+  assert.equal(dots.get("2026-11-26"), "flex"); // end day of multi-day flex without scheduled subtask
   assert.equal(dots.get("2026-11-27"), "flex"); // flex recurring occurrence
   assert.equal(dots.get("2026-11-28"), "timeline"); // timeline recurring occurrence
   assert.equal(dots.get("2026-11-29"), undefined); // pool task does not show a dot

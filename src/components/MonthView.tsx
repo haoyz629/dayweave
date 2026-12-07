@@ -89,14 +89,16 @@ export function MonthView({
         </div>
 
         <div className="dw-step-group">
-          <button
-            type="button"
-            className="dw-btn-ghost"
-            onClick={() => onSelectDate(todayDate)}
-            {...tip("回到今天", { side: "bottom" })}
-          >
-            回到今天
-          </button>
+          {selectedDate !== todayDate && (
+            <button
+              type="button"
+              className="dw-btn-ghost"
+              onClick={() => onSelectDate(todayDate)}
+              {...tip("回到今天", { side: "bottom" })}
+            >
+              回到今天
+            </button>
+          )}
           <button
             type="button"
             className="dw-step-icon-btn"

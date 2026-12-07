@@ -668,8 +668,11 @@ export function DayTimeline({
     return layoutOverlappingItems(spans);
   }, [dayTasks, dayOccs, dayChildren, dragState, pendingOccReschedule, activeGhost]);
 
-  const totalCount = dayTasks.length + dayOccs.length;
-  const doneCount = dayTasks.filter((t) => t.done).length + dayOccs.filter((o) => o.done).length;
+  const totalCount = dayTasks.length + dayOccs.length + dayChildren.length;
+  const doneCount =
+    dayTasks.filter((t) => t.done).length +
+    dayOccs.filter((o) => o.done).length +
+    dayChildren.filter((c) => c.subtask.done).length;
   const progressRatio = totalCount > 0 ? doneCount / totalCount : 0;
   const workState = getCellWorkState(selectedDate);
   const isToday = selectedDate === todayDate;
@@ -768,14 +771,14 @@ export function DayTimeline({
     <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
       {/* Day Header */}
       <div className="dw-canvas-header">
-        <div className="dw-canvas-heading">
-          <h2 className="dw-canvas-title tabular-nums">{formatDateLongCn(selectedDate)}</h2>
-          <span className="dw-canvas-sub">{getDateSubtitle(selectedDate, settings.showLunar)}</span>
-          {workState === "rest" && <span className="dw-holiday-chip is-rest">休</span>}
-          {workState === "work" && <span className="dw-holiday-chip is-work">班</span>}
-        </div>
+        <div className="dw-canvas-header-left">
+          <div className="dw-canvas-heading">
+            <h2 className="dw-canvas-title tabular-nums">{formatDateLongCn(selectedDate)}</h2>
+            <span className="dw-canvas-sub">{getDateSubtitle(selectedDate, settings.showLunar)}</span>
+            {workState === "rest" && <span className="dw-holiday-chip is-rest">休</span>}
+            {workState === "work" && <span className="dw-holiday-chip is-work">班</span>}
+          </div>
 
-        <div className="dw-canvas-controls">
           <div
             className="dw-progress-box"
             {...tip(totalCount > 0 ? `当日已完成 ${doneCount} / ${totalCount} 项安排` : "当日暂无定时安排", { side: "bottom" })}
@@ -788,8 +791,10 @@ export function DayTimeline({
               {totalCount > 0 ? `${doneCount}/${totalCount}` : "暂无安排"}
             </span>
           </div>
+        </div>
 
-          <div className="dw-step-group">
+        <div className="dw-step-group">
+          {!isToday && (
             <button
               type="button"
               className="dw-btn-ghost"
@@ -798,29 +803,29 @@ export function DayTimeline({
             >
               回到今天
             </button>
-            <button
-              type="button"
-              className="dw-step-icon-btn"
-              onClick={() => onSelectDate(shiftDate(selectedDate, -1))}
-              aria-label="前一天"
-              {...tip("前一天", { side: "bottom" })}
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M15 18l-6-6 6-6" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              className="dw-step-icon-btn"
-              onClick={() => onSelectDate(shiftDate(selectedDate, 1))}
-              aria-label="后一天"
-              {...tip("后一天", { side: "bottom" })}
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M9 18l6-6-6-6" />
-              </svg>
-            </button>
-          </div>
+          )}
+          <button
+            type="button"
+            className="dw-step-icon-btn"
+            onClick={() => onSelectDate(shiftDate(selectedDate, -1))}
+            aria-label="前一天"
+            {...tip("前一天", { side: "bottom" })}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M15 18l-6-6 6-6" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="dw-step-icon-btn"
+            onClick={() => onSelectDate(shiftDate(selectedDate, 1))}
+            aria-label="后一天"
+            {...tip("后一天", { side: "bottom" })}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M9 18l6-6-6-6" />
+            </svg>
+          </button>
         </div>
       </div>
 

@@ -17,7 +17,14 @@ export function buildMiniCalDotMap(
   const flexTasks: Task[] = [];
   for (const t of tasks) {
     if (t.mode === "timeline") timelineDates.add(t.date);
-    else if (t.mode === "flex") flexTasks.push(t);
+    else if (t.mode === "flex") {
+      flexTasks.push(t);
+      if (!t.deletedAt) {
+        for (const sub of t.subtasks) {
+          if (sub.schedule?.date) timelineDates.add(sub.schedule.date);
+        }
+      }
+    }
   }
 
   const flexOccDates = new Set<string>();

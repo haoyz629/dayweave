@@ -15,12 +15,12 @@
 
 启用了签名更新的版本可在「偏好设置 → 关于」选择 GitHub 或已配置的 Gitee 镜像。两种更新方式都会在启动时检查：默认自动下载并校验，手动模式只提醒，点击「下载更新」才下载。两种方式都需确认才会退出并安装。「关于」也提供 GitHub 项目主页入口。当前已发布的旧版需先手动安装一个启用了应用内更新的新版。
 
-## 近期更新（0.2.6 – 0.2.9）
+## 近期更新（0.2.6 – 0.2.10）
 
-- **多维看板**：按本周、本月、近 30 天、近 90 天或今年查看完成趋势与热力图，也能查看未来 7 / 14 / 30 / 90 天的排期负荷。明细可复制为「时间 + 标题」或 Markdown 清单，也可导出为 Markdown。多维看板随 0.2.9 源码提供，安装包功能以 Releases 对应版本为准。
+- **多维看板**：按本周、本月、近 30 天、近 90 天或今年查看完成趋势与热力图，也能查看未来 7 / 14 / 30 / 90 天的排期负荷。明细可复制为「时间 + 标题」或 Markdown 清单，也可导出为 Markdown。（安装包功能以 Releases 对应版本为准。）
 - **子任务也能排期**：全天或多日任务可保留原日期范围，只把其中一步拖到日时间轴或快捷排入具体时段。已排期子任务计入当日进度，并支持 Windows 提醒；子任务也可行内编辑和拖拽排序。
 - **切换页面不丢浏览位置**：顶栏「后退 / 前进」可返回之前的模块、日/月视图或日期，并恢复相应的筛选、展开状态和滚动位置。未保存的修改仍会触发离开确认。
-- **工作台与浮窗**：日程左栏的「未来安排」可跳转到任务所在日期；主窗口和浮窗统一了任务悬停提示，浮窗的位置锁定、贴边收起与外观联动也得到完善。
+- **桌面浮窗与安装体验**：日程左栏的「未来安排」可跳转到任务所在日期，主窗口和浮窗统一了任务悬停提示；浮窗强化了置顶状态守护，完善位置锁定、贴边收起与外观联动；Windows 安装向导新增「开机自动启动」勾选并与应用内设置同步。
 
 ## 快速上手
 
@@ -47,16 +47,18 @@
 
 ### 界面一览
 
-以下为早期浅色界面截图，用于说明布局与操作，未展示暗色模式和新加入的多维看板。实际界面以所用版本为准。
+![暗色模式日视图](docs/assets/preview-day-dark.png)
 
-![桌面浮窗示意：悬浮胶囊、今日轻单与桌面大月历](docs/assets/preview-floating-widget.png)
+![多维看板：复盘洞察趋势曲线与标签分布](docs/assets/preview-insights-board.png)
+
+![桌面浮窗：今日轻单、桌面大月历、悬浮胶囊与贴边收起](docs/assets/preview-floating-widget.png)
 
 <details>
-<summary>查看更多界面：紧凑月历、月视图、全部任务和设置</summary>
-
-![桌面浮窗的紧凑月历和快录](docs/assets/preview-floating-compact.png)
+<summary>查看更多界面：月视图、紧凑月历、全部任务和设置</summary>
 
 ![月视图中的跨日任务和节假日](docs/assets/preview-month-view.png)
+
+![桌面浮窗的紧凑月历和快录](docs/assets/preview-floating-compact.png)
 
 ![全部任务的筛选与详情抽屉](docs/assets/preview-task-workspace.png)
 
@@ -102,5 +104,9 @@ npm run tauri:build
 - [产品定位](PRODUCT.md) · [术语](CONTEXT.md) · [设计规范](DESIGN.md)
 - [架构决策](docs/adr/0008-unified-mica-workbench-and-three-mode-scheduling.md) · [法定节假日维护](docs/holiday-calendar-maintenance.md)
 - [GitHub / Gitee 应用更新发布流程](docs/app-update-publishing.md)
+
+## 致谢
+
+感谢 [Linux.do 社区](https://linux.do/)。
 
 本项目基于 [Apache License 2.0](LICENSE) 开源。

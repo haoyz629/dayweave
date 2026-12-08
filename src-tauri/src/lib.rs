@@ -483,24 +483,149 @@ fn end_floating_resize(app: AppHandle) -> Result<(), String> {
     floating_window::end_resize(&app)
 }
 
+const KEY_DESKTOP_AUTOSTART: &str = "ui.desktop.autostart";
+#[cfg(windows)]
+const INSTALLER_REG_SUBKEY: &str = r"Software\今序\dayweave";
+#[cfg(windows)]
+const INSTALLER_AUTOSTART_VALUE: &str = "AutostartPreference";
+
+#[cfg(any(windows, test))]
+fn is_startup_approved_disabled(bytes: &[u8]) -> bool {
+    bytes.first().is_some_and(|byte| (byte & 1) != 0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutostartStartupAction {
+    NoOp,
+    PersistToDb(bool),
+    EnableAndPersist,
+}
+
+fn decide_autostart_on_startup(
+    db_pref: Option<bool>,
+    installer_pref: Option<bool>,
+    reg_enabled: Option<bool>,
+    task_manager_disabled: Option<bool>,
+) -> AutostartStartupAction {
+    use AutostartStartupAction::*;
+    match (reg_enabled, task_manager_disabled) {
+        (Some(true), Some(false)) if db_pref != Some(true) => PersistToDb(true),
+        (Some(false), Some(false)) if installer_pref == Some(false) => {
+            if db_pref == Some(false) { NoOp } else { PersistToDb(false) }
+        }
+        (Some(false), Some(false)) if db_pref == Some(true) || installer_pref == Some(true) => {
+            EnableAndPersist
+        }
+        _ => NoOp,
+    }
+}
+
+#[cfg(windows)]
+fn read_installer_autostart_pref() -> Option<bool> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey(INSTALLER_REG_SUBKEY).ok()?;
+    match key.get_value::<String, _>(INSTALLER_AUTOSTART_VALUE).ok()?.as_str() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+fn read_installer_autostart_pref() -> Option<bool> { None }
+
+#[cfg(windows)]
+fn write_installer_autostart_pref(enabled: bool) {
+    use winreg::{enums::{HKEY_CURRENT_USER, KEY_SET_VALUE}, RegKey};
+    if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(INSTALLER_REG_SUBKEY, KEY_SET_VALUE)
+    {
+        let _ = key.set_value(INSTALLER_AUTOSTART_VALUE, &if enabled { "1" } else { "0" });
+    }
+}
+
+#[cfg(not(windows))]
+fn write_installer_autostart_pref(_enabled: bool) {}
+
+#[cfg(windows)]
+fn read_task_manager_autostart_disabled() -> Option<bool> {
+    use std::io::ErrorKind::NotFound;
+    use winreg::{enums::{HKEY_CURRENT_USER, REG_BINARY}, RegKey};
+    let key = match RegKey::predef(HKEY_CURRENT_USER).open_subkey(
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+    ) {
+        Ok(key) => key,
+        Err(error) if error.kind() == NotFound => return Some(false),
+        Err(_) => return None,
+    };
+    match key.get_raw_value(legacy::AUTOSTART_NAME) {
+        Ok(raw) if raw.vtype == REG_BINARY && !raw.bytes.is_empty() => {
+            Some(is_startup_approved_disabled(&raw.bytes))
+        }
+        Err(error) if error.kind() == NotFound => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+fn read_task_manager_autostart_disabled() -> Option<bool> { Some(false) }
+
+fn persist_autostart_pref(app: &AppHandle, enabled: bool) {
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut db) = state.database.lock() {
+            let _ = db.set_ui_setting(KEY_DESKTOP_AUTOSTART, if enabled { "true" } else { "false" });
+        }
+    }
+    write_installer_autostart_pref(enabled);
+}
+
+fn reconcile_autostart_on_startup(app: &AppHandle) {
+    let db_pref = app.try_state::<AppState>().and_then(|state| {
+        match state.database.lock().ok()?.get_ui_setting(KEY_DESKTOP_AUTOSTART).ok()?.as_deref() {
+            Some("true") => Some(true),
+            Some("false") => Some(false),
+            _ => None,
+        }
+    });
+    let launch = app.autolaunch();
+    match decide_autostart_on_startup(
+        db_pref,
+        read_installer_autostart_pref(),
+        launch.is_enabled().ok(),
+        read_task_manager_autostart_disabled(),
+    ) {
+        AutostartStartupAction::NoOp => {}
+        AutostartStartupAction::PersistToDb(enabled) => persist_autostart_pref(app, enabled),
+        AutostartStartupAction::EnableAndPersist => {
+            if launch.enable().is_ok() && launch.is_enabled().unwrap_or(false) {
+                persist_autostart_pref(app, true);
+            }
+        }
+    }
+}
+
 #[tauri::command]
 fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
-    app.autolaunch()
-        .is_enabled()
-        .map_err(|error| error.to_string())
+    let registered = app.autolaunch().is_enabled().map_err(|error| error.to_string())?;
+    Ok(registered && !read_task_manager_autostart_disabled().unwrap_or(false))
 }
 
 #[tauri::command]
 fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
     if enabled {
+        match read_task_manager_autostart_disabled() {
+            Some(false) => {}
+            Some(true) => return Err("已在 Windows 系统启动项中禁用，请在「系统设置 → 应用 → 启动」或任务管理器中重新启用".into()),
+            None => return Err("无法读取 Windows 系统启动项状态，请在系统设置中检查后重试".into()),
+        }
         app.autolaunch().enable()
     } else {
         app.autolaunch().disable()
     }
     .map_err(|error| error.to_string())?;
-    app.autolaunch()
-        .is_enabled()
-        .map_err(|error| error.to_string())
+    let actual = get_autostart_enabled(app.clone())?;
+    persist_autostart_pref(&app, actual);
+    Ok(actual)
 }
 
 #[tauri::command]
@@ -906,6 +1031,7 @@ pub fn run() {
             application.manage(AppState {
                 database: Mutex::new(database),
             });
+            reconcile_autostart_on_startup(application.handle());
             application.manage(floating_window::FloatingRuntime::new());
             application.manage(app_update::AppUpdateState::default());
             legacy::migrate_local_storage(&application.path().app_local_data_dir()?)?;
@@ -950,6 +1076,7 @@ pub fn run() {
                     }
                     WindowEvent::Focused(false) => {
                         floating_window::restore_desktop_layer_on_blur(window.app_handle());
+                        floating_window::ensure_topmost_if_needed(window.app_handle());
                     }
                     _ => {}
                 }
@@ -1040,6 +1167,43 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("启动今序时发生无法恢复的错误");
+}
+
+#[cfg(test)]
+mod autostart_tests {
+    use super::{decide_autostart_on_startup, is_startup_approved_disabled, AutostartStartupAction::*};
+
+    #[test]
+    fn startup_approval_flag_distinguishes_enabled_and_disabled() {
+        for flag in [0x02, 0x06] {
+            assert!(!is_startup_approved_disabled(&[flag, 0, 0, 0]));
+        }
+        for flag in [0x03, 0x07] {
+            assert!(is_startup_approved_disabled(&[flag, 0, 0, 0]));
+        }
+        assert!(!is_startup_approved_disabled(&[]));
+    }
+
+    #[test]
+    fn startup_reconciliation_preserves_opt_in_and_respects_system_state() {
+        let on = Some(true);
+        let off = Some(false);
+        for (db, installer, registered, system_disabled, expected) in [
+            (None, None, off, off, NoOp),
+            (None, on, on, off, PersistToDb(true)),
+            (on, None, off, off, EnableAndPersist),
+            (None, on, off, off, EnableAndPersist),
+            (on, off, off, off, PersistToDb(false)),
+            (off, off, off, off, NoOp),
+            (on, on, on, off, NoOp),
+            (on, on, on, on, NoOp),
+            (on, on, off, on, NoOp),
+            (on, on, None, off, NoOp),
+            (on, on, off, None, NoOp),
+        ] {
+            assert_eq!(decide_autostart_on_startup(db, installer, registered, system_disabled), expected);
+        }
+    }
 }
 
 #[cfg(test)]

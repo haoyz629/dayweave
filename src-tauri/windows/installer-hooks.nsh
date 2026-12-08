@@ -79,8 +79,10 @@ LangString DayweaveSpaceAvailPrefix 2052 "可用空间："
 LangString DayweaveSpaceAvailPrefix 1033 "Space available: "
 LangString DayweaveSpaceAvailUnknown 2052 "可用空间：--"
 LangString DayweaveSpaceAvailUnknown 1033 "Space available: --"
-LangString DayweaveShortcutGroupTitle 2052 "快捷方式"
-LangString DayweaveShortcutGroupTitle 1033 "Shortcuts"
+LangString DayweaveShortcutGroupTitle 2052 "快捷方式与启动"
+LangString DayweaveShortcutGroupTitle 1033 "Shortcuts & Startup"
+LangString DayweaveAutostartCheckText 2052 "开机自动启动"
+LangString DayweaveAutostartCheckText 1033 "Launch automatically at Windows startup"
 LangString DayweaveDesktopCheckText 2052 "创建桌面图标"
 LangString DayweaveDesktopCheckText 1033 "Create desktop shortcut"
 LangString DayweaveStartMenuCheckText 2052 "创建开始菜单快捷方式"
@@ -400,6 +402,52 @@ FunctionEnd
 !define LEGACY_STARTUP_NAME "今序（JinXu）"
 !define LEGACY_BINARY_NAME "jinxu.exe"
 
+; Stack input: startup value name. Output: 0 = allowed, 1 = disabled, -1 = read error.
+!macro DAYWEAVE_DEFINE_STARTUP_HELPERS UN
+Function ${UN}DayweaveGetStartupApprovedState
+  Exch $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  StrCpy $6 -1
+  System::Call 'advapi32::RegOpenKeyExW(p 0x80000001, w "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run", i 0, i 0x20019, *p .r1) i .r2'
+  ${If} $2 == 2
+    StrCpy $6 0
+  ${ElseIf} $2 == 0
+    System::Alloc 16
+    Pop $3
+    ${If} $3 P<> 0
+      StrCpy $4 16
+      System::Call 'advapi32::RegQueryValueExW(p r1, w r0, p 0, *i .r5, p r3, *i r4r4) i .r2'
+      ${If} $2 == 2
+        StrCpy $6 0
+      ${ElseIf} $2 == 0
+      ${AndIf} $5 == 3
+      ${AndIf} $4 >= 1
+        System::Call '*$3(i .r5)'
+        IntOp $6 $5 & 1
+      ${EndIf}
+      System::Free $3
+    ${EndIf}
+    System::Call 'advapi32::RegCloseKey(p r1)'
+  ${EndIf}
+  StrCpy $0 $6
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+!macroend
+
+!insertmacro DAYWEAVE_DEFINE_STARTUP_HELPERS ""
+!insertmacro DAYWEAVE_DEFINE_STARTUP_HELPERS "un."
+
 Function DayweaveRestoreLegacyInstallLocation
   Push $4
   ReadRegStr $4 HKCU "Software\今序\今序 · Dayweave" ""
@@ -567,15 +615,34 @@ FunctionEnd
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
-  DeleteRegKey HKCU "Software\Classes\AppUserModelId\${BUNDLEID}"
-  Push $4
-  ReadRegStr $4 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${DAYWEAVE_STARTUP_NAME}"
-  ${If} $4 == '$\"$INSTDIR\${MAINBINARYNAME}.exe$\" '
-  ${OrIf} $4 == '$\"$INSTDIR\${MAINBINARYNAME}.exe$\"'
-  ${OrIf} $4 == "$INSTDIR\${MAINBINARYNAME}.exe "
-  ${OrIf} $4 == "$INSTDIR\${MAINBINARYNAME}.exe"
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${DAYWEAVE_STARTUP_NAME}"
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${DAYWEAVE_STARTUP_NAME}"
+  ${If} $UpdateMode <> 1
+    DeleteRegKey HKCU "Software\Classes\AppUserModelId\${BUNDLEID}"
+    Push $4
+    Push $5
+    ReadRegStr $4 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${DAYWEAVE_STARTUP_NAME}"
+    ${If} $4 == '$\"$INSTDIR\${MAINBINARYNAME}.exe$\" '
+    ${OrIf} $4 == '$\"$INSTDIR\${MAINBINARYNAME}.exe$\"'
+    ${OrIf} $4 == "$INSTDIR\${MAINBINARYNAME}.exe "
+    ${OrIf} $4 == "$INSTDIR\${MAINBINARYNAME}.exe"
+      Push "${DAYWEAVE_STARTUP_NAME}"
+      Call un.DayweaveGetStartupApprovedState
+      Pop $5
+      ${If} $DeleteAppDataCheckboxState <> 1
+        ${If} $5 == 0
+          WriteRegStr HKCU "${MANUPRODUCTKEY}" "AutostartPreference" "1"
+        ${ElseIf} $5 == 1
+          WriteRegStr HKCU "${MANUPRODUCTKEY}" "AutostartPreference" "0"
+        ${EndIf}
+      ${EndIf}
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${DAYWEAVE_STARTUP_NAME}"
+      ; Keep system approval when data is retained, including when it could not be read.
+      ${If} $DeleteAppDataCheckboxState = 1
+        DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${DAYWEAVE_STARTUP_NAME}"
+      ${EndIf}
+    ${ElseIf} $DeleteAppDataCheckboxState <> 1
+      WriteRegStr HKCU "${MANUPRODUCTKEY}" "AutostartPreference" "0"
+    ${EndIf}
+    Pop $5
+    Pop $4
   ${EndIf}
-  Pop $4
 !macroend

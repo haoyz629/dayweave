@@ -231,6 +231,9 @@ Page custom PageFinish PageLeaveFinish
 ; User choices captured on Reinstall / InstallOptions / Finish pages
 Var DayweaveCreateDesktop
 Var DayweaveCreateStartMenu
+Var DayweaveAutostart
+Var DayweaveInitialAutostart
+Var DayweaveAutostartInitialized
 Var DayweaveRunAfterInstall
 Var DayweaveUpgradeMode
 Var DayweaveReinstallChoice
@@ -266,6 +269,7 @@ Var DayweaveSpaceAvailLabel
 Var DayweaveShortcutGroup
 Var DayweaveDesktopCheck
 Var DayweaveStartMenuCheck
+Var DayweaveAutostartCheck
 Var DayweaveFinishDialog
 Var DayweaveFinishLead
 Var DayweaveRunCheck
@@ -571,10 +575,48 @@ Function DayweaveOnBrowseDir
   Pop $0
 FunctionEnd
 
+Function DayweaveInitAutostartChoice
+  ${If} $DayweaveAutostartInitialized = 1
+    Return
+  ${EndIf}
+  StrCpy $DayweaveAutostartInitialized 1
+  Push $0
+  Push $1
+  StrCpy $DayweaveAutostart 0
+  Push "${DAYWEAVE_STARTUP_NAME}"
+  Call DayweaveGetStartupApprovedState
+  Pop $1
+  ${If} $1 == 0
+    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${DAYWEAVE_STARTUP_NAME}"
+    ${If} $0 != ""
+      StrCpy $DayweaveAutostart 1
+    ${Else}
+      ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${LEGACY_STARTUP_NAME}"
+      ${If} $0 != ""
+        Push "${LEGACY_STARTUP_NAME}"
+        Call DayweaveGetStartupApprovedState
+        Pop $1
+        ${If} $1 == 0
+          StrCpy $DayweaveAutostart 1
+        ${EndIf}
+      ${Else}
+        ReadRegStr $0 HKCU "${MANUPRODUCTKEY}" "AutostartPreference"
+        ${If} $0 == "1"
+          StrCpy $DayweaveAutostart 1
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  StrCpy $DayweaveInitialAutostart $DayweaveAutostart
+  Pop $1
+  Pop $0
+FunctionEnd
+
 Function PageInstallOptions
   ${If} $PassiveMode = 1
     Abort
   ${EndIf}
+  Call DayweaveInitAutostartChoice
 
   ${If} $DayweaveReinstallPageShown = 1
     ShowWindow $mui.Button.Back ${SW_SHOW}
@@ -599,20 +641,20 @@ Function PageInstallOptions
 
   ${If} $DayweaveUpgradeMode = 1
   ${AndIf} $ExistingVersion != ""
-    ${NSD_CreateLabel} 0 0 100% 20u "$(DayweaveUpgradeLeadPrefix)$ExistingVersion$(DayweaveUpgradeLeadMid)${VERSION}$(DayweaveUpgradeLeadSuffix)"
+    ${NSD_CreateLabel} 0 0 100% 18u "$(DayweaveUpgradeLeadPrefix)$ExistingVersion$(DayweaveUpgradeLeadMid)${VERSION}$(DayweaveUpgradeLeadSuffix)"
   ${Else}
-    ${NSD_CreateLabel} 0 0 100% 20u "$(DayweaveSetupLead)"
+    ${NSD_CreateLabel} 0 0 100% 18u "$(DayweaveSetupLead)"
   ${EndIf}
   Pop $DayweaveOptsLead
 
-  ${NSD_CreateGroupBox} 0 22u 100% 48u "$(DayweaveDirGroupTitle)"
+  ${NSD_CreateGroupBox} 0 20u 100% 44u "$(DayweaveDirGroupTitle)"
   Pop $DayweaveDirGroup
 
-  ${NSD_CreateDirRequest} 9u 35u -68u 14u "$INSTDIR"
+  ${NSD_CreateDirRequest} 9u 31u -68u 14u "$INSTDIR"
   Pop $DayweaveDirEdit
   ${NSD_OnChange} $DayweaveDirEdit DayweaveOnDirChange
 
-  ${NSD_CreateBrowseButton} -54u 34u 45u 15u "$(DayweaveBrowseBtn)"
+  ${NSD_CreateBrowseButton} -54u 30u 45u 15u "$(DayweaveBrowseBtn)"
   Pop $DayweaveDirBrowse
   ${NSD_OnClick} $DayweaveDirBrowse DayweaveOnBrowseDir
 
@@ -622,27 +664,33 @@ Function PageInstallOptions
   ${If} $0 < 1
     StrCpy $0 1
   ${EndIf}
-  ${NSD_CreateLabel} 9u 54u 110u 10u "$(DayweaveSpaceReqPrefix)$0 MB"
+  ${NSD_CreateLabel} 9u 49u 110u 10u "$(DayweaveSpaceReqPrefix)$0 MB"
   Pop $DayweaveSpaceReqLabel
   Pop $0
 
-  ${NSD_CreateLabel} 124u 54u 130u 10u ""
+  ${NSD_CreateLabel} 124u 49u 130u 10u ""
   Pop $DayweaveSpaceAvailLabel
   Call DayweaveUpdateAvailSpace
 
-  ${NSD_CreateGroupBox} 0 75u 100% 34u "$(DayweaveShortcutGroupTitle)"
+  ${NSD_CreateGroupBox} 0 68u 100% 42u "$(DayweaveShortcutGroupTitle)"
   Pop $DayweaveShortcutGroup
 
-  ${NSD_CreateCheckbox} 9u 89u 105u 12u "$(DayweaveDesktopCheckText)"
+  ${NSD_CreateCheckbox} 9u 80u 105u 12u "$(DayweaveDesktopCheckText)"
   Pop $DayweaveDesktopCheck
   ${If} $DayweaveCreateDesktop = 1
     ${NSD_Check} $DayweaveDesktopCheck
   ${EndIf}
 
-  ${NSD_CreateCheckbox} 120u 89u 135u 12u "$(DayweaveStartMenuCheckText)"
+  ${NSD_CreateCheckbox} 120u 80u 135u 12u "$(DayweaveStartMenuCheckText)"
   Pop $DayweaveStartMenuCheck
   ${If} $DayweaveCreateStartMenu = 1
     ${NSD_Check} $DayweaveStartMenuCheck
+  ${EndIf}
+
+  ${NSD_CreateCheckbox} 9u 95u 240u 12u "$(DayweaveAutostartCheckText)"
+  Pop $DayweaveAutostartCheck
+  ${If} $DayweaveAutostart = 1
+    ${NSD_Check} $DayweaveAutostartCheck
   ${EndIf}
 
   nsDialogs::Show
@@ -669,6 +717,12 @@ Function PageLeaveInstallOptions
     StrCpy $DayweaveCreateStartMenu 1
   ${Else}
     StrCpy $DayweaveCreateStartMenu 0
+  ${EndIf}
+
+  ${NSD_GetState} $DayweaveAutostartCheck $0
+  StrCpy $DayweaveAutostart 0
+  ${If} $0 = ${BST_CHECKED}
+    StrCpy $DayweaveAutostart 1
   ${EndIf}
   Pop $0
 FunctionEnd
@@ -804,6 +858,9 @@ Function .onInit
   StrCpy $DayweaveCreateDesktop 1
   StrCpy $DayweaveCreateStartMenu 1
   StrCpy $DayweaveRunAfterInstall 1
+  StrCpy $DayweaveAutostart 0
+  StrCpy $DayweaveInitialAutostart 0
+  StrCpy $DayweaveAutostartInitialized 0
   StrCpy $DayweaveInstallFinished 0
 
   ${GetOptions} $CMDLINE "/NS" $NoShortcutMode
@@ -1037,6 +1094,35 @@ Section Install
       ${OrIf} $0 == "$PreviousInstallDir\${MAINBINARYNAME}.exe"
         WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${DAYWEAVE_STARTUP_NAME}" '$\"$INSTDIR\${MAINBINARYNAME}.exe$\" '
       ${EndIf}
+    ${EndIf}
+    Pop $1
+    Pop $0
+  ${EndIf}
+
+  ${If} $PassiveMode <> 1
+  ${AndIfNot} ${Silent}
+    Push $0
+    Push $1
+    ${If} $DayweaveAutostart = 1
+      Push "${DAYWEAVE_STARTUP_NAME}"
+      Call DayweaveGetStartupApprovedState
+      Pop $1
+      ${If} $1 == 0
+        WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${DAYWEAVE_STARTUP_NAME}" '$\"$INSTDIR\${MAINBINARYNAME}.exe$\" '
+        WriteRegStr HKCU "${MANUPRODUCTKEY}" "AutostartPreference" "1"
+      ${EndIf}
+    ${Else}
+      ${If} $DayweaveInitialAutostart = 1
+        ; If an existing registration was moved, the path was updated above.
+        ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${DAYWEAVE_STARTUP_NAME}"
+        ${If} $0 == '$\"$INSTDIR\${MAINBINARYNAME}.exe$\" '
+        ${OrIf} $0 == '$\"$INSTDIR\${MAINBINARYNAME}.exe$\"'
+        ${OrIf} $0 == "$INSTDIR\${MAINBINARYNAME}.exe "
+        ${OrIf} $0 == "$INSTDIR\${MAINBINARYNAME}.exe"
+          DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${DAYWEAVE_STARTUP_NAME}"
+        ${EndIf}
+      ${EndIf}
+      WriteRegStr HKCU "${MANUPRODUCTKEY}" "AutostartPreference" "0"
     ${EndIf}
     Pop $1
     Pop $0

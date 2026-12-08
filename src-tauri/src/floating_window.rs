@@ -45,6 +45,7 @@ const DOCK_HOVER_EXPAND_MS: u64 = 90;
 const DOCK_LEAVE_COLLAPSE_MS: u64 = 420;
 const DOCK_WATCH_TICK_MS: u64 = 45;
 const DOCK_IDLE_TICK_MS: u64 = 240;
+const TOPMOST_GUARD_INTERVAL_MS: u64 = 2000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -607,6 +608,15 @@ pub fn normalize_layer(raw: &str) -> &'static str {
     }
 }
 
+#[cfg(any(windows, test))]
+fn has_topmost_ex_style(ex_style: isize) -> bool {
+    (ex_style & 0x0000_0008) != 0
+}
+
+fn should_run_topmost_guard(visible: bool, layer: &str, elapsed_ms: u64, interval_ms: u64) -> bool {
+    visible && normalize_layer(layer) == "top" && elapsed_ms >= interval_ms
+}
+
 pub fn normalize_theme(raw: &str) -> &'static str {
     match raw {
         "dark" => "dark",
@@ -1042,6 +1052,9 @@ fn trigger_dock_collapse(app: &AppHandle, collapse: bool, duration_ms: u64) {
         clamped
     };
 
+    if !collapse && state.layer == "top" {
+        verify_and_restore_topmost(&win);
+    }
     animate_window_pos_to(app, &win, target_x, target_y, collapse, duration_ms);
 }
 
@@ -1050,6 +1063,7 @@ fn dock_watch_tick(
     app: &AppHandle,
     timers: &mut DockWatchTimers,
     last_reason: &mut &'static str,
+    last_topmost_check_ms: &mut u64,
 ) -> Option<u64> {
     let mut note = |reason: &'static str, detail: String| {
         if *last_reason != reason {
@@ -1059,6 +1073,18 @@ fn dock_watch_tick(
     };
 
     let state = read_state(app);
+    let now = now_epoch_ms();
+    if should_run_topmost_guard(
+        state.visible,
+        &state.layer,
+        now.saturating_sub(*last_topmost_check_ms),
+        TOPMOST_GUARD_INTERVAL_MS,
+    ) {
+        *last_topmost_check_ms = now;
+        if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+            verify_and_restore_topmost(&win);
+        }
+    }
     if !state.visible || !should_auto_hide_dock(state.edge_snap, &state.docked_edge, &state.layer) {
         *timers = DockWatchTimers::default();
         note(
@@ -1140,12 +1166,13 @@ fn ensure_dock_watcher(app: &AppHandle) {
         std::thread::spawn(move || {
             let mut timers = DockWatchTimers::default();
             let mut last_reason: &'static str = "";
+            let mut last_topmost_check_ms = now_epoch_ms();
             dock_debug_log(&app_clone, "watcher started");
 
             loop {
                 // A panic in one iteration must never silently kill auto-collapse for the session.
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    dock_watch_tick(&app_clone, &mut timers, &mut last_reason)
+                    dock_watch_tick(&app_clone, &mut timers, &mut last_reason, &mut last_topmost_check_ms)
                 }));
                 match outcome {
                     Ok(Some(sleep_ms)) => std::thread::sleep(Duration::from_millis(sleep_ms)),
@@ -1194,6 +1221,7 @@ pub fn ensure_floating_window(app: &AppHandle) -> Result<WebviewWindow, String> 
     .skip_taskbar(true)
     .resizable(false)
     .inner_size(w, h)
+    .always_on_top(state.layer != "desktop")
     .visible(false)
     .initialization_script(concat!(
         "window.__DAYWEAVE_FLOATING_WINDOW__ = true;\n",
@@ -1270,6 +1298,14 @@ pub fn initialize_on_startup(app: &AppHandle) {
             set_dock_grace(app, 1800);
             let _ = win.show();
             apply_layer_to_window(&win, &state.layer);
+            #[cfg(windows)]
+            if state.layer == "top" {
+                let app_clone = app.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(450));
+                    ensure_topmost_if_needed(&app_clone);
+                });
+            }
             let _ = write_setting(app, KEY_VISIBLE, "true");
             emit_floating_state(app);
         } else {
@@ -1689,6 +1725,9 @@ pub fn end_drag(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     };
     if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+        if read_state(app).layer == "top" {
+            verify_and_restore_topmost(&win);
+        }
         if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
             let w = size.width as i32;
             let h = size.height as i32;
@@ -1952,6 +1991,9 @@ fn resize_preserving_anchor(
         rt.dock_collapsed.store(false, Ordering::SeqCst);
     }
     let state = read_state(app);
+    if state.layer == "top" {
+        verify_and_restore_topmost(win);
+    }
     let scale = win.scale_factor().unwrap_or(1.0);
     let (next_w_log, next_h_log) = logical_size_for_view(app, view, capsule_quick_open);
     let old_pos = win.outer_position().ok();
@@ -2146,13 +2188,13 @@ mod win_impl {
     use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
     use std::sync::{
-        atomic::{AtomicBool, AtomicIsize, Ordering},
+        atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering},
         mpsc,
     };
     use std::thread;
     use std::time::Duration;
 
-    use tauri::{AppHandle, WebviewWindow};
+    use tauri::{AppHandle, Manager, WebviewWindow};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
@@ -2168,16 +2210,17 @@ mod win_impl {
         RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallWindowProcW, FindWindowW, GetCursorPos, GetMessageW, GetWindowRect,
-        GetWindowThreadProcessId, PeekMessageW, PostThreadMessageW, SetWindowLongPtrW,
-        SetWindowPos, GWLP_HWNDPARENT, GWLP_WNDPROC, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST,
+        CallWindowProcW, FindWindowW, GetCursorPos, GetMessageW, GetWindow, GetWindowLongPtrW,
+        GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, PeekMessageW, PostThreadMessageW,
+        SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWLP_HWNDPARENT, GWLP_WNDPROC, GW_OWNER,
+        HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST,
         MSG, PM_NOREMOVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
         WINDOWPOS, WM_APP, WM_HOTKEY, WM_QUIT, WM_USER, WM_WINDOWPOSCHANGING,
     };
 
     use super::{
-        acrylic_tint_and_alpha, normalize_resolved_theme, parse_shortcut, trigger_quick_capture,
-        ParsedShortcut,
+        acrylic_tint_and_alpha, dock_debug_log, has_topmost_ex_style, normalize_resolved_theme,
+        parse_shortcut, trigger_quick_capture, ParsedShortcut,
     };
 
     const HOTKEY_ID: i32 = 0x4457; // 'DW'
@@ -2187,6 +2230,7 @@ mod win_impl {
     static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
     static DESKTOP_LAYER_ACTIVE: AtomicBool = AtomicBool::new(false);
     static TEMP_FRONT_ACTIVE: AtomicBool = AtomicBool::new(false);
+    static LAYER_APPLY_SEQ: AtomicU64 = AtomicU64::new(0);
 
     unsafe extern "system" fn floating_wndproc(
         hwnd: HWND,
@@ -2358,58 +2402,82 @@ mod win_impl {
         });
     }
 
+    const LAYER_FLAGS: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+
     pub fn apply_layer_to_window(win: &WebviewWindow, layer: &str) {
         let Ok(raw_hwnd) = win.hwnd() else {
             return;
         };
         let hwnd_raw = raw_hwnd.0 as isize;
         let is_desktop = layer == "desktop";
+        let seq = LAYER_APPLY_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+        let window = win.clone();
 
-        if is_desktop {
-            let _ = win.set_always_on_top(false);
-            let _ = win.run_on_main_thread(move || {
-                let hwnd = hwnd_raw as HWND;
+        let _ = win.run_on_main_thread(move || {
+            if LAYER_APPLY_SEQ.load(Ordering::SeqCst) != seq {
+                return;
+            }
+            let hwnd = hwnd_raw as HWND;
+            TEMP_FRONT_ACTIVE.store(false, Ordering::SeqCst);
+            if is_desktop {
+                let _ = window.set_always_on_top(false);
                 ensure_subclass(hwnd);
-                TEMP_FRONT_ACTIVE.store(false, Ordering::Relaxed);
-                DESKTOP_LAYER_ACTIVE.store(true, Ordering::Relaxed);
+                DESKTOP_LAYER_ACTIVE.store(true, Ordering::SeqCst);
                 unsafe {
                     let progman = find_progman_hwnd();
                     if !progman.is_null() {
                         SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, progman as isize);
                     }
-                    SetWindowPos(
-                        hwnd,
-                        HWND_BOTTOM,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                    );
+                    SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, LAYER_FLAGS);
                 }
-            });
-        } else {
-            let was_desktop = DESKTOP_LAYER_ACTIVE.swap(false, Ordering::Relaxed);
-            TEMP_FRONT_ACTIVE.store(false, Ordering::Relaxed);
-            if was_desktop {
-                let _ = win.run_on_main_thread(move || {
-                    let hwnd = hwnd_raw as HWND;
-                    unsafe {
-                        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
-                        SetWindowPos(
-                            hwnd,
-                            HWND_TOPMOST,
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                        );
-                    }
-                });
+            } else {
+                DESKTOP_LAYER_ACTIVE.store(false, Ordering::SeqCst);
+                unsafe { clear_desktop_owner(hwnd) };
+                let _ = window.set_always_on_top(true);
+                unsafe { SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, LAYER_FLAGS) };
             }
-            let _ = win.set_always_on_top(true);
+        });
+    }
+
+    unsafe fn clear_desktop_owner(hwnd: HWND) {
+        if !GetWindow(hwnd, GW_OWNER).is_null() {
+            SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
         }
+    }
+
+    unsafe fn needs_topmost_repair(hwnd: HWND) -> bool {
+        IsWindowVisible(hwnd) != 0
+            && (!has_topmost_ex_style(GetWindowLongPtrW(hwnd, GWL_EXSTYLE))
+                || !GetWindow(hwnd, GW_OWNER).is_null())
+    }
+
+    pub fn verify_and_restore_topmost(win: &WebviewWindow) -> bool {
+        let seq = LAYER_APPLY_SEQ.load(Ordering::SeqCst);
+        let Ok(raw_hwnd) = win.hwnd() else {
+            return false;
+        };
+        let hwnd_raw = raw_hwnd.0 as isize;
+        if !unsafe { needs_topmost_repair(hwnd_raw as HWND) } {
+            return false;
+        }
+        let app = win.app_handle().clone();
+        win.run_on_main_thread(move || {
+            let hwnd = hwnd_raw as HWND;
+            if LAYER_APPLY_SEQ.load(Ordering::SeqCst) != seq
+                || DESKTOP_LAYER_ACTIVE.load(Ordering::SeqCst)
+                || !unsafe { needs_topmost_repair(hwnd) }
+            {
+                return;
+            }
+            unsafe {
+                clear_desktop_owner(hwnd);
+                if SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, LAYER_FLAGS) != 0
+                    && !needs_topmost_repair(hwnd)
+                {
+                    dock_debug_log(&app, "topmost-restored");
+                }
+            }
+        }).is_ok()
     }
 
     pub fn lift_for_quick_capture(win: &WebviewWindow, layer: &str) {
@@ -2856,6 +2924,7 @@ mod win_impl {
     pub fn apply_layer_to_window(win: &WebviewWindow, layer: &str) {
         let _ = win.set_always_on_top(layer != "desktop");
     }
+    pub fn verify_and_restore_topmost(_win: &WebviewWindow) -> bool { false }
     pub fn lift_for_quick_capture(_win: &WebviewWindow, _layer: &str) {}
     pub fn restore_desktop_layer_after_quick(_win: &WebviewWindow) {}
     pub fn get_cursor_pos() -> Option<(i32, i32)> {
@@ -2899,8 +2968,16 @@ use win_impl::{
     clamp_to_monitor_work_area, get_cursor_pos, get_window_rect, is_point_on_any_monitor,
     lift_for_quick_capture, monitor_rect_and_work, monitor_work_rect, move_window_direct,
     move_window_hwnd_async, read_system_prefers_dark, restore_desktop_layer_after_quick,
-    set_window_rect_direct, set_window_rect_sync, window_hwnd_raw, HotkeyController,
+    set_window_rect_direct, set_window_rect_sync, verify_and_restore_topmost, window_hwnd_raw,
+    HotkeyController,
 };
+
+pub fn ensure_topmost_if_needed(app: &AppHandle) -> bool {
+    let state = read_state(app);
+    state.visible && state.layer == "top"
+        && app.get_webview_window(FLOATING_LABEL)
+            .is_some_and(|win| verify_and_restore_topmost(&win))
+}
 
 pub fn restore_desktop_layer_on_blur(app: &AppHandle) {
     let state = read_state(app);
@@ -2929,6 +3006,23 @@ pub fn register_global_shortcut(app: &AppHandle, raw: &str) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn topmost_repair_checks_the_native_style_bit() {
+        assert!(has_topmost_ex_style(0x0000_0008));
+        assert!(has_topmost_ex_style(0x0000_0088));
+        assert!(!has_topmost_ex_style(0x0000_0080));
+        assert!(!has_topmost_ex_style(0));
+    }
+
+    #[test]
+    fn topmost_guard_only_checks_visible_top_layer_after_interval() {
+        let interval = TOPMOST_GUARD_INTERVAL_MS;
+        assert!(should_run_topmost_guard(true, "top", interval, interval));
+        assert!(!should_run_topmost_guard(true, "top", interval - 1, interval));
+        assert!(!should_run_topmost_guard(false, "top", interval, interval));
+        assert!(!should_run_topmost_guard(true, "desktop", interval, interval));
+    }
 
     #[test]
     fn parses_standard_global_shortcuts() {

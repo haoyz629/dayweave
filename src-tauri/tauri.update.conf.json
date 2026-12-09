@@ -6,9 +6,6 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM3Rjk5MDYxOEUwNUQ1MDEKUldRQjFRV09ZWkQ1TnlWdTlrVkZNaHZtcnpkUnF2emZvR2l0TU5tWHZ5RWJ3alFxcWVDbnc1SGgK"
-    },
-    "dayweaveUpdate": {
-      "giteeEndpoint": "https://gitee.com/haoyz629/dayweave/raw/master/latest.json"
     }
   }
 }

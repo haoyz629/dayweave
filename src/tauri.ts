@@ -2,7 +2,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { HolidayCalendarSnapshot } from "./official-holiday-calendar";
 import type {
-  AppUpdateSource,
   CalendarView,
   Draft,
   DraftInput,
@@ -933,20 +932,20 @@ export async function openProjectHomepage() {
 
 export function getAppUpdateInfo() {
   return isDesktopRuntime()
-    ? invokeDesktop<{ version: string | null; sources: AppUpdateSource[] }>("get_app_update_info")
-    : Promise.resolve({ version: null, sources: [] });
+    ? invokeDesktop<{ version: string; enabled: boolean }>("get_app_update_info")
+    : Promise.resolve({ version: null, enabled: false });
 }
 
-export function checkAppUpdate(source: AppUpdateSource) {
-  return invokeDesktop<string | null>("check_app_update", { source });
+export function checkAppUpdate() {
+  return invokeDesktop<string | null>("check_app_update");
 }
 
-export function downloadAppUpdate(source: AppUpdateSource, version: string) {
-  return invokeDesktop<void>("download_app_update", { source, version });
+export function downloadAppUpdate(version: string) {
+  return invokeDesktop<void>("download_app_update", { version });
 }
 
-export function installAppUpdate(source: AppUpdateSource, version: string) {
-  return invokeDesktop<void>("install_app_update", { source, version });
+export function installAppUpdate(version: string) {
+  return invokeDesktop<void>("install_app_update", { version });
 }
 
 // =========================================================================

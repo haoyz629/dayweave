@@ -8,7 +8,7 @@ use std::{
 use tauri::test::{mock_builder, mock_context, noop_assets};
 use tauri_plugin_updater::Error;
 
-use crate::app_update::updater_builder;
+use crate::app_update::{download_with_fallback, updater_builder};
 
 #[test]
 fn signed_download_accepts_only_unmodified_bytes_for_the_announced_version() {
@@ -37,7 +37,7 @@ fn signed_download_accepts_only_unmodified_bytes_for_the_announced_version() {
         .build(context)
         .unwrap();
 
-    let run = |version: &str, payload: Option<&'static [u8]>| {
+    let run = |version: &str, payload: Option<&'static [u8]>, proxy_payload: Option<&'static [u8]>| {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let target = tauri_plugin_updater::target().unwrap();
@@ -47,6 +47,7 @@ fn signed_download_accepts_only_unmodified_bytes_for_the_announced_version() {
         }).to_string();
         let server = thread::spawn(move || {
             let responses = std::iter::once(("/latest.json", manifest.as_bytes()))
+                .chain(proxy_payload.map(|bytes| ("/proxy/setup.exe", bytes)))
                 .chain(payload.map(|bytes| ("/setup.exe", bytes)));
             for (path, bytes) in responses {
                 let (mut connection, _) = listener.accept().unwrap();
@@ -68,7 +69,18 @@ fn signed_download_accepts_only_unmodified_bytes_for_the_announced_version() {
                 .unwrap().no_proxy().timeout(Duration::from_secs(3)).build().unwrap();
             let update = updater.check().await.unwrap();
             if let Some(update) = update {
-                Some(update.download(|_, _| {}, || {}).await)
+                if proxy_payload.is_some() {
+                    let proxy_url = format!("{base}/proxy/setup.exe").parse().unwrap();
+                    let direct = update.clone();
+                    let mut proxy_update = update;
+                    proxy_update.signature = "invalid proxy signature".into();
+                    let (_, verified) = download_with_fallback(proxy_update, proxy_url, || {
+                        std::future::ready(Ok(Some(direct)))
+                    }).await.unwrap();
+                    Some(Ok(verified))
+                } else {
+                    Some(update.download(|_, _| {}, || {}).await)
+                }
             } else {
                 assert!(payload.is_none());
                 None
@@ -79,10 +91,11 @@ fn signed_download_accepts_only_unmodified_bytes_for_the_announced_version() {
         result
     };
 
-    assert_eq!(run("0.2.5", Some(PAYLOAD)).unwrap().unwrap(), PAYLOAD);
-    assert!(matches!(run("0.2.5", Some(b"tampered")), Some(Err(Error::Minisign(_)))));
-    assert!(matches!(run("9.0.0", Some(PAYLOAD)), Some(Err(Error::SignedVersionMismatch { .. }))));
+    assert_eq!(run("0.2.5", Some(PAYLOAD), None).unwrap().unwrap(), PAYLOAD);
+    assert_eq!(run("0.2.5", Some(PAYLOAD), Some(b"tampered")).unwrap().unwrap(), PAYLOAD);
+    assert!(matches!(run("0.2.5", Some(b"tampered"), None), Some(Err(Error::Minisign(_)))));
+    assert!(matches!(run("9.0.0", Some(PAYLOAD), None), Some(Err(Error::SignedVersionMismatch { .. }))));
     for version in ["0.2.4", "0.2.3", "0.2.5-beta.1"] {
-        assert!(run(version, None).is_none(), "{version} must not be offered");
+        assert!(run(version, None, None).is_none(), "{version} must not be offered");
     }
 }

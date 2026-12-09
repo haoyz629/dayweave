@@ -1,7 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { UPDATE_SOURCE_LABEL } from "../app-update";
 import type { useAppUpdate } from "../app-update";
-import type { AppSettings, AppUpdateSource } from "../types/dayweave";
+import type { AppSettings } from "../types/dayweave";
 import { FluentSelect } from "./FluentSelect";
 
 const UPDATE_MODES = [
@@ -83,7 +82,7 @@ interface Props {
 }
 
 export function AppUpdateSettings({ update, autoCheck, disabled, hasUnsavedWork, onUpdateSetting }: Props) {
-  const { source, info, infoFailed, available, busy, value } = update;
+  const { info, infoFailed, available, busy, value } = update;
   const confirmation = useRef<HTMLDialogElement>(null);
   const [confirming, setConfirming] = useState(false);
 
@@ -93,86 +92,76 @@ export function AppUpdateSettings({ update, autoCheck, disabled, hasUnsavedWork,
   }, [confirming]);
 
   const locked = disabled || busy;
-  const options = (Object.keys(UPDATE_SOURCE_LABEL) as AppUpdateSource[]).map((item) => ({
-    value: item,
-    label: `${UPDATE_SOURCE_LABEL[item]}${info && !info.sources.includes(item) ? "（未启用）" : ""}`,
-  }));
 
   const tone: UpdateTone = infoFailed
     ? "error"
     : !info
       ? "busy"
-      : !info.sources.length
+      : !available
         ? "disabled"
-        : !available
-          ? "warning"
-          : value?.phase === "checking" || value?.phase === "downloading" || value?.phase === "installing"
-            ? "busy"
-            : value?.phase === "current"
-              ? "current"
-              : value?.phase === "available"
-                ? "available"
-                : value?.phase === "ready"
-                  ? value.error
-                    ? "error"
-                    : hasUnsavedWork
-                      ? "warning"
-                      : "ready"
-                  : value?.phase === "failed"
-                    ? "error"
-                    : "idle";
+        : busy
+          ? "busy"
+          : value?.phase === "current"
+            ? "current"
+            : value?.phase === "available"
+              ? "available"
+              : value?.phase === "ready"
+                ? value.error
+                  ? "error"
+                  : hasUnsavedWork
+                    ? "warning"
+                    : "ready"
+                : value?.phase === "failed"
+                  ? "error"
+                  : "idle";
 
   const headline = infoFailed
     ? "无法读取更新配置"
     : !info
       ? "正在准备更新服务"
-      : !info.sources.length
+      : !available
         ? "未启用应用内更新"
-        : !available
-          ? "更新源尚未配置"
-          : value?.phase === "checking"
-            ? "正在连接更新源"
-            : value?.phase === "current"
-              ? "当前已是最新版本"
-              : value?.phase === "available"
-                ? "有新版本可下载"
-                : value?.phase === "downloading"
-                  ? "正在获取更新包"
-                  : value?.phase === "installing"
-                    ? "即将退出并安装"
-                    : value?.phase === "ready"
-                      ? value.error
-                        ? "安装启动失败"
-                        : hasUnsavedWork
-                          ? "更新已就绪，等待保存"
-                          : "新版本已准备就绪"
-                      : value?.phase === "failed"
-                        ? "更新操作未完成"
-                        : "应用更新";
+        : value?.phase === "checking"
+          ? "正在检查更新"
+          : value?.phase === "current"
+            ? "当前已是最新版本"
+            : value?.phase === "available"
+              ? "有新版本可下载"
+              : value?.phase === "downloading"
+                ? "正在获取更新包"
+                : value?.phase === "installing"
+                  ? "即将退出并安装"
+                  : value?.phase === "ready"
+                    ? value.error
+                      ? "安装启动失败"
+                      : hasUnsavedWork
+                        ? "更新已就绪，等待保存"
+                        : "新版本已准备就绪"
+                    : value?.phase === "failed"
+                      ? "更新操作未完成"
+                      : "应用更新";
 
   const status = infoFailed
     ? "无法读取更新配置，请重启后重试"
     : !info
       ? "正在读取更新配置…"
-      : !info.sources.length
+      : !available
         ? "此安装包未启用应用内更新"
-        : !available
-          ? `${UPDATE_SOURCE_LABEL[source]} 更新源尚未配置，请切换来源后重试`
-          : value?.phase === "checking"
-            ? "正在检查更新…"
-            : value?.phase === "current"
-              ? "已是此来源的最新版本"
-              : value?.phase === "available"
-                ? `发现新版本 ${value.version}`
-                : value?.phase === "downloading"
-                  ? `正在下载并校验 ${value.version}…`
-                  : value?.phase === "installing"
-                    ? "正在启动安装程序…"
-                    : value?.phase === "ready"
-                      ? (value.error ?? (hasUnsavedWork ? "请先保存或关闭当前编辑，再安装更新" : "安装包已通过签名校验，确认后将退出并安装"))
-                      : value?.phase === "failed"
-                        ? value.error
-                        : "尚未检查更新";
+        : value?.phase === "checking"
+          ? "正在检查更新…"
+          : value?.phase === "current"
+            ? "已是最新版本"
+            : value?.phase === "available"
+              ? `发现新版本 ${value.version}`
+              : value?.phase === "downloading"
+                ? `正在下载并校验 ${value.version}…`
+                : value?.phase === "installing"
+                  ? "正在启动安装程序…"
+                  : value?.phase === "ready"
+                    ? (value.error ?? (hasUnsavedWork ? "请先保存或关闭当前编辑，再安装更新" : "安装包已通过签名校验，确认后将退出并安装"))
+                    : value?.phase === "failed"
+                      ? value.error
+                      : "尚未检查更新";
 
   const currentVersion = info?.version ?? null;
   const targetVersion = value && "version" in value ? value.version : null;
@@ -240,34 +229,17 @@ export function AppUpdateSettings({ update, autoCheck, disabled, hasUnsavedWork,
       </div>
 
       <div className="dw-update-prefs">
-        <div className="dw-update-pref">
-          <div className="dw-update-pref-head">
-            <span className="dw-settings-row-title">更新源</span>
-            <FluentSelect
-              value={source}
-              options={options}
-              ariaLabel="更新源"
-              compact
-              style={{ width: 148 }}
-              disabled={locked || !info?.sources.length}
-              onChange={(next) => onUpdateSetting("appUpdateSource", next)}
-            />
-          </div>
-        </div>
-
-        <div className="dw-update-pref">
-          <div className="dw-update-pref-head">
-            <span className="dw-settings-row-title">更新方式</span>
-            <FluentSelect
-              value={autoCheck ? "automatic" : "manual"}
-              options={UPDATE_MODES}
-              ariaLabel="更新方式"
-              compact
-              style={{ width: 118 }}
-              disabled={locked || !info?.sources.length}
-              onChange={(next) => onUpdateSetting("autoCheckAppUpdates", next === "automatic")}
-            />
-          </div>
+        <div className="dw-update-pref-head" style={{ gridColumn: "1 / -1" }}>
+          <span className="dw-settings-row-title">更新方式</span>
+          <FluentSelect
+            value={autoCheck ? "automatic" : "manual"}
+            options={UPDATE_MODES}
+            ariaLabel="更新方式"
+            compact
+            style={{ width: 118 }}
+            disabled={locked || !available}
+            onChange={(next) => onUpdateSetting("autoCheckAppUpdates", next === "automatic")}
+          />
         </div>
       </div>
 

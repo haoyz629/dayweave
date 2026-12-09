@@ -1398,7 +1398,6 @@ export default function App() {
         reminderEnabled: "ui.reminder.enabled",
         taskLeadMinutes: "ui.reminder.task_lead",
         closeToTray: "ui.desktop.close_to_tray",
-        appUpdateSource: "ui.app_update.source",
         autoCheckAppUpdates: "ui.app_update.auto_check",
       };
       settingWritePending.current = true;

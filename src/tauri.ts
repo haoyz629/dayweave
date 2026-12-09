@@ -1140,6 +1140,13 @@ export async function setFloatingLaunchOnStart(enabled: boolean): Promise<Floati
   return writeDevFloatingState({ ...readDevFloatingState(), launchOnStart: enabled });
 }
 
+export type FloatingShortcutCheck = "available" | "active" | "occupied" | "reserved" | "unsupported";
+
+export async function checkFloatingShortcut(shortcut: string): Promise<FloatingShortcutCheck> {
+  if (!isDesktopRuntime()) return "unsupported";
+  return invokeDesktop<FloatingShortcutCheck>("check_floating_shortcut", { shortcut });
+}
+
 export async function setFloatingShortcut(shortcut: string): Promise<FloatingState> {
   if (isDesktopRuntime()) {
     return normalizeFloatingState(await invokeDesktop<FloatingState>("set_floating_shortcut", { shortcut }));

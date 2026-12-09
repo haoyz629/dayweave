@@ -810,18 +810,6 @@ export function FloatingApp() {
     });
   }, []);
 
-  // Floating window shortcut: Ctrl+M summons the main Dayweave window across all views
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "m") {
-        e.preventDefault();
-        void handleOpenMain();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleOpenMain]);
-
   // Task / Occurrence mutations
   const handleToggleEntryDone = useCallback(
     async (entry: DayEntry) => {
@@ -1446,7 +1434,11 @@ export function FloatingApp() {
               {entry.priority === "P1" && <span className="dw-fl-p1">P1</span>}
               {entry.priority === "P2" && <span className="dw-fl-p2">P2</span>}
               {entry.kind === "occurrence" && <span className="dw-fl-rec">重复</span>}
-              {entry.parentTitle && <span className="dw-fl-rec">{entry.parentTitle}</span>}
+              {entry.parentTitle && (
+                <span className="dw-fl-rec dw-fl-parent-chip" {...tip(entry.parentTitle, { side: "top" })}>
+                  {entry.parentTitle}
+                </span>
+              )}
               {entry.kind === "subtask" && !isNow && subRangeText && (
                 <span className="dw-fl-rec font-mono">{subRangeText} · {fmtRemain(entry.duration)}</span>
               )}
@@ -1481,21 +1473,37 @@ export function FloatingApp() {
                 const planned = s.schedule
                   ? `${s.schedule.date} ${fmtMinutes(s.schedule.startMin)}–${fmtMinutes(s.schedule.startMin + s.schedule.duration)}`
                   : null;
-                const doneStamp = s.done ? subtaskCompletionLabel(s, clock.date) : null;
+                const doneStamp = s.done ? subtaskCompletionLabel(s, contextDate) : null;
+                const doneStampTip = s.done ? subtaskCompletionLabel(s) : null;
                 return (
-                  <label>
-                    <input type="checkbox" className="dw-fl-check is-sm" checked={s.done} disabled={savingSubtasks}
-                      onChange={() => void handleToggleSubtaskDone(entry.task!, s.id)} />
-                    <span className="dw-fl-sub-text" {...tip(s.text, { side: "top" })}>{s.text}</span>
+                  <>
+                    <label className="dw-fl-sub-label">
+                      <input type="checkbox" className="dw-fl-check is-sm" checked={s.done} disabled={savingSubtasks}
+                        onChange={() => void handleToggleSubtaskDone(entry.task!, s.id)} />
+                      <span className="dw-fl-sub-body">
+                        <span className="dw-fl-sub-text" {...tip(s.text, { side: "top" })}>{s.text}</span>
+                        {doneStamp && (
+                          <span
+                            className="dw-fl-sub-completion"
+                            {...tip(doneStampTip && doneStampTip !== doneStamp ? doneStampTip : null, { side: "top" })}
+                          >
+                            {doneStamp}
+                          </span>
+                        )}
+                      </span>
+                    </label>
                     {planned && (
-                      <span className="dw-subtask-scheduled-icon" aria-label={`已安排：${planned}`} {...tip(`已安排：${planned}`, { side: "top" })}>
+                      <span
+                        className="dw-subtask-scheduled-icon dw-fl-sub-sched"
+                        aria-label={`已安排：${planned}`}
+                        {...tip(`已安排：${planned}`, { side: "top" })}
+                      >
                         <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                           <circle cx="8" cy="8" r="5.75" /><path d="M8 4.8v3.2l2.2 1.3" />
                         </svg>
                       </span>
                     )}
-                    {doneStamp && <span className="dw-fl-sub-completion">{doneStamp}</span>}
-                  </label>
+                  </>
                 );
               }}
             </SortableSubtasks>
@@ -1897,7 +1905,7 @@ export function FloatingApp() {
               type="button"
               className="dw-fl-title-btn"
               data-fl-drag-passthrough="1"
-              {...tip("打开今序主窗口", { shortcut: "Ctrl+M", side: "bottom" })}
+              {...tip("打开今序主窗口", { side: "bottom" })}
               onClick={() => {
                 if (suppressClickAfterDragRef.current) {
                   suppressClickAfterDragRef.current = false;
@@ -2094,7 +2102,6 @@ export function FloatingApp() {
             >
               <span className="dw-fl-ctx-check" aria-hidden="true" />
               <span className="dw-fl-ctx-label">打开今序主窗口</span>
-              <span className="dw-fl-ctx-hint font-mono">Ctrl+M</span>
             </button>
             <button
               type="button"
@@ -2229,7 +2236,6 @@ export function FloatingApp() {
               <div className="dw-fl-switch-row">
                 <div>
                   <div className="dw-fl-switch-title">悬停温和清晰</div>
-                  <div className="dw-fl-switch-desc">移开鼠标自动退回轻透</div>
                 </div>
                 <button
                   type="button"
@@ -2264,11 +2270,6 @@ export function FloatingApp() {
                       </>
                     )}
                   </div>
-                  <div className="dw-fl-switch-desc">
-                    {flState.edgeSnap
-                      ? "拖至左、右或顶部外边缘贴靠，移开自动收起"
-                      : "开启后支持拖至左、右、顶部边缘吸附收起"}
-                  </div>
                 </div>
                 <button
                   type="button"
@@ -2283,7 +2284,6 @@ export function FloatingApp() {
               <div className="dw-fl-switch-row">
                 <div>
                   <div className="dw-fl-switch-title">锁定位置</div>
-                  <div className="dw-fl-switch-desc">固定当前位置，防止误拖移动</div>
                 </div>
                 <button
                   type="button"
@@ -2307,9 +2307,6 @@ export function FloatingApp() {
                   <path d="M3.5 8h9M9 4.5 12.5 8 9 11.5" />
                 </svg>
               </button>
-              <kbd className="dw-fl-quick-kbd" {...tip("浮窗内按 Ctrl+M 唤起主窗口", { side: "top" })}>
-                Ctrl+M
-              </kbd>
             </div>
           </div>
         )}
@@ -2388,7 +2385,11 @@ export function FloatingApp() {
                     添加
                   </button>
                 ) : (
-                  flState.shortcut && <span className="dw-fl-quick-kbd">{flState.shortcut}</span>
+                  flState.shortcut && (
+                    <span className="dw-fl-quick-kbd" {...tip(`全局呼出与快录快捷键：${flState.shortcut}`, { side: "top" })}>
+                      {flState.shortcut}
+                    </span>
+                  )
                 )}
               </form>
               {parsedPreview && (
@@ -2733,7 +2734,6 @@ export function FloatingApp() {
                                   );
                                 }}
                               >
-                                <span className="dw-fl-board-ev-dot" />
                                 <span className="dw-fl-board-ev-text">
                                   {ev.mode === "timeline" && ev.startMin !== null ? `${fmtMinutes(ev.startMin)} ` : ""}
                                   {ev.title}

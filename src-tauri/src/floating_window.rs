@@ -12,7 +12,7 @@ use tauri::{
 use crate::AppState;
 
 pub const FLOATING_LABEL: &str = "floating";
-pub const DEFAULT_SHORTCUT: &str = "Alt+Shift+Space";
+pub const DEFAULT_SHORTCUT: &str = "Ctrl+Alt+D";
 pub const DEFAULT_FLOATING_VISIBLE: bool = true;
 pub const DEFAULT_LAUNCH_ON_START: bool = true;
 
@@ -145,7 +145,8 @@ pub struct ViewResizeAnchor {
 }
 
 pub struct FloatingRuntime {
-    hotkey_manager: Mutex<Option<HotkeyController>>,
+    #[cfg(windows)]
+    hotkey_manager: Mutex<Option<win_impl::HotkeyController>>,
     window_create_lock: Mutex<()>,
     capsule_quick_open: AtomicBool,
     pos_save_gen: AtomicU64,
@@ -165,6 +166,7 @@ pub struct FloatingRuntime {
 impl FloatingRuntime {
     pub fn new() -> Self {
         Self {
+            #[cfg(windows)]
             hotkey_manager: Mutex::new(None),
             window_create_lock: Mutex::new(()),
             capsule_quick_open: AtomicBool::new(false),
@@ -754,6 +756,10 @@ fn parse_bool_setting(raw: Option<&str>, default: bool) -> bool {
     }
 }
 
+fn resolve_saved_shortcut(raw: Option<String>) -> String {
+    raw.unwrap_or_else(|| DEFAULT_SHORTCUT.to_string())
+}
+
 pub fn read_state(app: &AppHandle) -> FloatingStateDto {
     let db_state = app.try_state::<AppState>();
     let mut visible = DEFAULT_FLOATING_VISIBLE;
@@ -766,7 +772,7 @@ pub fn read_state(app: &AppHandle) -> FloatingStateDto {
     let mut locked = false;
     let mut edge_snap = true;
     let mut docked_edge = "none".to_string();
-    let mut shortcut = DEFAULT_SHORTCUT.to_string();
+    let mut saved_shortcut = None;
     let mut launch_on_start = DEFAULT_LAUNCH_ON_START;
 
     if let Some(state) = db_state {
@@ -805,9 +811,7 @@ pub fn read_state(app: &AppHandle) -> FloatingStateDto {
             if let Ok(Some(v)) = db.get_ui_setting(KEY_DOCKED_EDGE) {
                 docked_edge = normalize_docked_edge(&v).to_string();
             }
-            if let Ok(Some(v)) = db.get_ui_setting(KEY_SHORTCUT) {
-                shortcut = v;
-            }
+            saved_shortcut = db.get_ui_setting(KEY_SHORTCUT).ok().flatten();
             if let Ok(raw) = db.get_ui_setting(KEY_LAUNCH_ON_START) {
                 launch_on_start = parse_bool_setting(raw.as_deref(), DEFAULT_LAUNCH_ON_START);
             }
@@ -844,7 +848,7 @@ pub fn read_state(app: &AppHandle) -> FloatingStateDto {
         edge_snap,
         docked_edge,
         dock_collapsed,
-        shortcut,
+        shortcut: resolve_saved_shortcut(saved_shortcut),
         launch_on_start,
     }
 }
@@ -1287,6 +1291,7 @@ pub fn should_show_floating_on_startup(launch_on_start: bool) -> bool {
 pub fn initialize_on_startup(app: &AppHandle) {
     let state = read_state(app);
     // Register configured global shortcut (best effort on startup)
+    #[cfg(windows)]
     let _ = register_global_shortcut(app, &state.shortcut);
     ensure_dock_watcher(app);
 
@@ -1641,14 +1646,31 @@ pub fn open_main_with_focus(
 
 pub fn set_shortcut(app: &AppHandle, shortcut: &str) -> Result<FloatingStateDto, String> {
     let trimmed = shortcut.trim();
-    if !trimmed.is_empty() {
-        parse_shortcut(trimmed)?;
+    let parsed = parse_optional_shortcut(trimmed)?;
+    if parsed.is_some_and(ParsedShortcut::is_reserved) {
+        return Err("F12 是 Windows 为调试保留的按键，请更换组合".into());
     }
-    register_global_shortcut(app, trimmed)?;
-    write_setting(app, KEY_SHORTCUT, trimmed)?;
+    let persist = || write_setting(app, KEY_SHORTCUT, trimmed);
+    #[cfg(windows)]
+    with_hotkey_controller(app, |controller| controller.bind_and_persist(parsed, persist))?;
+    #[cfg(not(windows))]
+    persist()?;
     let next = read_state(app);
     emit_floating_state(app);
     Ok(next)
+}
+
+pub fn check_shortcut(app: &AppHandle, raw: &str) -> Result<&'static str, String> {
+    #[cfg(windows)]
+    {
+        let shortcut = parse_shortcut(raw)?;
+        with_hotkey_controller(app, |controller| controller.probe(shortcut))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, raw);
+        Ok("unsupported")
+    }
 }
 
 pub fn begin_drag(app: &AppHandle) -> Result<(), String> {
@@ -2108,6 +2130,20 @@ pub struct ParsedShortcut {
     pub vk: u32,
 }
 
+impl ParsedShortcut {
+    fn is_reserved(self) -> bool {
+        self.vk == 0x7B // F12 is reserved for Windows debuggers.
+    }
+}
+
+fn parse_optional_shortcut(raw: &str) -> Result<Option<ParsedShortcut>, String> {
+    if raw.trim().is_empty() {
+        Ok(None)
+    } else {
+        parse_shortcut(raw).map(Some)
+    }
+}
+
 pub fn parse_shortcut(raw: &str) -> Result<ParsedShortcut, String> {
     let parts: Vec<String> = raw
         .split('+')
@@ -2189,13 +2225,16 @@ mod win_impl {
     use std::os::windows::ffi::OsStrExt;
     use std::sync::{
         atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering},
-        mpsc,
+        mpsc, Arc, Mutex,
     };
     use std::thread;
     use std::time::Duration;
 
     use tauri::{AppHandle, Manager, WebviewWindow};
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows_sys::Win32::Foundation::{
+        ERROR_HOTKEY_ALREADY_REGISTERED, ERROR_HOTKEY_NOT_REGISTERED, HWND, LPARAM, LRESULT, POINT,
+        RECT, WPARAM,
+    };
     use windows_sys::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
         DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -2211,20 +2250,21 @@ mod win_impl {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, FindWindowW, GetCursorPos, GetMessageW, GetWindow, GetWindowLongPtrW,
-        GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, PeekMessageW, PostThreadMessageW,
-        SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWLP_HWNDPARENT, GWLP_WNDPROC, GW_OWNER,
-        HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST,
-        MSG, PM_NOREMOVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, PeekMessageW, PostQuitMessage,
+        PostThreadMessageW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWLP_HWNDPARENT,
+        GWLP_WNDPROC, GW_OWNER, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, MSG, PM_NOREMOVE,
+        PM_REMOVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
         WINDOWPOS, WM_APP, WM_HOTKEY, WM_QUIT, WM_USER, WM_WINDOWPOSCHANGING,
     };
 
     use super::{
         acrylic_tint_and_alpha, dock_debug_log, has_topmost_ex_style, normalize_resolved_theme,
-        parse_shortcut, trigger_quick_capture, ParsedShortcut,
+        trigger_quick_capture, ParsedShortcut,
     };
 
-    const HOTKEY_ID: i32 = 0x4457; // 'DW'
-    const WM_APP_REBIND: u32 = WM_APP + 7;
+    const BINDING_IDS: [i32; 2] = [0x4457, 0x4458];
+    const PROBE_ID: i32 = 0x4459;
+    const WM_APP_HOTKEY_REQUEST: u32 = WM_APP + 7;
 
     static SUBCLASSED_HWND: AtomicIsize = AtomicIsize::new(0);
     static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
@@ -2746,151 +2786,433 @@ mod win_impl {
         }
     }
 
-    struct RebindRequest {
-        shortcut: Option<ParsedShortcut>,
-        raw_label: String,
-        reply: mpsc::SyncSender<Result<(), String>>,
+    fn shortcut_modifiers(shortcut: ParsedShortcut) -> u32 {
+        let mut mods = 0;
+        if shortcut.alt {
+            mods |= MOD_ALT;
+        }
+        if shortcut.ctrl {
+            mods |= MOD_CONTROL;
+        }
+        if shortcut.shift {
+            mods |= MOD_SHIFT;
+        }
+        if shortcut.win {
+            mods |= MOD_WIN;
+        }
+        mods
     }
+
+    fn register_hotkey(id: i32, shortcut: ParsedShortcut) -> std::io::Result<()> {
+        let mods = shortcut_modifiers(shortcut) | MOD_NOREPEAT;
+        if unsafe { RegisterHotKey(std::ptr::null_mut(), id, mods, shortcut.vk) } != 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
+    fn is_hotkey_occupied(error: &std::io::Error) -> bool {
+        error.raw_os_error() == Some(ERROR_HOTKEY_ALREADY_REGISTERED as i32)
+    }
+
+    fn unregister_hotkey(id: i32) -> std::io::Result<()> {
+        if unsafe { UnregisterHotKey(std::ptr::null_mut(), id) } != 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(ERROR_HOTKEY_NOT_REGISTERED as i32) {
+            return Ok(());
+        }
+        Err(error)
+    }
+
+    #[derive(Clone, Copy)]
+    struct HotkeyBinding {
+        id: i32,
+        shortcut: ParsedShortcut,
+    }
+
+    #[derive(Default)]
+    struct HotkeyState {
+        active: Option<HotkeyBinding>,
+        next_slot: usize,
+        pending_cleanup: Option<i32>,
+        generation: Arc<AtomicU64>,
+    }
+
+    impl HotkeyState {
+        fn cleanup_inactive(&mut self) -> Result<(), String> {
+            if let Some(id) = self.pending_cleanup {
+                unregister_hotkey(id).map_err(|err| format!("无法释放临时快捷键：{err}"))?;
+                self.pending_cleanup = None;
+            }
+            Ok(())
+        }
+
+        fn release_inactive(&mut self, id: i32) -> Result<(), String> {
+            unregister_hotkey(id).map_err(|err| {
+                self.pending_cleanup = Some(id);
+                format!("无法释放临时快捷键：{err}")
+            })
+        }
+
+        fn probe(&mut self, shortcut: ParsedShortcut) -> Result<&'static str, String> {
+            if self.active.is_some_and(|binding| binding.shortcut == shortcut) {
+                return Ok("active");
+            }
+            if shortcut.is_reserved() {
+                return Ok("reserved");
+            }
+            self.cleanup_inactive()?;
+            match register_hotkey(PROBE_ID, shortcut) {
+                Ok(()) => {
+                    self.release_inactive(PROBE_ID)?;
+                    Ok("available")
+                }
+                Err(err) if is_hotkey_occupied(&err) => Ok("occupied"),
+                Err(err) => Err(format!("无法检测全局快捷键：{err}")),
+            }
+        }
+
+        fn bind(
+            &mut self,
+            shortcut: Option<ParsedShortcut>,
+        ) -> Result<Option<ParsedShortcut>, String> {
+            let previous = self.active.map(|binding| binding.shortcut);
+            if previous == shortcut {
+                return Ok(previous);
+            }
+            self.cleanup_inactive()?;
+            let candidate = if let Some(shortcut) = shortcut {
+                let id = BINDING_IDS[self.next_slot];
+                register_hotkey(id, shortcut).map_err(|err| {
+                    if is_hotkey_occupied(&err) {
+                        "快捷键已被占用或由 Windows 保留，请更换组合".to_string()
+                    } else {
+                        format!("无法注册全局快捷键：{err}")
+                    }
+                })?;
+                Some(HotkeyBinding { id, shortcut })
+            } else {
+                None
+            };
+
+            if let Some(old) = self.active {
+                if let Err(err) = unregister_hotkey(old.id) {
+                    let error = format!("无法解除原全局快捷键：{err}");
+                    if let Some(candidate) = candidate {
+                        if let Err(cleanup) = self.release_inactive(candidate.id) {
+                            return Err(format!("{error}；{cleanup}"));
+                        }
+                    }
+                    return Err(error);
+                }
+            }
+            self.generation.fetch_add(1, Ordering::SeqCst);
+            // Clear queued messages at the transition, including any for a reused binding ID.
+            // The private thread has no windows and receives no other WM_HOTKEY traffic.
+            let mut msg: MSG = unsafe { std::mem::zeroed() };
+            while unsafe {
+                PeekMessageW(&mut msg, std::ptr::null_mut(), WM_HOTKEY, WM_HOTKEY, PM_REMOVE)
+            } != 0
+            {
+                if msg.message == WM_QUIT {
+                    unsafe { PostQuitMessage(msg.wParam as i32) };
+                    break;
+                }
+            }
+            self.active = candidate;
+            if candidate.is_some() {
+                self.next_slot ^= 1;
+            }
+            Ok(previous)
+        }
+
+        fn accepts(&self, msg: &MSG) -> bool {
+            self.active.is_some_and(|binding| {
+                let key_data = msg.lParam as u32;
+                msg.wParam == binding.id as WPARAM
+                    && key_data >> 16 == binding.shortcut.vk
+                    && key_data & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN)
+                        == shortcut_modifiers(binding.shortcut)
+            })
+        }
+    }
+
+    impl Drop for HotkeyState {
+        fn drop(&mut self) {
+            self.generation.fetch_add(1, Ordering::SeqCst);
+            if let Some(binding) = self.active {
+                let _ = unregister_hotkey(binding.id);
+            }
+            let _ = self.cleanup_inactive();
+        }
+    }
+
+    type HotkeyRequest = Box<dyn FnOnce(&mut HotkeyState) + Send>;
 
     pub struct HotkeyController {
         thread_id: u32,
-        tx: mpsc::Sender<RebindRequest>,
+        pending: Arc<Mutex<Option<HotkeyRequest>>>,
     }
 
     impl HotkeyController {
-        pub fn start(app: AppHandle) -> Self {
-            Self::start_with_callback(move || trigger_quick_capture(&app))
+        pub fn start(app: AppHandle) -> Result<Self, String> {
+            Self::start_with_callback(move |generation, event_generation| {
+                // Never wait on window work or the database from the native message thread.
+                let app = app.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if generation.load(Ordering::SeqCst) == event_generation {
+                        trigger_quick_capture(&app);
+                    }
+                });
+            })
         }
 
-        pub(crate) fn start_with_callback(on_hotkey: impl Fn() + Send + 'static) -> Self {
-            let (tx, rx) = mpsc::channel::<RebindRequest>();
-            let (tid_tx, tid_rx) = mpsc::sync_channel::<u32>(1);
-
-            thread::spawn(move || {
-                let mut msg: MSG = unsafe { std::mem::zeroed() };
-                // Force Win32 to create this thread's message queue BEFORE publishing its
-                // thread ID; otherwise an immediate PostThreadMessageW from the caller fails
-                // with ERROR_INVALID_THREAD_ID (1444) and leaves the main thread deadlocked.
-                unsafe {
-                    PeekMessageW(&mut msg, std::ptr::null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
-                }
-                let tid = unsafe { GetCurrentThreadId() };
-                let _ = tid_tx.send(tid);
-
-                let mut active: Option<ParsedShortcut> = None;
-
-                loop {
-                    let res = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
-                    if res <= 0 {
-                        break;
+        fn start_with_callback(
+            on_hotkey: impl Fn(Arc<AtomicU64>, u64) + Send + 'static,
+        ) -> Result<Self, String> {
+            let pending = Arc::new(Mutex::new(None::<HotkeyRequest>));
+            let worker_pending = Arc::clone(&pending);
+            let (tid_tx, tid_rx) = mpsc::sync_channel(1);
+            thread::Builder::new()
+                .name("dayweave-hotkey".into())
+                .spawn(move || {
+                    let mut msg: MSG = unsafe { std::mem::zeroed() };
+                    // Create the message queue before publishing the thread ID.
+                    unsafe {
+                        PeekMessageW(&mut msg, std::ptr::null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
                     }
-                    if msg.message == WM_HOTKEY && msg.wParam as i32 == HOTKEY_ID {
-                        on_hotkey();
-                    } else if msg.message == WM_APP_REBIND {
-                        while let Ok(req) = rx.try_recv() {
-                            let prev = active;
-                            if prev.is_some() {
-                                unsafe {
-                                    UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID);
-                                }
-                                active = None;
+                    if tid_tx.send(unsafe { GetCurrentThreadId() }).is_err() {
+                        return;
+                    }
+                    let mut state = HotkeyState::default();
+                    while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+                        if msg.message == WM_HOTKEY && state.accepts(&msg) {
+                            let generation = Arc::clone(&state.generation);
+                            let current = generation.load(Ordering::SeqCst);
+                            on_hotkey(generation, current);
+                        } else if msg.message == WM_APP_HOTKEY_REQUEST {
+                            let request = worker_pending.lock().unwrap().take();
+                            if let Some(request) = request {
+                                request(&mut state);
                             }
-                            let outcome = if let Some(next) = req.shortcut {
-                                let mut mods = MOD_NOREPEAT;
-                                if next.alt { mods |= MOD_ALT; }
-                                if next.ctrl { mods |= MOD_CONTROL; }
-                                if next.shift { mods |= MOD_SHIFT; }
-                                if next.win { mods |= MOD_WIN; }
-                                let ok = unsafe {
-                                    RegisterHotKey(std::ptr::null_mut(), HOTKEY_ID, mods, next.vk)
-                                };
-                                if ok != 0 {
-                                    active = Some(next);
-                                    Ok(())
-                                } else {
-                                    // Roll back previous shortcut if one existed
-                                    if let Some(old) = prev {
-                                        let mut old_mods = MOD_NOREPEAT;
-                                        if old.alt { old_mods |= MOD_ALT; }
-                                        if old.ctrl { old_mods |= MOD_CONTROL; }
-                                        if old.shift { old_mods |= MOD_SHIFT; }
-                                        if old.win { old_mods |= MOD_WIN; }
-                                        let restored = unsafe {
-                                            RegisterHotKey(std::ptr::null_mut(), HOTKEY_ID, old_mods, old.vk)
-                                        };
-                                        if restored != 0 {
-                                            active = Some(old);
-                                        }
-                                    }
-                                    Err(format!(
-                                        "快捷键 {} 已被其他程序占用，请更换其他组合",
-                                        req.raw_label
-                                    ))
-                                }
-                            } else {
-                                Ok(())
-                            };
-                            let _ = req.reply.send(outcome);
                         }
                     }
-                }
-
-                if active.is_some() {
-                    unsafe {
-                        UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID);
-                    }
-                }
-            });
-
+                })
+                .map_err(|err| format!("无法启动全局快捷键服务：{err}"))?;
             let thread_id = tid_rx
-                .recv_timeout(Duration::from_secs(2))
-                .unwrap_or(0);
-            Self { thread_id, tx }
+                .recv()
+                .map_err(|_| "全局快捷键服务未就绪".to_string())?;
+            Ok(Self { thread_id, pending })
         }
 
-        pub fn bind(&self, raw: &str) -> Result<(), String> {
-            if self.thread_id == 0 {
-                return Err("全局快捷键服务未就绪".to_string());
-            }
-            let parsed = if raw.trim().is_empty() {
-                None
-            } else {
-                Some(parse_shortcut(raw)?)
-            };
+        fn request<T: Send + 'static>(
+            &self,
+            operation: impl FnOnce(&mut HotkeyState) -> Result<T, String> + Send + 'static,
+        ) -> Result<T, String> {
             let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-            self.tx
-                .send(RebindRequest {
-                    shortcut: parsed,
-                    raw_label: raw.trim().to_string(),
-                    reply: reply_tx,
-                })
-                .map_err(|_| "全局快捷键服务未就绪".to_string())?;
-            let mut posted = false;
-            for attempt in 0..5 {
-                if unsafe { PostThreadMessageW(self.thread_id, WM_APP_REBIND, 0, 0) } != 0 {
-                    posted = true;
-                    break;
-                }
-                if attempt < 4 {
-                    thread::sleep(Duration::from_millis(10));
+            {
+                let mut pending = self.pending.lock().unwrap();
+                debug_assert!(pending.is_none()); // The manager lock serializes requests.
+                *pending = Some(Box::new(move |state| {
+                    let _ = reply_tx.send(operation(state));
+                }));
+                if unsafe { PostThreadMessageW(self.thread_id, WM_APP_HOTKEY_REQUEST, 0, 0) } == 0 {
+                    *pending = None;
+                    return Err("无法通知全局快捷键服务".into());
                 }
             }
-            if !posted {
-                return Err("无法通知全局快捷键服务".to_string());
+            match reply_rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(result) => result,
+                Err(mpsc::RecvTimeoutError::Timeout)
+                    if self.pending.lock().unwrap().take().is_some() =>
+                {
+                    Err("全局快捷键响应超时".into())
+                }
+                // Once the worker took the request, use its outcome; a failed IPC must never
+                // leave a late binding change that bypasses persistence or rollback.
+                Err(_) => reply_rx.recv().map_err(|_| "全局快捷键服务已停止".to_string())?,
             }
-            reply_rx
-                .recv_timeout(Duration::from_secs(2))
-                .map_err(|_| "全局快捷键响应超时".to_string())?
+        }
+
+        pub fn probe(&self, shortcut: ParsedShortcut) -> Result<&'static str, String> {
+            self.request(move |state| state.probe(shortcut))
+        }
+
+        pub fn bind(&self, shortcut: Option<ParsedShortcut>) -> Result<Option<ParsedShortcut>, String> {
+            self.request(move |state| state.bind(shortcut))
+        }
+
+        pub fn bind_and_persist(
+            &self,
+            shortcut: Option<ParsedShortcut>,
+            persist: impl FnOnce() -> Result<(), String>,
+        ) -> Result<(), String> {
+            let previous = self.bind(shortcut)?;
+            if let Err(err) = persist() {
+                if previous != shortcut {
+                    if let Err(restore) = self.bind(previous) {
+                        let error = format!(
+                            "保存快捷键失败：{err}；恢复先前的全局快捷键失败：{restore}"
+                        );
+                        // Do not keep a shortcut that was never saved if restoration failed.
+                        if shortcut.is_some() {
+                            if let Err(cleanup) = self.bind(None) {
+                                return Err(format!("{error}；解除未保存的快捷键失败：{cleanup}"));
+                            }
+                        }
+                        return Err(error);
+                    }
+                }
+                return Err(err);
+            }
+            Ok(())
         }
     }
 
     impl Drop for HotkeyController {
         fn drop(&mut self) {
-            if self.thread_id != 0 {
+            unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) };
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::floating_window::parse_shortcut;
+
+        const EXTERNAL_ID: i32 = 0x4460;
+
+        // Tests own these temporary registrations on the test thread, not the controller's
+        // Win32 thread. No desktop keystrokes or application database are involved.
+        struct ExternalHotkey;
+
+        impl ExternalHotkey {
+            fn claim(shortcut: ParsedShortcut) -> std::io::Result<Self> {
+                let mut msg: MSG = unsafe { std::mem::zeroed() };
                 unsafe {
-                    PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0);
+                    PeekMessageW(&mut msg, std::ptr::null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
                 }
+                register_hotkey(EXTERNAL_ID, shortcut)?;
+                Ok(Self)
             }
+        }
+
+        impl Drop for ExternalHotkey {
+            fn drop(&mut self) {
+                let _ = unregister_hotkey(EXTERNAL_ID);
+            }
+        }
+
+        fn post_hotkey(thread_id: u32, id: i32, shortcut: ParsedShortcut) -> bool {
+            let key_data = (shortcut.vk << 16) | shortcut_modifiers(shortcut);
+            unsafe { PostThreadMessageW(thread_id, WM_HOTKEY, id as WPARAM, key_data as LPARAM) != 0 }
+        }
+
+        #[test]
+        fn hotkey_controller_immediate_bind_never_deadlocks_on_startup() {
+            for _ in 0..30 {
+                let controller = HotkeyController::start_with_callback(|_, _| {}).unwrap();
+                controller
+                    .bind(None)
+                    .expect("immediate bind after HotkeyController::start must succeed");
+            }
+        }
+
+        #[test]
+        fn probing_and_conflict_leave_the_old_hotkey_registered() {
+            let old = parse_shortcut("Ctrl+Alt+Shift+F7").unwrap();
+            let candidate = parse_shortcut("Ctrl+Alt+Shift+F8").unwrap();
+            let reserved = parse_shortcut("Alt+F12").unwrap();
+            let (tx, rx) = mpsc::channel();
+            let controller = HotkeyController::start_with_callback(move |generation, event| {
+                let _ = tx.send((generation, event));
+            })
+            .unwrap();
+
+            assert_eq!(controller.bind(Some(old)).unwrap(), None);
+            assert_eq!(controller.probe(old).unwrap(), "active");
+            assert_eq!(controller.probe(reserved).unwrap(), "reserved");
+            assert_eq!(controller.probe(candidate).unwrap(), "available");
+            // Reclaiming the probed combination on another thread proves it was released.
+            let held = ExternalHotkey::claim(candidate).expect("probe left a registration behind");
+            assert_eq!(controller.probe(candidate).unwrap(), "occupied");
+            assert!(controller
+                .bind_and_persist(Some(candidate), || panic!("conflict must not write settings"))
+                .is_err());
+            drop(held);
+            let Err(occupied) = ExternalHotkey::claim(old) else {
+                panic!("old binding was lost");
+            };
+            assert!(is_hotkey_occupied(&occupied));
+
+            let tid = controller.thread_id;
+            assert!(post_hotkey(tid, PROBE_ID, candidate));
+            assert!(post_hotkey(tid, BINDING_IDS[0], old));
+            let (generation, event) = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            controller.request(|_| Ok(())).unwrap(); // Drain the posted messages before asserting.
+            assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            assert_eq!(controller.bind(Some(candidate)).unwrap(), Some(old));
+            assert_ne!(generation.load(Ordering::SeqCst), event);
+            assert!(post_hotkey(tid, BINDING_IDS[0], old));
+            assert!(post_hotkey(tid, BINDING_IDS[1], old)); // Wrong key for the current ID.
+            controller.request(|_| Ok(())).unwrap();
+            assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+            // Place a stale message in the queue before reusing its exact ID and combination.
+            controller
+                .request(move |state| {
+                    assert!(post_hotkey(tid, BINDING_IDS[0], old));
+                    state.bind(Some(old))
+                })
+                .unwrap();
+            controller.request(|_| Ok(())).unwrap();
+            assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+            assert!(post_hotkey(tid, BINDING_IDS[0], old));
+            rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            controller.bind(None).unwrap();
+            assert!(post_hotkey(tid, BINDING_IDS[0], old));
+            controller.request(|_| Ok(())).unwrap();
+            assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        }
+
+        #[test]
+        fn failed_persistence_restores_the_actual_runtime_binding() {
+            let old = parse_shortcut("Ctrl+Alt+Shift+F9").unwrap();
+            let candidate = parse_shortcut("Ctrl+Alt+Shift+F10").unwrap();
+            let controller = HotkeyController::start_with_callback(|_, _| {}).unwrap();
+            let fail_write = || Err("simulated database failure".to_string());
+
+            // Simulate a configured key that the app could not acquire at startup.
+            let startup_owner = ExternalHotkey::claim(old).unwrap();
+            assert!(controller.bind(Some(old)).is_err());
+            drop(startup_owner);
+            assert_eq!(controller.bind_and_persist(Some(candidate), fail_write), fail_write());
+            assert_eq!(controller.probe(old).unwrap(), "available");
+            assert_eq!(controller.probe(candidate).unwrap(), "available");
+
+            controller.bind(Some(old)).unwrap();
+            assert_eq!(controller.bind_and_persist(Some(candidate), fail_write), fail_write());
+            assert_eq!(controller.probe(old).unwrap(), "active");
+            assert_eq!(controller.probe(candidate).unwrap(), "available");
+            assert_eq!(controller.bind_and_persist(None, fail_write), fail_write());
+            assert_eq!(controller.probe(old).unwrap(), "active");
+
+            let mut new_owner = None;
+            let err = controller
+                .bind_and_persist(Some(candidate), || {
+                    new_owner = Some(ExternalHotkey::claim(old).unwrap());
+                    fail_write()
+                })
+                .unwrap_err();
+            assert!(err.contains("simulated database failure"));
+            assert!(err.contains("恢复先前的全局快捷键失败"));
+            assert_eq!(controller.probe(old).unwrap(), "occupied");
+            assert_eq!(controller.probe(candidate).unwrap(), "available");
+            drop(new_owner);
         }
     }
 }
@@ -2898,16 +3220,6 @@ mod win_impl {
 #[cfg(not(windows))]
 mod win_impl {
     use tauri::{AppHandle, WebviewWindow};
-
-    pub struct HotkeyController;
-    impl HotkeyController {
-        pub fn start(_app: AppHandle) -> Self {
-            Self
-        }
-        pub fn bind(&self, _raw: &str) -> Result<(), String> {
-            Ok(())
-        }
-    }
 
     pub fn read_system_prefers_dark() -> bool {
         false
@@ -2969,7 +3281,6 @@ use win_impl::{
     lift_for_quick_capture, monitor_rect_and_work, monitor_work_rect, move_window_direct,
     move_window_hwnd_async, read_system_prefers_dark, restore_desktop_layer_after_quick,
     set_window_rect_direct, set_window_rect_sync, verify_and_restore_topmost, window_hwnd_raw,
-    HotkeyController,
 };
 
 pub fn ensure_topmost_if_needed(app: &AppHandle) -> bool {
@@ -2988,19 +3299,29 @@ pub fn restore_desktop_layer_on_blur(app: &AppHandle) {
     }
 }
 
-pub fn register_global_shortcut(app: &AppHandle, raw: &str) -> Result<(), String> {
+#[cfg(windows)]
+fn with_hotkey_controller<T>(
+    app: &AppHandle,
+    f: impl FnOnce(&win_impl::HotkeyController) -> Result<T, String>,
+) -> Result<T, String> {
     let runtime = app.state::<FloatingRuntime>();
     let mut guard = runtime
         .hotkey_manager
         .lock()
         .map_err(|_| "全局快捷键状态锁不可用".to_string())?;
-    if guard.is_none() {
-        *guard = Some(HotkeyController::start(app.clone()));
-    }
-    if let Some(controller) = guard.as_ref() {
-        controller.bind(raw)?;
-    }
-    Ok(())
+    // Keep this guard through the native change, database write, and any rollback.
+    // Requests on the hotkey thread never acquire the database or wait for the main thread.
+    let controller = match &mut *guard {
+        Some(controller) => controller,
+        slot @ None => slot.insert(win_impl::HotkeyController::start(app.clone())?),
+    };
+    f(controller)
+}
+
+#[cfg(windows)]
+fn register_global_shortcut(app: &AppHandle, raw: &str) -> Result<(), String> {
+    let parsed = parse_optional_shortcut(raw)?;
+    with_hotkey_controller(app, |controller| controller.bind(parsed).map(|_| ()))
 }
 
 #[cfg(test)]
@@ -3025,6 +3346,15 @@ mod tests {
     }
 
     #[test]
+    fn default_shortcut_applies_only_when_no_value_was_saved() {
+        assert_eq!(resolve_saved_shortcut(None), "Ctrl+Alt+D");
+        for saved in ["Alt+Shift+Space", "Ctrl+Shift+Enter", ""] {
+            assert_eq!(resolve_saved_shortcut(Some(saved.to_string())), saved);
+        }
+        assert_eq!(parse_optional_shortcut("").unwrap(), None);
+    }
+
+    #[test]
     fn parses_standard_global_shortcuts() {
         let parsed = parse_shortcut("Alt+Shift+Space").unwrap();
         assert!(parsed.alt);
@@ -3032,15 +3362,21 @@ mod tests {
         assert!(!parsed.ctrl);
         assert_eq!(parsed.vk, 0x20);
 
-        let alt_k = parse_shortcut("Ctrl+Alt+D").unwrap();
-        assert!(alt_k.ctrl);
-        assert!(alt_k.alt);
-        assert_eq!(alt_k.vk, u32::from(b'D'));
+        let default = parse_shortcut(DEFAULT_SHORTCUT).unwrap();
+        assert!(default.ctrl);
+        assert!(default.alt);
+        assert_eq!(default.vk, u32::from(b'D'));
+        assert_eq!(parse_shortcut("Shift+Tab").unwrap().vk, 0x09);
+        assert_eq!(parse_shortcut("Ctrl+Enter").unwrap().vk, 0x0D);
+        assert_eq!(parse_shortcut("Alt+5").unwrap().vk, u32::from(b'5'));
+        assert!(!parse_shortcut("Alt+F11").unwrap().is_reserved());
+        assert!(parse_shortcut("Alt+F12").unwrap().is_reserved());
     }
 
     #[test]
     fn rejects_invalid_shortcuts() {
         assert!(parse_shortcut("Space").is_err());
+        assert!(parse_shortcut("Tab").is_err());
         assert!(parse_shortcut("Alt+Shift").is_err());
         assert!(parse_shortcut("Alt+A+B").is_err());
     }
@@ -3362,16 +3698,5 @@ mod tests {
         assert_eq!(wide_board, (276, 96, 1000, 620));
         let back_today = simulate_view_switch(&mut anchor, wide_board, 332, 480, work, false, "none");
         assert_eq!(back_today, today_l);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn hotkey_controller_immediate_bind_never_deadlocks_on_startup() {
-        for _ in 0..30 {
-            let controller = HotkeyController::start_with_callback(|| {});
-            controller
-                .bind("")
-                .expect("immediate bind after HotkeyController::start must succeed");
-        }
     }
 }

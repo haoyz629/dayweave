@@ -75,6 +75,7 @@ function fixture(mode) {
   }
   if (mode === 'trash') state.snap.trash=[{...task,id:'trash-a',deletedAt:day},{...task,id:'trash-b',deletedAt:day}];
   if (mode === 'consistency') {
+    state.floating = {visible:true, shortcut:'Alt+Shift+Space'};
     state.snap.tags = [{id:'work',name:'work',color:'blue'}, {id:'shop',name:'workshop',color:'rose'}];
     state.snap.drafts = [{...task,id:'tagged-draft',title:'Tagged draft',mode:'pool',tagId:'work'}];
     state.snap.tasks.push(...['Timeline drop','Mini calendar drop','Month drop'].map(title=>({...task,id:title,title,mode:'pool',startMin:0,duration:45})));
@@ -122,10 +123,19 @@ function fixture(mode) {
   window.__TAURI_INTERNALS__ = {metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}},transformCallback:cb=>ls.push(cb),unregisterCallback:()=>{},invoke:async(cmd,args)=>{
     calls.push({cmd,args:structuredClone(args)});
     if(state.fail.has(cmd)) throw 'audit injected SQLite write failure';
-    if(state.defer.has(cmd)) await new Promise(resolve=>state.pending.push({cmd,args,resolve}));
+    if (state.defer.has(cmd)) {
+      const reply = await new Promise((resolve,reject)=>state.pending.push({cmd,args,resolve,reject}));
+      if (cmd === 'check_floating_shortcut') return reply;
+    }
     switch(cmd) {
       case 'get_workspace_snapshot': return structuredClone(state.snap);
-      case 'get_floating_state': return mode === 'subtasks' ? (state.floating ??= {theme:'dark', view:'today', locked:false}) : null;
+      case 'get_floating_state':
+        if (mode === 'subtasks') return (state.floating ??= {theme:'dark', view:'today', locked:false});
+        return mode === 'consistency' ? structuredClone(state.floating) : null;
+      case 'check_floating_shortcut': return args.shortcut === state.floating?.shortcut ? 'active' : 'available';
+      case 'set_floating_shortcut':
+        state.floating = {...state.floating, shortcut:args.shortcut};
+        return structuredClone(state.floating);
       case 'set_floating_locked':
         state.floating = {...(state.floating ?? {theme:'dark', view:'today'}), locked: Boolean(args.locked)};
         return structuredClone(state.floating);
@@ -221,6 +231,360 @@ function fixture(mode) {
   }};
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {unregisterListener:()=>{}};
 }
+async function testFloatingShortcuts({rpc,js,evaluate,wait,press,byText,pointerByText,defer,log}) {
+  const row = '.dw-shortcut-setting';
+  const panel = `${row} .dw-shortcut-editor`;
+  const input = `${panel} input[aria-label="录入快捷键"]`;
+  const trigger = `${row} .dw-shortcut-trigger`;
+  const toggle = `${row} [role=switch][aria-label="启用全局呼出与快录快捷键"]`;
+  const resetBtn = `${row} .dw-shortcut-reset-btn`;
+  const check = 'check_floating_shortcut';
+  const set = 'set_floating_shortcut';
+  const saved = 'Alt+Shift+Space';
+  const normalized = 'Ctrl+Alt+Shift+Win+F11';
+  const waiting = '正在检测…';
+  const available = 'Windows 当前可注册';
+  const occupied = '该快捷键已被占用，请换一组。';
+  const invalid = '请按至少一个修饰键和一个受支持的主键。';
+  const query = selector => `document.querySelector(${JSON.stringify(selector)})`;
+  const hasText = (selector,text) => `${query(selector)}?.innerText.includes(${JSON.stringify(text)})`;
+  const status = text => wait(hasText(panel,text));
+  const preview = value => wait(`${query(input)}?.value === ${JSON.stringify(value)}`);
+  const displayed = chord => wait(
+    chord
+      ? `${query(trigger)}?.getAttribute('aria-label')?.includes(${JSON.stringify(chord)}) && [...document.querySelectorAll(${JSON.stringify(`${trigger} .dw-shortcut-keycap`)})].map(el=>el.textContent.trim()).join('+') === ${JSON.stringify(chord)}`
+      : `${query(trigger)}?.innerText.includes('已关闭') && ${query(toggle)}?.getAttribute('aria-checked') === 'false'`
+  );
+  const button = label => pointerByText(`${panel} button`,label);
+  const saveButton = `[...document.querySelectorAll(${JSON.stringify(`${panel} button`)})].find(b=>b.textContent.includes('保存'))`;
+  const saveBlocked = `(${saveButton}?.disabled || ${saveButton}?.getAttribute('aria-disabled') === 'true')`;
+  const calls = cmd => js(c=>audit.calls.filter(x=>x.cmd===c).map(x=>x.args),cmd);
+  const pending = (cmd,shortcut) => wait(`audit.pending.some(p=>p.cmd===${JSON.stringify(cmd)} && p.args.shortcut===${JSON.stringify(shortcut)})`);
+  const settle = (cmd,shortcut,reply,reject=false) => js((c,s,r,failed)=>{
+    const index = audit.pending.findIndex(p=>p.cmd===c && p.args.shortcut===s);
+    if (index < 0) throw Error(`No pending ${c} for ${s}`);
+    const [request] = audit.pending.splice(index,1);
+    if (failed) request.reject(r); else request.resolve(r);
+  },cmd,shortcut,reply,reject);
+  const paint = () => evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+  const focused = `document.activeElement.matches(${JSON.stringify(input)})`;
+  const pointerOn = async selector => {
+    const {x,y} = await js(s=>{
+      const el = document.querySelector(s);
+      el.scrollIntoView({block:'center'});
+      const r = el.getBoundingClientRect();
+      return {x:r.x+r.width/2,y:r.y+r.height/2};
+    },selector);
+    await rpc('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});
+    await rpc('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1});
+  };
+  const open = async () => {
+    await pointerOn(trigger);
+    await wait(focused);
+    assert.equal(await evaluate(`${query(input)}.readOnly`),true);
+  };
+  const closed = () => wait(`!${query(panel)} && document.activeElement === ${query(trigger)}`);
+  const stroke = async (key,modifiers=0,autoRepeat=false) => {
+    // CDP modifier bits: Alt=1, Ctrl=2, Meta=4, Shift=8.
+    const code = key === ' ' ? 'Space' : key.length === 1 ? `Key${key.toUpperCase()}` : key;
+    const windowsVirtualKeyCode = {Tab:9,' ':32,F11:122,F12:123}[key] ?? key.toUpperCase().charCodeAt(0);
+    await rpc('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode,modifiers,autoRepeat});
+    await rpc('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode,modifiers});
+  };
+
+  await displayed(saved);
+  assert.equal(await evaluate(`Boolean(${query(`${row} [role=combobox]`)})`),false,'redundant preset combobox should be removed');
+  assert.equal(await evaluate(`Boolean(${query(resetBtn)})`),true,'non-default saved shortcut should expose reset-to-default');
+  await open();
+  await press('Tab');
+  assert.equal(await evaluate(`!(${focused}) && !!document.activeElement.closest(${JSON.stringify(panel)})`),true,
+    'bare Tab must navigate to another editor control, not record a shortcut');
+  await press('Tab',8);
+  await wait(focused);
+  await stroke('a');
+  await status(invalid);
+  await wait(saveBlocked);
+  await evaluate(`${saveButton}.click()`);
+  assert.deepEqual(await calls(check),[],'bare Tab and unmodified letters must not probe');
+  assert.deepEqual(await calls(set),[],'invalid candidate must not write');
+
+  await stroke(' ',9);
+  await preview(saved);
+  await paint();
+  assert.equal(await evaluate(saveBlocked),true,'unchanged binding must not be savable');
+  const initialChecks = await calls(check);
+  assert.ok(initialChecks.length === 0 || (initialChecks.length === 1 && initialChecks[0].shortcut === saved));
+
+  await defer(check);
+  await stroke('F11',2);
+  await preview('Ctrl+F11');
+  await pending(check,'Ctrl+F11');
+  await status(waiting);
+  await wait(saveBlocked);
+  await evaluate(`${saveButton}.click()`);
+  assert.deepEqual(await calls(set),[],'pending detection must block writes');
+  await stroke('Tab',2);
+  await preview('Ctrl+Tab');
+  await wait(focused);
+  await pending(check,'Ctrl+Tab');
+  await settle(check,'Ctrl+Tab','occupied');
+  await status(occupied);
+  await settle(check,'Ctrl+F11','available');
+  await paint();
+  assert.equal(await evaluate(`${hasText(panel,occupied)} && ${query(input)}.value==='Ctrl+Tab' && ${saveBlocked}`),true,
+    'older available response must not unblock the newer occupied candidate');
+
+  await stroke('k',1);
+  await pending(check,'Alt+K');
+  await settle(check,'Alt+K','reserved');
+  await status('Windows 不允许注册此快捷键，请换一组。');
+  await wait(saveBlocked);
+
+  await stroke('u',2);
+  await pending(check,'Ctrl+U');
+  await settle(check,'Ctrl+U','unsupported');
+  await wait(`!${hasText(panel,waiting)}`);
+  assert.equal(await evaluate(`!${hasText(panel,available)} && ${saveBlocked}`),true,
+    'unsupported environments must not claim that Windows can register the shortcut');
+
+  await stroke('F11',15);
+  await preview(normalized);
+  await pending(check,normalized);
+  const probeError = 'audit: shortcut detection failed';
+  await settle(check,normalized,probeError,true);
+  await status('暂无法检测，请重试。');
+  assert.equal(await evaluate(hasText(panel,probeError)),false,'show a retry instruction rather than a raw detection exception');
+  assert.equal(await evaluate(hasText(panel,'重试检测')),false,'retry button must not be rendered');
+  await wait(saveBlocked);
+  await js(s=>document.querySelector(s).focus(),input);
+  await stroke('F11',15);
+  await pending(check,normalized);
+  await status(waiting);
+  await settle(check,normalized,'available');
+  await status(available);
+  await wait(`!${saveBlocked}`);
+  await js(s=>document.querySelector(s).focus(),input);
+  await stroke('q',2,true);
+  await paint();
+  assert.equal(await evaluate(`${query(input)}.value`),normalized,'auto-repeat must leave the candidate unchanged');
+  await stroke('F12',2);
+  await status(invalid);
+  await wait(saveBlocked);
+  await evaluate(`${saveButton}.click()`);
+  assert.deepEqual(await calls(set),[],'F12 must block save even after an available candidate');
+
+  await stroke('h',2);
+  await pending(check,'Ctrl+H');
+  await button('取消');
+  await closed();
+  await open();
+  // Recording the same candidate again must not make the canceled probe current.
+  await stroke('h',2);
+  await wait(`audit.pending.filter(p=>p.cmd===${JSON.stringify(check)} && p.args.shortcut==='Ctrl+H').length===2`);
+  await settle(check,'Ctrl+H','occupied');
+  await paint();
+  assert.equal(await evaluate(`${hasText(panel,waiting)} && !${hasText(panel,occupied)} && ${query(input)}.value==='Ctrl+H' && ${saveBlocked}`),true,
+    'reply after cancellation must not affect a new recording');
+  assert.deepEqual(await calls(set),[],'cancel must not write');
+  await settle(check,'Ctrl+H','available');
+  await status(available);
+  await wait(`!${saveBlocked}`);
+  await defer(set);
+  await evaluate(`{const b=${saveButton}; b.click(); b.click();}`);
+  await pending(set,'Ctrl+H');
+  await wait(saveBlocked);
+  await evaluate(`${saveButton}.click()`);
+  assert.deepEqual(await calls(set),[{shortcut:'Ctrl+H'}],'duplicate saves during apply must send only one IPC');
+  const applyError = 'audit: hotkey became occupied after probing';
+  await settle(set,'Ctrl+H',applyError,true);
+  await status(applyError);
+  await preview('Ctrl+H');
+  await displayed(saved);
+  assert.equal(await evaluate('audit.floating.shortcut'),saved,'failed registration must retain the stored binding');
+
+  await js((c,s)=>{audit.defer.delete(c);audit.defer.delete(s);},check,set);
+  await js(s=>document.querySelector(s).focus(),input);
+  await stroke('j',2);
+  await status(available);
+  await wait(`!${saveBlocked}`);
+  await button('保存');
+  await wait(`!${query(panel)} && audit.floating.shortcut==='Ctrl+J'`);
+  await displayed('Ctrl+J');
+  assert.deepEqual(await calls(check),[...initialChecks,
+    ...['Ctrl+F11','Ctrl+Tab','Alt+K','Ctrl+U',normalized,normalized,'Ctrl+H','Ctrl+H','Ctrl+J'].map(shortcut=>({shortcut})),
+  ]);
+
+  await pointerOn(resetBtn);
+  await wait(`audit.floating.shortcut==='Ctrl+Alt+D'`);
+  await displayed('Ctrl+Alt+D');
+  assert.equal(await evaluate(`Boolean(${query(resetBtn)})`),false,'reset button hides once default shortcut is active');
+  assert.equal(await evaluate(`${hasText(trigger,'默认')}`),true,'default shortcut shows subtle default badge');
+
+  await pointerOn(toggle);
+  await wait(`audit.floating.shortcut===''`);
+  await displayed('');
+  await pointerOn(toggle);
+  await wait(`audit.floating.shortcut==='Ctrl+Alt+D'`);
+  await displayed('Ctrl+Alt+D');
+
+  // Verify Windows IME Ctrl+Space (key="Process", code="Space", vk=229) is still recorded instead of staying stuck on held Ctrl.
+  await open();
+  await rpc('Input.dispatchKeyEvent',{type:'keyDown',key:'Control',code:'ControlLeft',windowsVirtualKeyCode:17,modifiers:2});
+  await rpc('Input.dispatchKeyEvent',{type:'keyDown',key:'Process',code:'Space',windowsVirtualKeyCode:229,modifiers:2});
+  await rpc('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space',windowsVirtualKeyCode:32,modifiers:2});
+  await rpc('Input.dispatchKeyEvent',{type:'keyUp',key:'Control',code:'ControlLeft',windowsVirtualKeyCode:17,modifiers:0});
+  await preview('Ctrl+Space');
+  await status(available);
+  await press('Escape');
+  await closed();
+
+  // Some IMEs expose Space only on release, or strip the modifier flags from the Process event.
+  for (const processCode of ['Space','Unidentified',null]) {
+    await open();
+    const before = (await calls(check)).length;
+    await rpc('Input.dispatchKeyEvent',{type:'keyDown',key:'Control',code:'ControlLeft',windowsVirtualKeyCode:17,modifiers:2});
+    if (processCode) {
+      await rpc('Input.dispatchKeyEvent',{type:'keyDown',key:'Process',code:processCode,windowsVirtualKeyCode:229,modifiers:processCode==='Space'?0:2});
+      if (processCode==='Space') await preview('Ctrl+Space');
+    }
+    await rpc('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space',windowsVirtualKeyCode:32,modifiers:2});
+    await rpc('Input.dispatchKeyEvent',{type:'keyUp',key:'Control',code:'ControlLeft',windowsVirtualKeyCode:17,modifiers:0});
+    await preview('Ctrl+Space');
+    await status(available);
+    assert.deepEqual((await calls(check)).slice(before),[{shortcut:'Ctrl+Space'}],'each Ctrl+Space gesture must trigger exactly one probe');
+    await press('Escape');
+    await closed();
+  }
+
+  // Verify focus-steal interception hint (e.g. Win+Space handled by OS/other app) and zero-trigger click composer.
+  await open();
+  await rpc('Input.dispatchKeyEvent',{type:'keyDown',key:'Meta',code:'MetaLeft',windowsVirtualKeyCode:91,modifiers:4});
+  await evaluate(`window.dispatchEvent(new Event('blur'))`);
+  await status('按住 Win 时失焦');
+  await defer(check);
+  await button('改用点选组合');
+  const keySelect = `${panel} [role=combobox][aria-label="选择主键"]`;
+  const keyOptions = `[role=listbox][aria-label="选择主键"] [role=option]`;
+  await wait(`${query(`${panel} .dw-shortcut-mod-btn.is-active`)}?.textContent.trim()==='Win' && Boolean(${query(keySelect)})`);
+  const editorHeightIdle = await js(p=>Math.round(document.querySelector(p).getBoundingClientRect().height),panel);
+  // Esc closes the main-key listbox without closing the shortcut editor.
+  await pointerOn(keySelect);
+  await wait(query(keyOptions));
+  await press('Escape');
+  await wait(`!${query(keyOptions)} && Boolean(${query(panel)})`);
+  await pointerOn(keySelect);
+  await wait(query(keyOptions));
+  await pointerByText(keyOptions,'Space（空格）');
+  await pending(check,'Win+Space');
+  const editorHeightChecking = await js(p=>Math.round(document.querySelector(p).getBoundingClientRect().height),panel);
+  await settle(check,'Win+Space','occupied');
+  await status(occupied);
+  await wait(saveBlocked);
+  // Status pill sits inside the top header above the input bar, with no retry button and zero height jump.
+  const placement = await js(p=>{
+    const ed = document.querySelector(p);
+    const head = ed.querySelector('.dw-shortcut-editor-head');
+    const bar = ed.querySelector('.dw-shortcut-editor-bar');
+    const fb = ed.querySelector('.dw-shortcut-feedback');
+    return {
+      inHeader: Boolean(head && fb && head.contains(fb)),
+      aboveBar: Boolean(fb && bar && fb.getBoundingClientRect().bottom <= bar.getBoundingClientRect().top + 1),
+      hasRetryBtn: ed.innerText.includes('重试检测'),
+      hasOldFooterCopy: ed.innerText.includes('会直接截获按键') || ed.innerText.includes('点选组合不会触发其他窗口'),
+      editorHeight: Math.round(ed.getBoundingClientRect().height),
+    };
+  },panel);
+  assert.deepEqual(placement,{inHeader:true,aboveBar:true,hasRetryBtn:false,hasOldFooterCopy:false,editorHeight:editorHeightIdle},
+    'status pill must stay in editor header above action bar with zero height shift and no retry button');
+  assert.equal(editorHeightChecking,editorHeightIdle,'checking state must not change editor height');
+  // An occupied picker candidate must not remain in the recorder or block the next keystroke.
+  await button('按键录入');
+  await wait(focused);
+  await preview('');
+  assert.equal(await evaluate(hasText(panel,occupied)),false);
+  await stroke('g',2);
+  await pending(check,'Ctrl+G');
+  await button('点选组合');
+  await wait(query(keySelect));
+  await button('按键录入');
+  await wait(focused);
+  await preview('');
+  await settle(check,'Ctrl+G','occupied');
+  await paint();
+  assert.equal(await evaluate(hasText(panel,occupied)),false,'a discarded probe must not restore the occupied state');
+  await stroke('k',3);
+  await preview('Ctrl+Alt+K');
+  await pending(check,'Ctrl+Alt+K');
+  await settle(check,'Ctrl+Alt+K','available');
+  await status(available);
+  await button('点选组合');
+  await wait(`${query(keySelect)}?.textContent.trim()==='K'`);
+  await js(c=>audit.defer.delete(c),check);
+  await wait(`!${saveBlocked}`);
+  await button('保存');
+  await wait(`!${query(panel)} && audit.floating.shortcut==='Ctrl+Alt+K'`);
+  await displayed('Ctrl+Alt+K');
+  await pointerOn(resetBtn);
+  await wait(`audit.floating.shortcut==='Ctrl+Alt+D'`);
+  await displayed('Ctrl+Alt+D');
+
+  // The consistency suite starts at the app's 960×640 minimum. Use a long chord to exercise wrapping.
+  const themeButtons = '.dw-theme-seg button';
+  const originalTheme = await js(s=>document.querySelector(`${s}[aria-pressed=true]`).textContent.trim(),themeButtons);
+  for (const [theme,label] of [['light','浅色'],['dark','暗色']]) {
+    await byText(themeButtons,label);
+    await wait(`document.documentElement.dataset.theme===${JSON.stringify(theme)} && document.querySelector('${themeButtons}[aria-pressed=true]')?.textContent.trim()===${JSON.stringify(label)}`);
+    await open();
+    await stroke('F11',15);
+    await preview(normalized);
+    await status(available);
+    const geometry = await js((r,p,tr,sw,i)=>{
+      const row = document.querySelector(r), panel = document.querySelector(p), input = document.querySelector(i);
+      const controls = [document.querySelector(tr),document.querySelector(sw),input,...panel.querySelectorAll('button')];
+      const rects = controls.map(el=>el.getBoundingClientRect());
+      const outer = row.getBoundingClientRect(), editor = panel.getBoundingClientRect();
+      const inside = (a,b) => a.width > 0 && a.height > 0 && a.left >= b.left - 1 && a.right <= b.right + 1 && a.top >= b.top - 1 && a.bottom <= b.bottom + 1;
+      const overlaps = (a,b) => Math.min(a.right,b.right) - Math.max(a.left,b.left) > 1 && Math.min(a.bottom,b.bottom) - Math.max(a.top,b.top) > 1;
+      const x = (rects[2].left+rects[2].right)/2, y = (rects[2].top+rects[2].bottom)/2;
+      const keycaps = [...panel.querySelectorAll('.dw-shortcut-keycap')].map(el=>el.textContent.trim()).join('+');
+      return {
+        width: innerWidth,
+        keycaps,
+        inRow: outer.left >= -1 && outer.right <= innerWidth + 1 && rects.every(rect=>inside(rect,outer)),
+        inEditor: inside(editor,outer) && rects.slice(2).every(rect=>inside(rect,editor)),
+        noOverlap: rects.every((a,index)=>rects.slice(index+1).every(b=>!overlaps(a,b))),
+        noHorizontalOverflow: [row,panel].every(el=>el.scrollWidth <= el.clientWidth + 1),
+        focusedAndVisible: document.activeElement === input && document.elementFromPoint(x,y) === input,
+      };
+    },row,panel,trigger,toggle,input);
+    assert.deepEqual(geometry,{width:960,keycaps:normalized,inRow:true,inEditor:true,noOverlap:true,noHorizontalOverflow:true,focusedAndVisible:true},`${theme} shortcut controls must fit and be usable at minimum width`);
+    await button('点选组合');
+    await wait(query(keySelect));
+    const pickGeometry = await js((r,p,tr,sw)=>{
+      const row = document.querySelector(r), panel = document.querySelector(p);
+      const controls = [document.querySelector(tr),document.querySelector(sw),...panel.querySelectorAll('button')];
+      const rects = controls.map(el=>el.getBoundingClientRect());
+      const outer = row.getBoundingClientRect(), editor = panel.getBoundingClientRect();
+      const inside = (a,b) => a.width > 0 && a.height > 0 && a.left >= b.left - 1 && a.right <= b.right + 1 && a.top >= b.top - 1 && a.bottom <= b.bottom + 1;
+      const overlaps = (a,b) => Math.min(a.right,b.right) - Math.max(a.left,b.left) > 1 && Math.min(a.bottom,b.bottom) - Math.max(a.top,b.top) > 1;
+      return {
+        width: innerWidth,
+        inRow: outer.left >= -1 && outer.right <= innerWidth + 1 && rects.every(rect=>inside(rect,outer)),
+        inEditor: inside(editor,outer) && rects.slice(2).every(rect=>inside(rect,editor)),
+        noOverlap: rects.every((a,index)=>rects.slice(index+1).every(b=>!overlaps(a,b))),
+        noHorizontalOverflow: [row,panel].every(el=>el.scrollWidth <= el.clientWidth + 1),
+      };
+    },row,panel,trigger,toggle);
+    assert.deepEqual(pickGeometry,{width:960,inRow:true,inEditor:true,noOverlap:true,noHorizontalOverflow:true},`${theme} click-composer controls must fit cleanly at minimum width`);
+    await press('Escape');
+    await closed();
+  }
+  await byText(themeButtons,originalTheme);
+  await wait(`document.querySelector('${themeButtons}[aria-pressed=true]')?.textContent.trim()===${JSON.stringify(originalTheme)}`);
+  assert.deepEqual(await calls(set),[{shortcut:'Ctrl+H'},{shortcut:'Ctrl+J'},{shortcut:'Ctrl+Alt+D'},{shortcut:''},{shortcut:'Ctrl+Alt+D'},{shortcut:'Ctrl+Alt+K'},{shortcut:'Ctrl+Alt+D'}]);
+  log('FLOATING_SHORTCUT',{keyboard:true,imeCtrlSpace:true,occupiedPickerToRecorder:true,tabAndEscape:true,staleAndCancelledProbes:true,checkRetry:true,registrationRace:true,duplicateSaveBlocked:true,defaultAndClose:true,interceptHintAndClickCompose:true,minWidthBothThemes:true});
+}
+
 async function run() {
   const {createServer} = await import(pathToFileURL(path.resolve('node_modules/vite/dist/node/index.js')));
   const vite = await createServer({configFile:false,cacheDir:path.join(dir,'vite'),esbuild:{jsx:'automatic'},optimizeDeps:{entries:['index.html']},plugins:[{name:'interaction-fixture',transformIndexHtml:{order:'pre',handler(html){return html.replace('<head>',`<head><script>(${fixture})(${JSON.stringify(mode)})</script>`);}}}],server:{host:'127.0.0.1',port:0,watch:null}});
@@ -808,6 +1172,8 @@ async function run() {
       await wait(`document.querySelector('${lunar}')?.getAttribute('aria-checked') === 'false'`);
       assert.equal(await evaluate('audit.snap.settings["ui.show_lunar"]'),'false');
 
+      await testFloatingShortcuts({rpc,js,evaluate,wait,press,byText,pointerByText,defer,log});
+
       await js(()=>document.querySelector('.dw-quick-detail-btn').focus());
       await press('Enter');
       await wait('document.activeElement?.placeholder?.includes("标题")');
@@ -1056,6 +1422,22 @@ async function run() {
       }), false, 'floating header date must remain untruncated when locked');
       await click('.dw-fl-tools .dw-fl-ico.is-lock');
       await wait('document.querySelector(".dw-fl-tools .dw-fl-ico.is-lock")?.getAttribute("aria-pressed") === "false"');
+      const openMain = 'open_main_window_focus';
+      await press('m',2);
+      assert.equal(await writes(openMain),0,'Ctrl+M must not open the main window from the floating window');
+      assert.equal(await count('.dw-fl-title-btn[data-dw-tip-kbd]'),0);
+      await click('.dw-fl-title-btn');
+      assert.equal(await writes(openMain),1);
+      await js(() => document.querySelector('.dw-fl-head').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})));
+      assert.doesNotMatch(await evaluate('document.querySelector(".dw-fl-ctx-menu").innerText'),/Ctrl\+M/);
+      await byText('.dw-fl-ctx-menu [role=menuitem]','打开今序主窗口');
+      assert.equal(await writes(openMain),2);
+      await click('[data-fl-popover-trigger]');
+      assert.equal(await count('.dw-fl-popover [role=switch]'),3);
+      assert.doesNotMatch(await evaluate('document.querySelector(".dw-fl-popover").innerText'),/Ctrl\+M|移开鼠标自动退回轻透|边缘吸附收起|移开自动收起|固定当前位置/);
+      await click('.dw-fl-pop-footer button');
+      assert.equal(await writes(openMain),3);
+      assert.equal(await count('.dw-fl-popover'),0);
       await rpc('Emulation.setDeviceMetricsOverride',{width:960,height:640,deviceScaleFactor:1,mobile:false});
       assert.equal(await js(() => {
         const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });

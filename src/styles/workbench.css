@@ -337,24 +337,35 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 10px 8px 12px;
+  padding: 8px 10px 8px 14px;
   border-radius: 8px;
-  border: 1px solid var(--ev-bd, #C8DDFD);
-  background: var(--ev-bg, #F0F6FF);
-  box-shadow: inset 3px 0 0 0 var(--ev-bar, #2563EB);
+  border: 1px solid var(--ev-bd, #DCE7FA);
+  background: var(--ev-bg, #F6F9FE);
   cursor: pointer;
   transition: border-color var(--w-dur-fast) var(--w-ease), box-shadow var(--w-dur-fast) var(--w-ease), opacity var(--w-dur-fast) var(--w-ease);
 }
+.dw-woven-item::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--ev-bar, #2563EB);
+  pointer-events: none;
+  z-index: 8;
+}
 .dw-woven-item:hover {
   border-color: var(--ev-bar, #2563EB);
-  box-shadow: inset 3px 0 0 0 var(--ev-bar, #2563EB), var(--w-shadow-xs);
+  box-shadow: var(--w-shadow-xs);
 }
 .dw-woven-item.is-done {
   opacity: 0.68;
 }
 .dw-woven-item.is-selected {
   border-color: var(--w-accent);
-  box-shadow: inset 3px 0 0 0 var(--ev-bar, #2563EB), 0 0 0 1.5px var(--w-woven-selected-ring);
+  box-shadow: 0 0 0 1.5px var(--w-woven-selected-ring);
 }
 .dw-woven-item-main {
   display: flex;
@@ -538,21 +549,33 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 10px 7px 11px;
+  padding: 7px 10px 7px 14px;
   border-radius: 9px;
   border: 1px solid var(--w-card-border);
   background: var(--dw-flex-bg);
-  box-shadow: inset 2.5px 0 0 0 var(--dw-flex-accent, transparent), var(--w-rim-top);
+  box-shadow: var(--w-rim-top);
   cursor: pointer;
   transition: border-color var(--w-dur-fast) var(--w-ease), box-shadow var(--w-dur-fast) var(--w-ease), background var(--w-dur-fast) var(--w-ease);
+}
+.dw-flex-card::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--dw-flex-accent, transparent);
+  pointer-events: none;
+  z-index: 8;
 }
 .dw-flex-card:hover {
   --dw-flex-bg: var(--w-card-hover);
   border-color: var(--w-accent-border);
-  box-shadow: inset 2.5px 0 0 0 var(--dw-flex-accent, transparent), var(--w-shadow-card);
+  box-shadow: var(--w-shadow-card);
 }
 .dw-flex-card.is-selected {
-  box-shadow: inset 2.5px 0 0 0 var(--dw-flex-accent, transparent), 0 0 0 1.5px var(--w-accent);
+  box-shadow: 0 0 0 1.5px var(--w-accent);
 }
 .dw-flex-card-head {
   display: flex;
@@ -1263,26 +1286,45 @@
   background: var(--ev-bg, var(--w-ghost-bg));
   backdrop-filter: blur(8px);
   border: 1.5px dashed var(--ev-bar, var(--w-accent));
-  box-shadow: inset 3px 0 0 0 var(--ev-bar, var(--w-accent)), var(--w-ghost-shadow);
+  box-shadow: var(--w-ghost-shadow);
   pointer-events: none;
   z-index: var(--z-now);
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 10px 6px 12px;
+  padding: 6px 10px 6px 14px;
   font-size: 12px;
   color: var(--ev-ink, var(--w-accent-ink));
   overflow: visible;
   transition: left 120ms var(--w-ease), width 120ms var(--w-ease);
 }
+.dw-grid-ghost::before {
+  content: "";
+  position: absolute;
+  left: 4.5px;
+  top: 4.5px;
+  bottom: 4.5px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--ev-bar, var(--w-accent));
+  pointer-events: none;
+}
 .dw-grid-ghost.is-selecting {
   background: var(--w-ghost-selecting-bg);
-  box-shadow: inset 3px 0 0 0 var(--w-accent), var(--w-ghost-selecting-shadow);
+  box-shadow: var(--w-ghost-selecting-shadow);
+}
+.dw-grid-ghost.is-selecting::before {
+  background: var(--w-accent);
 }
 .dw-grid-ghost.is-compact {
   align-items: center;
-  padding: 0 10px 0 12px;
+  padding: 0 10px 0 13px;
+}
+.dw-grid-ghost.is-compact::before {
+  left: 4px;
+  top: 4px;
+  bottom: 4px;
 }
 .dw-grid-ghost-left {
   display: inline-flex;
@@ -1331,35 +1373,51 @@
   color: var(--w-text-2);
 }
 
-/* Timeline Event Block — Crisp Semantic Border + Seamless 3px Left Stripe */
+/* Timeline Event Block — Soft Low-Saturation Surface + Independent Pill Accent Bar */
 .dw-event-block {
   position: absolute;
   border-radius: 8px;
-  border: 1px solid var(--ev-bd, #C8DDFD);
-  background: var(--ev-bg, #F0F6FF);
-  padding: 4px 10px 4px 12px;
+  border: 1px solid var(--ev-bd, #DCE7FA);
+  background: var(--ev-bg, #F6F9FE);
+  padding: 4px 10px 4px 14px;
   cursor: grab;
-  box-shadow: inset 3px 0 0 0 var(--ev-bar, #2563EB), var(--w-event-shadow);
+  box-shadow: var(--w-event-shadow);
   transition: box-shadow var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease), filter var(--w-dur-fast) var(--w-ease);
   z-index: var(--z-event);
+}
+.dw-event-block::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 5px;
+  bottom: 5px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--ev-bar, #2563EB);
+  pointer-events: none;
 }
 .dw-event-block:active {
   cursor: grabbing;
 }
 .dw-event-block:hover {
   border-color: var(--ev-bar, #2563EB);
-  box-shadow: inset 3px 0 0 0 var(--ev-bar, #2563EB), var(--w-shadow-sm);
+  box-shadow: var(--w-shadow-sm);
   z-index: 15;
 }
 .dw-event-block.is-compact {
-  padding: 2px 10px 2px 12px;
+  padding: 2px 10px 2px 13px;
+}
+.dw-event-block.is-compact::before {
+  left: 4px;
+  top: 4px;
+  bottom: 4px;
 }
 .dw-event-block.is-done {
   opacity: 0.72;
 }
 .dw-event-block.is-selected {
   border-color: var(--w-accent);
-  box-shadow: inset 3px 0 0 0 var(--ev-bar, #2563EB), var(--w-event-selected-ring), var(--w-shadow-sm);
+  box-shadow: var(--w-event-selected-ring), var(--w-shadow-sm);
   z-index: var(--z-event-active);
 }
 .dw-event-block.is-just-woven {
@@ -1368,16 +1426,16 @@
 .dw-event-block.is-pending-reschedule {
   border-style: dashed;
   border-color: var(--w-accent);
-  box-shadow: inset 3px 0 0 0 var(--ev-bar, #2563EB), var(--w-event-pending-ring), var(--w-shadow-sm);
+  box-shadow: var(--w-event-pending-ring), var(--w-shadow-sm);
   z-index: var(--z-event-active);
 }
 
 @keyframes dw-weave-pulse {
   0% {
-    box-shadow: inset 3px 0 0 0 var(--ev-bar, #2563EB), var(--w-event-pulse-ring), var(--w-shadow-sm);
+    box-shadow: var(--w-event-pulse-ring), var(--w-shadow-sm);
   }
   100% {
-    box-shadow: inset 3px 0 0 0 var(--ev-bar, #2563EB), var(--w-event-shadow);
+    box-shadow: var(--w-event-shadow);
   }
 }
 
@@ -1392,38 +1450,43 @@
   container-type: inline-size;
 }
 .dw-event-block.is-dur-30 {
-  padding: 0 10px 0 12px;
+  padding: 0 10px 0 13px;
+}
+.dw-event-block.is-dur-30::before {
+  left: 4px;
+  top: 4px;
+  bottom: 4px;
 }
 .dw-event-block.is-dur-30 .dw-event-inner {
   justify-content: center;
   gap: 0;
 }
 .dw-event-block.is-dur-45 {
-  padding: 3px 10px 3px 12px;
+  padding: 3px 10px 3px 14px;
 }
 .dw-event-block.is-dur-45 .dw-event-inner {
   gap: 2px;
 }
 .dw-event-block.is-dur-60 {
-  padding: 2px 10px 2px 12px;
+  padding: 2px 10px 2px 14px;
 }
 .dw-event-block.is-dur-60 .dw-event-inner {
   gap: 2px;
 }
 .dw-event-block.is-dur-75 {
-  padding: 2px 10px 2px 12px;
+  padding: 2px 10px 2px 14px;
 }
 .dw-event-block.is-dur-75 .dw-event-inner {
   gap: 2px;
 }
 .dw-event-block.is-dur-90 {
-  padding: 4px 10px 4px 12px;
+  padding: 4px 10px 4px 14px;
 }
 .dw-event-block.is-dur-90 .dw-event-inner {
   gap: 3px;
 }
 .dw-event-block.is-dur-120 {
-  padding: 5px 11px 5px 13px;
+  padding: 5px 11px 5px 15px;
 }
 .dw-event-block.is-dur-120 .dw-event-inner {
   gap: 3px;
@@ -2324,14 +2387,14 @@
 }
 
 .dw-month-span-bar {
+  position: relative;
   pointer-events: auto;
   margin: 0 5px;
-  padding: 0 7px 0 9px;
+  padding: 0 7px 0 10px;
   height: 19px;
   border-radius: 4px;
-  border: 1px solid var(--ev-bd, #C8DDFD);
-  background: var(--ev-bg, #F0F6FF);
-  box-shadow: inset 3px 0 0 0 var(--ev-bar, #2563EB);
+  border: 1px solid var(--ev-bd, #DCE7FA);
+  background: var(--ev-bg, #F6F9FE);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2343,6 +2406,17 @@
   overflow: hidden;
   text-align: left;
   transition: border-color var(--w-dur-fast) var(--w-ease), box-shadow var(--w-dur-fast) var(--w-ease), filter var(--w-dur-fast) var(--w-ease);
+}
+.dw-month-span-bar::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  bottom: 3px;
+  width: 2.5px;
+  border-radius: 999px;
+  background: var(--ev-bar, #2563EB);
+  pointer-events: none;
 }
 .dw-month-span-bar.is-done {
   opacity: 0.65;
@@ -2356,6 +2430,9 @@
   border-left: 1px dashed var(--ev-bar, #2563EB);
   box-shadow: none;
 }
+.dw-month-span-bar.is-cont-left::before {
+  display: none;
+}
 .dw-month-span-bar.is-cont-right {
   margin-right: 0;
   border-top-right-radius: 0;
@@ -2365,7 +2442,7 @@
 .dw-month-span-bar:hover,
 .dw-month-span-bar.is-hovered {
   border-color: var(--ev-bar, #2563EB);
-  box-shadow: inset 3px 0 0 0 var(--ev-bar, #2563EB), 0 0 0 1px var(--w-bar-hover-ring), var(--w-shadow-xs);
+  box-shadow: 0 0 0 1px var(--w-bar-hover-ring), var(--w-shadow-xs);
   filter: var(--w-bar-hover-filter);
 }
 .dw-month-span-bar.is-cont-left:hover,
@@ -2376,7 +2453,7 @@
 }
 .dw-month-span-bar.is-selected {
   border-color: var(--w-accent);
-  box-shadow: inset 3px 0 0 0 var(--ev-bar, #2563EB), 0 0 0 1.5px var(--w-bar-selected-ring);
+  box-shadow: 0 0 0 1.5px var(--w-bar-selected-ring);
 }
 .dw-month-span-bar.is-cont-left.is-selected {
   border-color: var(--w-accent);
@@ -2462,14 +2539,14 @@
   min-width: 0;
 }
 .dw-month-item-bar {
+  position: relative;
   width: 100%;
   height: 19px;
   font-size: 11.5px;
-  padding: 0 6px 0 8px;
+  padding: 0 6px 0 9px;
   border-radius: 4px;
-  border: 1px solid var(--ev-bd, #C8DDFD);
-  background: var(--ev-bg, #F0F6FF);
-  box-shadow: inset 2.5px 0 0 0 var(--ev-bar, #2563EB);
+  border: 1px solid var(--ev-bd, #DCE7FA);
+  background: var(--ev-bg, #F6F9FE);
   color: var(--w-text);
   display: flex;
   align-items: center;
@@ -2480,6 +2557,17 @@
   cursor: pointer;
   flex-shrink: 0;
   transition: border-color var(--w-dur-fast) var(--w-ease), filter var(--w-dur-fast) var(--w-ease);
+}
+.dw-month-item-bar::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  bottom: 3px;
+  width: 2.5px;
+  border-radius: 999px;
+  background: var(--ev-bar, #2563EB);
+  pointer-events: none;
 }
 .dw-month-item-bar:hover {
   border-color: var(--ev-bar, #2563EB);
@@ -2506,9 +2594,13 @@
   }
 }
 .dw-month-item-bar.is-subtask {
+  padding-left: 6px;
   border-style: dashed;
   box-shadow: none;
   opacity: 0.9;
+}
+.dw-month-item-bar.is-subtask::before {
+  display: none;
 }
 .dw-month-item-bar.is-done {
   opacity: 0.62;

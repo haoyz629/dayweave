@@ -3,7 +3,7 @@
   <h1>今序 · Dayweave</h1>
   <p><strong>面向 Windows 的本地任务与日程工作台</strong><br />离线可用 · 无需账号 · 本地 SQLite · 浅色 / 暗色双主题</p>
   <p><strong><a href="https://github.com/haoyz629/dayweave/releases">下载 Windows 安装包</a></strong> · <a href="#核心功能">核心功能</a> · <a href="#本地运行">本地运行</a></p>
-  <p>版本 <strong>0.2.10</strong> · Windows 10 / 11（64 位） · Apache-2.0</p>
+  <p>版本 <strong>0.2.11</strong> · Windows 10 / 11（64 位） · Apache-2.0</p>
 </div>
 
 ![浅色日视图](docs/assets/preview-day-timeline.png)
@@ -20,7 +20,8 @@
 
 ### 桌面浮窗
 - 提供**悬浮胶囊、今日轻单、紧凑月历、桌面大月历**四种形态，在桌面直接查看、快录与勾选完成。
-- 支持全局快捷键 `Alt + Shift + Space` 呼出、置顶守护、贴靠桌面（`Win + D` 保留）、贴边收起、位置锁定与透明度调节。
+- 默认用 `Ctrl + Alt + D` 全局呼出并聚焦快录；可在设置中按键录入自定义组合，保存前检测 Windows 当前能否注册，也可关闭全局快捷键。
+- 支持置顶守护、贴靠桌面（`Win + D` 保留）、贴边收起、位置锁定与透明度调节。
 - 主应用与浮窗均支持浅色 / 暗色模式，浮窗可跟随主应用或独立切换。
 
 ![桌面浮窗](docs/assets/preview-floating-widget.png)

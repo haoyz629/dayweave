@@ -274,15 +274,15 @@
   top: -4px;
   z-index: 6;
   height: 30px;
-  padding: 6px 10px 4px 11px;
+  padding: 6px 10px 4px 14px;
   box-sizing: border-box;
   background: var(--dw-flex-bg);
   border-top-left-radius: 8px;
   border-top-right-radius: 8px;
-  box-shadow: 0 -1px 0 0 var(--w-card-border), inset 2.5px 0 0 0 var(--dw-flex-accent, transparent);
+  box-shadow: 0 -1px 0 0 var(--w-card-border);
 }
 .dw-flex-card.is-selected:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-flex-card-head {
-  box-shadow: 0 -1.5px 0 0 var(--w-accent), inset 2.5px 0 0 0 var(--dw-flex-accent, transparent);
+  box-shadow: 0 -1.5px 0 0 var(--w-accent);
 }
 .dw-flex-card:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks {
   width: 100%;
@@ -296,12 +296,11 @@
   z-index: 6;
   width: 100%;
   height: 26px;
-  padding: 2px 10px 4px 31px;
+  padding: 2px 10px 4px 34px;
   box-sizing: border-box;
   border-radius: 0;
   justify-content: flex-start;
   background: var(--dw-flex-bg);
-  box-shadow: inset 2.5px 0 0 0 var(--dw-flex-accent, transparent);
   border-bottom: 1px solid var(--w-border);
   outline-offset: -2px;
   transition: none;
@@ -321,7 +320,7 @@
   background: var(--w-accent-border);
 }
 .dw-flex-card:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-list {
-  padding: 5px 10px 0 31px;
+  padding: 5px 10px 0 34px;
 }
 
 .dw-woven-flex-item:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) {
@@ -332,18 +331,18 @@
   top: 0;
   z-index: 6;
   height: 30px;
-  padding: 7px 10px 3px 12px;
+  padding: 7px 10px 3px 14px;
   box-sizing: border-box;
-  background: var(--ev-bg, #F0F6FF);
+  background: var(--ev-bg, #F6F9FE);
   border-top-left-radius: 7px;
   border-top-right-radius: 7px;
-  box-shadow: 0 -1px 0 0 var(--ev-bd, #C8DDFD), inset 3px 0 0 0 var(--ev-bar, #2563EB);
+  box-shadow: 0 -1px 0 0 var(--ev-bd, #DCE7FA);
 }
 .dw-woven-flex-item.is-selected:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-woven-flex-top {
-  box-shadow: 0 -1px 0 0 var(--w-accent), inset 3px 0 0 0 var(--ev-bar, #2563EB);
+  box-shadow: 0 -1px 0 0 var(--w-accent);
 }
 .dw-woven-flex-item:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-woven-flex-meta-wrap {
-  padding: 0 10px 2px 36px;
+  padding: 0 10px 2px 38px;
 }
 .dw-woven-flex-item:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks {
   width: 100%;
@@ -357,13 +356,12 @@
   z-index: 6;
   width: 100%;
   height: 26px;
-  padding: 2px 10px 4px 36px;
+  padding: 2px 10px 4px 38px;
   box-sizing: border-box;
   border-radius: 0;
   justify-content: flex-start;
-  background: var(--ev-bg, #F0F6FF);
-  box-shadow: inset 3px 0 0 0 var(--ev-bar, #2563EB);
-  border-bottom: 1px solid var(--ev-bd, #C8DDFD);
+  background: var(--ev-bg, #F6F9FE);
+  border-bottom: 1px solid var(--ev-bd, #DCE7FA);
   outline-offset: -2px;
   transition: none;
 }
@@ -376,13 +374,13 @@
   transition: background-color var(--w-dur-fast) var(--w-ease);
 }
 .dw-woven-flex-item:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-toggle:hover {
-  background: var(--ev-bg, #F0F6FF);
+  background: var(--ev-bg, #F6F9FE);
 }
 .dw-woven-flex-item:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-toggle:hover .dw-all-task-subtasks-pill {
   background: var(--w-accent-border);
 }
 .dw-woven-flex-item:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-list {
-  padding: 5px 10px 0 36px;
+  padding: 5px 10px 0 38px;
 }
 .dw-all-task-subtask {
   display: inline-flex;
@@ -558,6 +556,567 @@
   font-size: 12px;
   color: var(--w-text-3);
   margin-top: 2px;
+}
+
+.dw-shortcut-setting {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.dw-shortcut-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  min-width: 0;
+}
+
+.dw-shortcut-meta {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.dw-shortcut-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+  flex-shrink: 0;
+}
+
+.dw-shortcut-reset-btn {
+  height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+  color: var(--w-text-2);
+}
+
+.dw-shortcut-trigger {
+  min-height: 32px;
+  max-width: 100%;
+  padding: 4px 10px 4px 7px;
+  border-radius: var(--w-radius-md);
+  border: 1px solid var(--w-border-strong);
+  background: var(--w-btn-ghost-bg);
+  color: var(--w-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  transition:
+    border-color var(--w-dur-fast) var(--w-ease),
+    background-color var(--w-dur-fast) var(--w-ease),
+    box-shadow var(--w-dur-fast) var(--w-ease),
+    color var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-shortcut-trigger:hover:not(:disabled) {
+  border-color: var(--w-accent-border);
+  background: var(--w-btn-ghost-hover);
+}
+
+.dw-shortcut-trigger:hover:not(:disabled) .dw-shortcut-edit-icon,
+.dw-shortcut-trigger.is-editing .dw-shortcut-edit-icon {
+  color: var(--w-accent-ink);
+  opacity: 1;
+}
+
+.dw-shortcut-trigger.is-editing {
+  border-color: var(--w-accent);
+  background: var(--w-accent-soft);
+  box-shadow: 0 0 0 2px var(--w-accent-ring);
+}
+
+.dw-shortcut-trigger.is-off {
+  border-style: dashed;
+  color: var(--w-text-3);
+  padding-left: 10px;
+}
+
+.dw-shortcut-trigger.is-off:hover:not(:disabled) {
+  color: var(--w-text-2);
+}
+
+.dw-shortcut-trigger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.dw-shortcut-off-label {
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.dw-shortcut-default-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--w-radius-pill);
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.dw-shortcut-edit-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--w-text-3);
+  opacity: 0.78;
+  flex-shrink: 0;
+  transition: color var(--w-dur-fast) var(--w-ease), opacity var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.dw-shortcut-key-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.dw-shortcut-plus {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--w-text-3);
+  line-height: 1;
+  user-select: none;
+}
+
+.dw-shortcut-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--w-border-strong);
+  background: var(--w-surface);
+  box-shadow: 0 1px 0 var(--w-border-strong);
+  color: var(--w-text);
+  font-family: var(--w-font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.01em;
+}
+
+.dw-shortcut-keycap.is-holding {
+  border-color: var(--w-accent-border);
+  background: var(--w-accent-soft);
+  box-shadow: none;
+  color: var(--w-accent-ink);
+}
+
+:root[data-theme="dark"] .dw-shortcut-keycap {
+  background: #2C2C2E;
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 0 rgba(0, 0, 0, 0.45);
+  color: #F5F5F7;
+}
+
+:root[data-theme="dark"] .dw-shortcut-keycap.is-holding {
+  background: var(--w-accent-soft);
+  border-color: var(--w-accent-border);
+  box-shadow: none;
+  color: var(--w-accent-ink);
+}
+
+.dw-shortcut-editor {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--w-border);
+  border-radius: var(--w-radius-md);
+  background: var(--w-banner-neutral-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dw-shortcut-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-height: 28px;
+}
+
+.dw-shortcut-status-slot {
+  flex: 1 1 180px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.dw-shortcut-mode-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--w-seg-track-border);
+  background: var(--w-seg-track);
+}
+
+.dw-shortcut-mode-btn {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--w-text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--w-dur-fast) var(--w-ease),
+    border-color var(--w-dur-fast) var(--w-ease),
+    color var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-shortcut-mode-btn:hover:not(:disabled):not(.is-active) {
+  color: var(--w-text);
+  background: var(--w-seg-hover);
+}
+
+.dw-shortcut-mode-btn.is-active {
+  background: var(--w-seg-thumb);
+  border-color: var(--w-seg-thumb-border);
+  color: var(--w-seg-active-text);
+  font-weight: 600;
+}
+
+.dw-shortcut-mode-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.dw-shortcut-editor-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dw-shortcut-picker {
+  flex: 1 1 280px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dw-shortcut-mod-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.dw-shortcut-mod-btn {
+  min-width: 40px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: var(--w-radius-md);
+  border: 1px solid var(--w-border-strong);
+  background: var(--w-input);
+  box-shadow: 0 1px 0 var(--w-border-strong);
+  color: var(--w-text-2);
+  font-family: var(--w-font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    border-color var(--w-dur-fast) var(--w-ease),
+    background-color var(--w-dur-fast) var(--w-ease),
+    color var(--w-dur-fast) var(--w-ease),
+    box-shadow var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-shortcut-mod-btn:hover:not(:disabled):not(.is-active) {
+  border-color: var(--w-accent-border);
+  color: var(--w-text);
+  background: var(--w-surface);
+}
+
+.dw-shortcut-mod-btn.is-active {
+  border-color: var(--w-accent);
+  background: var(--w-accent-soft);
+  box-shadow: 0 0 0 1px var(--w-accent-border);
+  color: var(--w-accent-ink);
+}
+
+.dw-shortcut-mod-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+:root[data-theme="dark"] .dw-shortcut-mod-btn {
+  background: var(--w-input);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 0 rgba(0, 0, 0, 0.45);
+  color: var(--w-text-2);
+}
+
+:root[data-theme="dark"] .dw-shortcut-mod-btn:hover:not(:disabled):not(.is-active) {
+  background: #2C2C2E;
+  border-color: var(--w-accent-border);
+  color: var(--w-text);
+}
+
+:root[data-theme="dark"] .dw-shortcut-mod-btn.is-active {
+  background: var(--w-accent-soft);
+  border-color: var(--w-accent-ink);
+  box-shadow: 0 0 0 1px var(--w-accent-border);
+  color: var(--w-accent-ink);
+}
+
+.dw-shortcut-capture {
+  position: relative;
+  flex: 1 1 230px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 11px;
+  border-radius: var(--w-radius-md);
+  border: 1px solid var(--w-border-strong);
+  background: var(--w-input);
+  display: flex;
+  align-items: center;
+  transition:
+    border-color var(--w-dur-fast) var(--w-ease),
+    box-shadow var(--w-dur-fast) var(--w-ease),
+    background-color var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-shortcut-capture:focus-within {
+  background: var(--w-input-focus);
+  border-color: var(--w-accent);
+  box-shadow: 0 0 0 3px var(--w-accent-ring);
+}
+
+.dw-shortcut-capture.is-available {
+  border-color: var(--w-success-border);
+}
+
+.dw-shortcut-capture.is-available:focus-within {
+  border-color: var(--w-accent);
+}
+
+.dw-shortcut-capture.is-warn {
+  border-color: var(--w-amber-border);
+}
+
+.dw-shortcut-capture.is-error {
+  border-color: var(--w-rose-border);
+}
+
+.dw-shortcut-capture.is-error:focus-within {
+  border-color: var(--w-rose);
+  box-shadow: 0 0 0 3px var(--w-rose-soft);
+}
+
+.dw-shortcut-capture-visual {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.dw-shortcut-capture-input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  outline: none;
+  cursor: pointer;
+}
+
+.dw-shortcut-prompt,
+.dw-shortcut-holding-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--w-text-3);
+  line-height: 1.3;
+}
+
+.dw-shortcut-await {
+  font-size: 12px;
+  color: var(--w-accent-ink);
+  font-weight: 500;
+}
+
+.dw-shortcut-rec-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--w-accent);
+  flex-shrink: 0;
+  opacity: 0.6;
+}
+
+.dw-shortcut-capture:focus-within .dw-shortcut-rec-dot {
+  opacity: 1;
+  animation: dw-shortcut-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes dw-shortcut-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 var(--w-accent-ring);
+  }
+  50% {
+    box-shadow: 0 0 0 4px var(--w-accent-ring);
+  }
+}
+
+.dw-shortcut-capture-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.dw-shortcut-capture-badge.is-checking {
+  color: var(--w-accent-ink);
+}
+
+.dw-shortcut-capture-badge.is-available {
+  color: var(--w-success-text);
+}
+
+.dw-shortcut-capture-badge.is-active {
+  color: var(--w-text-3);
+}
+
+.dw-shortcut-capture-badge.is-warn {
+  color: var(--w-amber-text);
+}
+
+.dw-shortcut-capture-badge.is-error {
+  color: var(--w-rose-text);
+}
+
+.dw-shortcut-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.dw-shortcut-editor-actions .dw-btn-primary,
+.dw-shortcut-editor-actions .dw-btn-ghost {
+  height: 36px;
+}
+
+.dw-shortcut-feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--w-text-2);
+  background: var(--w-subtle);
+  overflow-wrap: anywhere;
+}
+
+.dw-shortcut-feedback.is-empty {
+  display: none;
+}
+
+.dw-shortcut-feedback-text {
+  min-width: 0;
+}
+
+.dw-shortcut-feedback-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.dw-shortcut-feedback.is-checking {
+  color: var(--w-accent-ink);
+  background: var(--w-accent-soft);
+}
+
+.dw-shortcut-feedback.is-available {
+  color: var(--w-success-text);
+  background: var(--w-success-soft);
+}
+
+.dw-shortcut-feedback.is-warn {
+  color: var(--w-amber-text);
+  background: var(--w-amber-soft);
+}
+
+.dw-shortcut-feedback.is-error {
+  color: var(--w-rose-text);
+  background: var(--w-rose-soft);
+}
+
+.dw-shortcut-switch-btn {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.dw-shortcut-esc-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--w-text-3);
+  flex-shrink: 0;
+}
+
+.dw-shortcut-spin {
+  animation: dw-spin 850ms linear infinite;
 }
 
 .dw-app-update {

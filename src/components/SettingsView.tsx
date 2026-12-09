@@ -11,7 +11,6 @@ import {
   setFloatingEdgeSnap,
   setFloatingLaunchOnStart,
   setFloatingLayer,
-  setFloatingShortcut,
   setFloatingTheme,
   setFloatingView,
   setFloatingVisible,
@@ -34,6 +33,7 @@ import { AppUpdateSettings } from "./AppUpdateSettings";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
 import type { ScrollOnlyViewSnapshot } from "../utils/workspaceViewState";
 import { FluentSelect } from "./FluentSelect";
+import { FloatingShortcutSetting } from "./FloatingShortcutSetting";
 import { ThemeModeIcon } from "./ThemeModeIcon";
 
 interface SettingsViewProps {
@@ -575,36 +575,7 @@ export function SettingsView({
               </button>
             </div>
 
-            <div className="dw-settings-row">
-              <div>
-                <div className="dw-settings-row-title">全局呼出与快录快捷键</div>
-                <div className="dw-settings-row-sub">任意应用下按下即可唤出浮窗并聚焦快录（胶囊态自动展开临时快录）</div>
-              </div>
-              <FluentSelect<string>
-                ariaLabel="全局呼出与快录快捷键"
-                style={{ width: 212 }}
-                value={floatingState.shortcut}
-                onChange={async (v) => {
-                  try {
-                    const next = await setFloatingShortcut(v);
-                    onFloatingStateChange(next);
-                    onNotify(v ? `全局快录快捷键已设为 ${v}` : "已关闭全局快录快捷键");
-                  } catch (err) {
-                    onNotify(String(err), true);
-                  }
-                }}
-                options={[
-                  { value: "Alt+Shift+Space", label: "Alt+Shift+Space（推荐）" },
-                  { value: "Alt+K", label: "Alt+K" },
-                  { value: "Ctrl+Alt+D", label: "Ctrl+Alt+D" },
-                  { value: "Ctrl+Shift+Space", label: "Ctrl+Shift+Space" },
-                  { value: "", label: "关闭全局快捷键" },
-                  ...(["Alt+Shift+Space", "Alt+K", "Ctrl+Alt+D", "Ctrl+Shift+Space", ""].includes(floatingState.shortcut)
-                    ? []
-                    : [{ value: floatingState.shortcut, label: floatingState.shortcut }]),
-                ]}
-              />
-            </div>
+            <FloatingShortcutSetting shortcut={floatingState.shortcut} onChange={onFloatingStateChange} onNotify={onNotify} />
               </>
             )}
           </div>

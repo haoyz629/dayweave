@@ -429,6 +429,13 @@ fn set_floating_launch_on_start(
 }
 
 #[tauri::command]
+async fn check_floating_shortcut(app: AppHandle, shortcut: String) -> Result<&'static str, String> {
+    tauri::async_runtime::spawn_blocking(move || floating_window::check_shortcut(&app, &shortcut))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn set_floating_shortcut(app: AppHandle, shortcut: String) -> Result<FloatingStateDto, String> {
     tauri::async_runtime::spawn_blocking(move || floating_window::set_shortcut(&app, &shortcut))
         .await
@@ -485,9 +492,91 @@ fn end_floating_resize(app: AppHandle) -> Result<(), String> {
 
 const KEY_DESKTOP_AUTOSTART: &str = "ui.desktop.autostart";
 #[cfg(windows)]
+const WINDOWS_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
 const INSTALLER_REG_SUBKEY: &str = r"Software\今序\dayweave";
 #[cfg(windows)]
 const INSTALLER_AUTOSTART_VALUE: &str = "AutostartPreference";
+
+fn is_cargo_target_executable(exe_path: &std::path::Path) -> bool {
+    let Some(profile_dir) = exe_path.parent() else {
+        return false;
+    };
+    let Some(profile_name) = profile_dir.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if !profile_name.eq_ignore_ascii_case("debug") && !profile_name.eq_ignore_ascii_case("release") {
+        return false;
+    }
+    let Some(parent) = profile_dir.parent() else {
+        return false;
+    };
+    let candidates = [Some(parent), parent.parent()];
+    candidates.into_iter().flatten().any(|dir| {
+        dir.join("CACHEDIR.TAG").is_file()
+            || (dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("target"))
+                && dir.parent().is_some_and(|root| root.join("Cargo.toml").is_file()))
+    })
+}
+
+#[cfg(any(windows, test))]
+fn format_windows_run_command(exe_path: &std::path::Path) -> String {
+    format!("\"{}\"", exe_path.display())
+}
+
+#[cfg(any(windows, test))]
+fn parse_windows_run_exe_path(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        let inner = rest[..end].trim();
+        return (!inner.is_empty()).then_some(inner);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(idx) = lower.find(".exe") {
+        let end = idx + 4;
+        if end == trimmed.len() || trimmed.as_bytes()[end].is_ascii_whitespace() {
+            return Some(&trimmed[..end]);
+        }
+    }
+    Some(trimmed.split_whitespace().next().unwrap_or(trimmed))
+}
+
+#[cfg(any(windows, test))]
+fn should_update_autostart_command(current_value: &str, expected_exe: &std::path::Path) -> bool {
+    let expected = expected_exe.to_string_lossy();
+    let trimmed = current_value.trim();
+    let is_quoted = trimmed.starts_with('"');
+    let Some(existing_exe) = parse_windows_run_exe_path(current_value) else {
+        return true;
+    };
+    !existing_exe.eq_ignore_ascii_case(expected.as_ref())
+        || (!is_quoted && expected.contains(' '))
+}
+
+#[cfg(windows)]
+fn read_windows_autostart_command() -> Option<String> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey(WINDOWS_RUN_SUBKEY).ok()?;
+    key.get_value::<String, _>(legacy::AUTOSTART_NAME).ok()
+}
+
+#[cfg(windows)]
+fn write_windows_autostart_command(exe_path: &std::path::Path) -> std::io::Result<()> {
+    use winreg::{
+        enums::{HKEY_CURRENT_USER, KEY_SET_VALUE},
+        RegKey,
+    };
+    let key = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(WINDOWS_RUN_SUBKEY, KEY_SET_VALUE)?;
+    key.set_value(legacy::AUTOSTART_NAME, &format_windows_run_command(exe_path))
+}
 
 #[cfg(any(windows, test))]
 fn is_startup_approved_disabled(bytes: &[u8]) -> bool {
@@ -580,6 +669,10 @@ fn persist_autostart_pref(app: &AppHandle, enabled: bool) {
 }
 
 fn reconcile_autostart_on_startup(app: &AppHandle) {
+    let current_exe = std::env::current_exe().ok();
+    if current_exe.as_deref().is_some_and(is_cargo_target_executable) {
+        return;
+    }
     let db_pref = app.try_state::<AppState>().and_then(|state| {
         match state.database.lock().ok()?.get_ui_setting(KEY_DESKTOP_AUTOSTART).ok()?.as_deref() {
             Some("true") => Some(true),
@@ -588,17 +681,33 @@ fn reconcile_autostart_on_startup(app: &AppHandle) {
         }
     });
     let launch = app.autolaunch();
+    let reg_enabled = launch.is_enabled().ok();
+    let task_manager_disabled = read_task_manager_autostart_disabled();
     match decide_autostart_on_startup(
         db_pref,
         read_installer_autostart_pref(),
-        launch.is_enabled().ok(),
-        read_task_manager_autostart_disabled(),
+        reg_enabled,
+        task_manager_disabled,
     ) {
         AutostartStartupAction::NoOp => {}
         AutostartStartupAction::PersistToDb(enabled) => persist_autostart_pref(app, enabled),
         AutostartStartupAction::EnableAndPersist => {
             if launch.enable().is_ok() && launch.is_enabled().unwrap_or(false) {
+                #[cfg(windows)]
+                if let Some(exe) = current_exe.as_deref() {
+                    let _ = write_windows_autostart_command(exe);
+                }
                 persist_autostart_pref(app, true);
+            }
+        }
+    }
+    #[cfg(windows)]
+    if reg_enabled == Some(true) && task_manager_disabled == Some(false) {
+        if let (Some(exe), Some(existing)) =
+            (current_exe.as_deref(), read_windows_autostart_command())
+        {
+            if should_update_autostart_command(&existing, exe) {
+                let _ = write_windows_autostart_command(exe);
             }
         }
     }
@@ -612,17 +721,24 @@ fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
 
 #[tauri::command]
 fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let current_exe = std::env::current_exe().ok();
+    if current_exe.as_deref().is_some_and(is_cargo_target_executable) {
+        return Err("开发构建目录中的程序不能修改开机自启，请从已安装版本中设置".into());
+    }
     if enabled {
         match read_task_manager_autostart_disabled() {
             Some(false) => {}
             Some(true) => return Err("已在 Windows 系统启动项中禁用，请在「系统设置 → 应用 → 启动」或任务管理器中重新启用".into()),
             None => return Err("无法读取 Windows 系统启动项状态，请在系统设置中检查后重试".into()),
         }
-        app.autolaunch().enable()
+        app.autolaunch().enable().map_err(|error| error.to_string())?;
+        #[cfg(windows)]
+        if let Some(exe) = current_exe.as_deref() {
+            write_windows_autostart_command(exe).map_err(|error| error.to_string())?;
+        }
     } else {
-        app.autolaunch().disable()
+        app.autolaunch().disable().map_err(|error| error.to_string())?;
     }
-    .map_err(|error| error.to_string())?;
     let actual = get_autostart_enabled(app.clone())?;
     persist_autostart_pref(&app, actual);
     Ok(actual)
@@ -1155,6 +1271,7 @@ pub fn run() {
             set_floating_appearance,
             set_floating_theme,
             set_floating_launch_on_start,
+            check_floating_shortcut,
             set_floating_shortcut,
             reset_floating_position,
             open_main_window_focus,
@@ -1171,7 +1288,13 @@ pub fn run() {
 
 #[cfg(test)]
 mod autostart_tests {
-    use super::{decide_autostart_on_startup, is_startup_approved_disabled, AutostartStartupAction::*};
+    use std::{fs, path::Path};
+
+    use super::{
+        decide_autostart_on_startup, format_windows_run_command, is_cargo_target_executable,
+        is_startup_approved_disabled, parse_windows_run_exe_path, should_update_autostart_command,
+        AutostartStartupAction::*,
+    };
 
     #[test]
     fn startup_approval_flag_distinguishes_enabled_and_disabled() {
@@ -1203,6 +1326,65 @@ mod autostart_tests {
         ] {
             assert_eq!(decide_autostart_on_startup(db, installer, registered, system_disabled), expected);
         }
+    }
+
+    #[test]
+    fn cargo_target_detection_separates_dev_builds_from_installed_binaries() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let crate_root = dir.path().join("src-tauri");
+        let debug_dir = crate_root.join("target").join("debug");
+        let triple_release_dir = crate_root
+            .join("target")
+            .join("x86_64-pc-windows-msvc")
+            .join("release");
+        let custom_target_debug = dir.path().join("custom-out").join("debug");
+        let install_dir = dir.path().join("Dayweave");
+        let install_debug_like = dir.path().join("Apps").join("debug");
+
+        fs::create_dir_all(&debug_dir).unwrap();
+        fs::create_dir_all(&triple_release_dir).unwrap();
+        fs::create_dir_all(&custom_target_debug).unwrap();
+        fs::create_dir_all(&install_dir).unwrap();
+        fs::create_dir_all(&install_debug_like).unwrap();
+        fs::write(crate_root.join("Cargo.toml"), "[package]\nname = \"dayweave\"\n").unwrap();
+        fs::write(dir.path().join("custom-out").join("CACHEDIR.TAG"), "Signature").unwrap();
+
+        assert!(is_cargo_target_executable(&debug_dir.join("dayweave.exe")));
+        assert!(is_cargo_target_executable(&triple_release_dir.join("dayweave.exe")));
+        assert!(is_cargo_target_executable(&custom_target_debug.join("dayweave.exe")));
+        assert!(!is_cargo_target_executable(&install_dir.join("dayweave.exe")));
+        assert!(!is_cargo_target_executable(&install_debug_like.join("dayweave.exe")));
+    }
+
+    #[test]
+    fn windows_run_command_parsing_and_repair_handles_quotes_spaces_and_dev_paths() {
+        let installed = Path::new(r"D:\dayweave\dayweave.exe");
+        let spaced = Path::new(r"C:\Users\Demo\AppData\Local\今序 · Dayweave\dayweave.exe");
+
+        assert_eq!(format_windows_run_command(installed), r#""D:\dayweave\dayweave.exe""#);
+        assert_eq!(
+            parse_windows_run_exe_path(r#""D:\dayweave\dayweave.exe" "#),
+            Some(r"D:\dayweave\dayweave.exe")
+        );
+        assert_eq!(
+            parse_windows_run_exe_path(r"C:\Users\Demo\AppData\Local\今序 · Dayweave\dayweave.exe "),
+            Some(r"C:\Users\Demo\AppData\Local\今序 · Dayweave\dayweave.exe")
+        );
+
+        assert!(!should_update_autostart_command(r#""D:\dayweave\dayweave.exe" "#, installed));
+        assert!(!should_update_autostart_command(r"d:\dayweave\dayweave.exe ", installed));
+        assert!(should_update_autostart_command(
+            r"D:\codex\workspace\dayweave\src-tauri\target\debug\dayweave.exe ",
+            installed
+        ));
+        assert!(should_update_autostart_command(
+            r"C:\Users\Demo\AppData\Local\今序 · Dayweave\dayweave.exe ",
+            spaced
+        ));
+        assert!(!should_update_autostart_command(
+            r#""C:\Users\Demo\AppData\Local\今序 · Dayweave\dayweave.exe" "#,
+            spaced
+        ));
     }
 }
 

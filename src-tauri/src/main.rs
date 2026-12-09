@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 // The mock updater links Windows dialogs; only this binary has Tauri's Common Controls manifest.
 #[cfg(all(test, windows))]

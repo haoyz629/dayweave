@@ -89,47 +89,47 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
   --fl-alpha: var(--fl-hover-alpha, 0.26);
 }
 
-/* Color accent tokens: Luminous ceramic-frost tints stay clean over any wallpaper */
+/* Color accent tokens: Soft low-saturation tints stay crisp over any wallpaper (Scheme A) */
 .dw-fl-c-blue {
   --fl-dot: #2563EB;
   --fl-ink: #1D4ED8;
-  --fl-card-bg: rgba(240, 246, 255, 0.78);
-  --fl-card-bd: rgba(37, 99, 235, 0.24);
+  --fl-card-bg: rgba(246, 249, 254, 0.88);
+  --fl-card-bd: rgba(37, 99, 235, 0.17);
   --fl-badge-bg: rgba(37, 99, 235, 0.12);
 }
 .dw-fl-c-indigo {
   --fl-dot: #6366F1;
   --fl-ink: #4338CA;
-  --fl-card-bg: rgba(244, 243, 255, 0.78);
-  --fl-card-bd: rgba(99, 102, 241, 0.24);
+  --fl-card-bg: rgba(248, 247, 254, 0.88);
+  --fl-card-bd: rgba(99, 102, 241, 0.17);
   --fl-badge-bg: rgba(99, 102, 241, 0.12);
 }
 .dw-fl-c-emerald {
   --fl-dot: #10B981;
   --fl-ink: #047857;
-  --fl-card-bg: rgba(239, 250, 245, 0.80);
-  --fl-card-bd: rgba(16, 185, 129, 0.28);
+  --fl-card-bg: rgba(244, 251, 248, 0.88);
+  --fl-card-bd: rgba(16, 185, 129, 0.19);
   --fl-badge-bg: rgba(16, 185, 129, 0.13);
 }
 .dw-fl-c-amber {
   --fl-dot: #D97706;
   --fl-ink: #B45309;
-  --fl-card-bg: rgba(254, 249, 236, 0.82);
-  --fl-card-bd: rgba(217, 119, 6, 0.28);
+  --fl-card-bg: rgba(253, 251, 244, 0.90);
+  --fl-card-bd: rgba(217, 119, 6, 0.19);
   --fl-badge-bg: rgba(217, 119, 6, 0.13);
 }
 .dw-fl-c-rose {
   --fl-dot: #E11D48;
   --fl-ink: #BE123C;
-  --fl-card-bg: rgba(255, 243, 245, 0.80);
-  --fl-card-bd: rgba(225, 29, 72, 0.26);
+  --fl-card-bg: rgba(254, 247, 248, 0.88);
+  --fl-card-bd: rgba(225, 29, 72, 0.18);
   --fl-badge-bg: rgba(225, 29, 72, 0.12);
 }
 .dw-fl-c-slate {
   --fl-dot: #64748B;
   --fl-ink: #334155;
-  --fl-card-bg: rgba(244, 246, 249, 0.84);
-  --fl-card-bd: rgba(100, 116, 139, 0.28);
+  --fl-card-bg: rgba(247, 249, 251, 0.90);
+  --fl-card-bd: rgba(100, 116, 139, 0.20);
   --fl-badge-bg: rgba(100, 116, 139, 0.12);
 }
 
@@ -624,6 +624,14 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
   color: #4338CA;
   font-weight: 600;
 }
+.dw-fl-parent-chip {
+  display: inline-block;
+  max-width: 148px;
+  line-height: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .dw-fl-sub-trigger {
   display: inline-flex;
@@ -706,35 +714,107 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
 
 .dw-fl-sub-list {
   margin-top: 6px;
+  margin-inline-start: -28px;
+  padding-inline-start: 8px;
+  border-left: 1.5px solid var(--fl-hairline);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 .dw-fl-sub-item {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 3px 4px 3px 2px;
+  border-radius: 5px;
   font-size: 11.5px;
+  line-height: 1.5;
   color: var(--fl-ink-secondary);
+  transition: background 120ms var(--w-ease);
+}
+.dw-fl-sub-item:hover {
+  background: rgba(255, 255, 255, 0.36);
+}
+.dw-fl-sub-item .dw-subtask-grip {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 18px;
+  color: var(--fl-ink-faint);
+  opacity: 0.72;
+  transition: opacity 120ms var(--w-ease), color 120ms var(--w-ease), background 120ms var(--w-ease);
+}
+.dw-fl-sub-item:hover .dw-subtask-grip,
+.dw-fl-sub-item .dw-subtask-grip:focus-visible,
+.dw-fl-sub-item[data-dragging] .dw-subtask-grip {
+  opacity: 1;
+  color: var(--fl-ink-muted);
+}
+.dw-fl-sub-item .dw-subtask-grip:hover:not([aria-disabled]) {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--w-accent-ink);
 }
 .dw-fl-sub-item label {
+  flex: 1;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   min-width: 0;
-  overflow-wrap: anywhere;
   cursor: pointer;
 }
-.dw-fl-sub-item.is-done span {
+.dw-fl-sub-item .dw-fl-check.is-sm {
+  margin-top: 2.5px;
+}
+.dw-fl-sub-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dw-fl-sub-text {
+  min-width: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.dw-fl-sub-item.is-done .dw-fl-sub-text {
   text-decoration: line-through;
+  text-decoration-color: var(--fl-ink-faint);
   color: var(--fl-ink-muted);
 }
-.dw-fl-sub-item.is-done .dw-fl-sub-completion {
-  flex-basis: 100%;
-  margin-inline-start: 22px;
-  color: var(--fl-ink-muted);
+.dw-fl-sub-completion {
+  font-family: var(--w-font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 10px;
+  line-height: 1.3;
+  color: var(--fl-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   text-decoration: none;
+}
+.dw-fl-sub-item .dw-fl-sub-completion {
+  opacity: 0.86;
+}
+.dw-fl-sub-item .dw-fl-sub-sched {
+  width: 18px;
+  height: 18px;
+  margin-top: 0;
+  border-radius: 4px;
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+  cursor: default;
+}
+.dw-fl-sub-item.is-done .dw-fl-sub-sched {
+  opacity: 0.72;
+}
+.dw-sortable-subtask-row.dw-fl-sub-item[data-dragging] {
+  background: rgba(255, 255, 255, 0.86);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.10), inset 0 0 0 1px var(--w-accent-border);
+}
+.dw-sortable-subtask-row.dw-fl-sub-item[data-dragging][data-moved="true"] {
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.14), inset 0 0 0 1.5px var(--w-accent-border);
 }
 
 .dw-fl-empty {
@@ -801,6 +881,10 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
   padding: 1.5px 5px;
   border-radius: 4px;
   white-space: nowrap;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
 }
 .dw-fl-quick-go {
   height: 22px;
@@ -1379,28 +1463,37 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
 }
 .dw-fl-board-lunar.is-accent { color: var(--w-accent-ink); font-weight: 600; }
 .dw-fl-board-ev {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 4px;
   font-size: 10.5px;
   line-height: 1.25;
-  padding: 2px 5px;
+  padding: 2px 5px 2px 8.5px;
   border-radius: 4px;
-  background: var(--fl-card-bg, rgba(240, 246, 255, 0.80));
-  border: 1px solid var(--fl-card-bd, rgba(37, 99, 235, 0.22));
+  background: var(--fl-card-bg, rgba(246, 249, 254, 0.88));
+  border: 1px solid var(--fl-card-bd, rgba(37, 99, 235, 0.17));
   color: var(--fl-ink-primary);
   min-width: 0;
   overflow: hidden;
   flex-shrink: 0;
+  transition: border-color 130ms var(--w-ease);
 }
-.dw-fl-board-ev.is-done { opacity: 0.52; text-decoration: line-through; }
-.dw-fl-board-ev-dot {
-  width: 4px;
-  height: 4px;
+.dw-fl-board-ev::before {
+  content: "";
+  position: absolute;
+  left: 2.5px;
+  top: 2.5px;
+  bottom: 2.5px;
+  width: 2.5px;
   border-radius: 999px;
   background: var(--fl-dot, #2563EB);
-  flex-shrink: 0;
+  pointer-events: none;
 }
+.dw-fl-board-ev:hover {
+  border-color: var(--fl-dot, #2563EB);
+}
+.dw-fl-board-ev.is-done { opacity: 0.52; text-decoration: line-through; }
 .dw-fl-board-ev-text {
   flex: 1;
   min-width: 0;
@@ -1432,14 +1525,14 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
   z-index: 6;
 }
 .dw-fl-board-span-bar {
+  position: relative;
   pointer-events: auto;
   margin: 0 5px;
-  padding: 0 6px 0 8px;
+  padding: 0 6px 0 9px;
   height: 16px;
   border-radius: 4px;
-  border: 1px solid var(--fl-card-bd, rgba(37, 99, 235, 0.24));
-  background: var(--fl-card-bg, rgba(240, 246, 255, 0.88));
-  box-shadow: inset 3px 0 0 0 var(--fl-dot, #2563EB);
+  border: 1px solid var(--fl-card-bd, rgba(37, 99, 235, 0.17));
+  background: var(--fl-card-bg, rgba(246, 249, 254, 0.88));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1454,6 +1547,17 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
   text-align: left;
   transition: border-color 130ms var(--w-ease), box-shadow 130ms var(--w-ease), filter 130ms var(--w-ease);
 }
+.dw-fl-board-span-bar::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 2.5px;
+  bottom: 2.5px;
+  width: 2.5px;
+  border-radius: 999px;
+  background: var(--fl-dot, #2563EB);
+  pointer-events: none;
+}
 .dw-fl-board-span-bar.is-done {
   opacity: 0.56;
   text-decoration: line-through;
@@ -1466,6 +1570,9 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
   border-left: 1px dashed var(--fl-dot, #2563EB);
   box-shadow: none;
 }
+.dw-fl-board-span-bar.is-cont-left::before {
+  display: none;
+}
 .dw-fl-board-span-bar.is-cont-right {
   margin-right: 0;
   border-top-right-radius: 0;
@@ -1475,7 +1582,7 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
 .dw-fl-board-span-bar:hover,
 .dw-fl-board-span-bar.is-hovered {
   border-color: var(--fl-dot, #2563EB);
-  box-shadow: inset 3px 0 0 0 var(--fl-dot, #2563EB), 0 0 0 1px rgba(37, 99, 235, 0.16);
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.16);
   filter: brightness(0.97);
 }
 .dw-fl-board-span-bar.is-cont-left:hover,
@@ -1880,12 +1987,6 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
   color: var(--fl-ink-primary);
   line-height: 1.35;
 }
-.dw-fl-switch-desc {
-  font-size: 10.5px;
-  color: var(--fl-ink-muted);
-  line-height: 1.38;
-  margin-top: 1px;
-}
 .dw-fl-switch {
   width: 32px;
   height: 17px;
@@ -1915,7 +2016,6 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
 .dw-fl-pop-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   padding-top: 9px;
   border-top: 1px solid var(--fl-hairline);
 }
@@ -1936,10 +2036,6 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
   height: 12px;
 }
 .dw-fl-link-btn:hover { text-decoration: underline; }
-.dw-fl-pop-shortcut {
-  font-size: 10px;
-  color: var(--w-text-3);
-}
 
 /* =========================================================================
    In-flow Slim Status / Undo Bar (Aligned to 12px rail)
@@ -2221,43 +2317,43 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
 .dw-fl-root[data-theme="dark"] .dw-fl-c-blue {
   --fl-dot: #0A84FF;
   --fl-ink: #64B5FF;
-  --fl-card-bg: rgba(21, 37, 56, 0.88);
-  --fl-card-bd: rgba(10, 132, 255, 0.34);
-  --fl-badge-bg: rgba(21, 37, 56, 0.92);
+  --fl-card-bg: rgba(27, 35, 45, 0.88);
+  --fl-card-bd: rgba(10, 132, 255, 0.24);
+  --fl-badge-bg: rgba(27, 35, 45, 0.92);
 }
 .dw-fl-root[data-theme="dark"] .dw-fl-c-indigo {
   --fl-dot: #BF5AF2;
   --fl-ink: #DA8FFF;
-  --fl-card-bg: rgba(41, 26, 51, 0.88);
-  --fl-card-bd: rgba(191, 90, 242, 0.34);
-  --fl-badge-bg: rgba(41, 26, 51, 0.92);
+  --fl-card-bg: rgba(36, 30, 43, 0.88);
+  --fl-card-bd: rgba(191, 90, 242, 0.24);
+  --fl-badge-bg: rgba(36, 30, 43, 0.92);
 }
 .dw-fl-root[data-theme="dark"] .dw-fl-c-emerald {
   --fl-dot: #30D158;
   --fl-ink: #6CE58C;
-  --fl-card-bg: rgba(21, 43, 29, 0.88);
-  --fl-card-bd: rgba(48, 209, 88, 0.32);
-  --fl-badge-bg: rgba(21, 43, 29, 0.92);
+  --fl-card-bg: rgba(26, 38, 32, 0.88);
+  --fl-card-bd: rgba(48, 209, 88, 0.22);
+  --fl-badge-bg: rgba(26, 38, 32, 0.92);
 }
 .dw-fl-root[data-theme="dark"] .dw-fl-c-amber {
   --fl-dot: #FF9F0A;
   --fl-ink: #FFB84D;
-  --fl-card-bg: rgba(46, 34, 18, 0.88);
-  --fl-card-bd: rgba(255, 159, 10, 0.34);
-  --fl-badge-bg: rgba(46, 34, 18, 0.92);
+  --fl-card-bg: rgba(39, 34, 25, 0.88);
+  --fl-card-bd: rgba(255, 159, 10, 0.24);
+  --fl-badge-bg: rgba(39, 34, 25, 0.92);
 }
 .dw-fl-root[data-theme="dark"] .dw-fl-c-rose {
   --fl-dot: #FF375F;
   --fl-ink: #FF6B8A;
-  --fl-card-bg: rgba(48, 23, 30, 0.88);
-  --fl-card-bd: rgba(255, 55, 95, 0.34);
-  --fl-badge-bg: rgba(48, 23, 30, 0.92);
+  --fl-card-bg: rgba(41, 29, 33, 0.88);
+  --fl-card-bd: rgba(255, 55, 95, 0.24);
+  --fl-badge-bg: rgba(41, 29, 33, 0.92);
 }
 .dw-fl-root[data-theme="dark"] .dw-fl-c-slate {
   --fl-dot: #8E8E93;
   --fl-ink: #AEAEB2;
-  --fl-card-bg: rgba(36, 36, 38, 0.90);
-  --fl-card-bd: rgba(255, 255, 255, 0.14);
+  --fl-card-bg: rgba(34, 34, 37, 0.90);
+  --fl-card-bd: rgba(255, 255, 255, 0.11);
   --fl-badge-bg: rgba(44, 44, 46, 0.92);
 }
 
@@ -2406,6 +2502,22 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
   color: var(--w-accent-on);
 }
 
+.dw-fl-root[data-theme="dark"] .dw-fl-sub-item:hover {
+  background: rgba(255, 255, 255, 0.055);
+}
+.dw-fl-root[data-theme="dark"] .dw-fl-sub-item .dw-subtask-grip:hover:not([aria-disabled]) {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--w-accent-ink);
+}
+.dw-fl-root[data-theme="dark"] .dw-sortable-subtask-row.dw-fl-sub-item[data-dragging] {
+  background: rgba(36, 36, 38, 0.94);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.36), inset 0 0 0 1px var(--w-accent-border);
+}
+.dw-fl-root[data-theme="dark"] .dw-sortable-subtask-row.dw-fl-sub-item[data-dragging][data-moved="true"] {
+  background: rgba(44, 44, 46, 0.98);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.48), inset 0 0 0 1.5px var(--w-accent-border);
+}
+
 /* Dark Quick Capture Well (#18181A recessed) & Parse Chips */
 .dw-fl-root[data-theme="dark"] .dw-fl-quick-line {
   background: rgba(24, 24, 26, 0.84);
@@ -2552,7 +2664,7 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
 .dw-fl-root[data-theme="dark"] .dw-fl-board-span-bar:hover,
 .dw-fl-root[data-theme="dark"] .dw-fl-board-span-bar.is-hovered {
   filter: brightness(1.09);
-  box-shadow: inset 3px 0 0 0 var(--fl-dot, #8E8E93), 0 0 0 1px rgba(100, 181, 255, 0.32);
+  box-shadow: 0 0 0 1px rgba(100, 181, 255, 0.32);
 }
 .dw-fl-root[data-theme="dark"] .dw-fl-board-span-bar.is-cont-left:hover,
 .dw-fl-root[data-theme="dark"] .dw-fl-board-span-bar.is-cont-left.is-hovered {

@@ -41,7 +41,7 @@ export const DEFAULT_FLOATING_STATE: FloatingState = {
   edgeSnap: true,
   dockedEdge: "none",
   dockCollapsed: false,
-  shortcut: "Alt+Shift+Space",
+  shortcut: "Ctrl+Alt+D",
   launchOnStart: true,
 };
 

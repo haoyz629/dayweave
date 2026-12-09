@@ -546,96 +546,90 @@ button:focus-visible,
   background: var(--w-scrollbar-thumb-hover);
 }
 
-/* Luminous ceramic-pastel semantic event block tokens (Light) */
+/* Soft low-saturation semantic event block tokens (Light · Scheme A) */
 .ev-blue {
-  --ev-bg: #F0F6FF;
-  --ev-bd: #C8DDFD;
+  --ev-bg: #F6F9FE;
+  --ev-bd: #DCE7FA;
   --ev-bar: #2563EB;
   --ev-ink: #1D4ED8;
   background: var(--ev-bg);
   border-color: var(--ev-bd);
-  border-left-color: var(--ev-bar);
 }
 .ev-indigo {
-  --ev-bg: #F4F3FF;
-  --ev-bd: #D8D5FE;
+  --ev-bg: #F8F7FE;
+  --ev-bd: #E4E2FB;
   --ev-bar: #6366F1;
   --ev-ink: #4338CA;
   background: var(--ev-bg);
   border-color: var(--ev-bd);
-  border-left-color: var(--ev-bar);
 }
 .ev-emerald {
-  --ev-bg: #EFFAF5;
-  --ev-bd: #C2EBD9;
+  --ev-bg: #F4FBF8;
+  --ev-bd: #D4EFE3;
   --ev-bar: #10B981;
   --ev-ink: #047857;
   background: var(--ev-bg);
   border-color: var(--ev-bd);
-  border-left-color: var(--ev-bar);
 }
 .ev-amber {
-  --ev-bg: #FEF9EC;
-  --ev-bd: #F6DDA8;
+  --ev-bg: #FDFBF4;
+  --ev-bd: #F2E4C4;
   --ev-bar: #D97706;
   --ev-ink: #B45309;
   background: var(--ev-bg);
   border-color: var(--ev-bd);
-  border-left-color: var(--ev-bar);
 }
 .ev-rose {
-  --ev-bg: #FFF3F5;
-  --ev-bd: #F9CBD4;
+  --ev-bg: #FEF7F8;
+  --ev-bd: #F6DCE2;
   --ev-bar: #E11D48;
   --ev-ink: #BE123C;
   background: var(--ev-bg);
   border-color: var(--ev-bd);
-  border-left-color: var(--ev-bar);
 }
 .ev-slate {
-  --ev-bg: #F4F6F9;
-  --ev-bd: #D5DCE6;
+  --ev-bg: #F7F9FB;
+  --ev-bd: #E1E6EE;
   --ev-bar: #64748B;
   --ev-ink: #334155;
   background: var(--ev-bg);
   border-color: var(--ev-bd);
-  border-left-color: var(--ev-bar);
 }
 
-/* Dark-calibrated 5-color event block tokens (Apple HIG task fills + soft translucent hairline border) */
+/* Dark-calibrated low-saturation event block tokens (Neutral charcoal-tinted fills · Scheme A) */
 :root[data-theme="dark"] .ev-blue {
-  --ev-bg: #152538;
-  --ev-bd: rgba(10, 132, 255, 0.34);
+  --ev-bg: #1B232D;
+  --ev-bd: rgba(10, 132, 255, 0.24);
   --ev-bar: #0A84FF;
   --ev-ink: #64B5FF;
 }
 :root[data-theme="dark"] .ev-indigo {
-  --ev-bg: #291A33;
-  --ev-bd: rgba(191, 90, 242, 0.34);
+  --ev-bg: #241E2B;
+  --ev-bd: rgba(191, 90, 242, 0.24);
   --ev-bar: #BF5AF2;
   --ev-ink: #DA8FFF;
 }
 :root[data-theme="dark"] .ev-emerald {
-  --ev-bg: #152B1D;
-  --ev-bd: rgba(48, 209, 88, 0.32);
+  --ev-bg: #1A2620;
+  --ev-bd: rgba(48, 209, 88, 0.22);
   --ev-bar: #30D158;
   --ev-ink: #6CE58C;
 }
 :root[data-theme="dark"] .ev-amber {
-  --ev-bg: #2E2212;
-  --ev-bd: rgba(255, 159, 10, 0.34);
+  --ev-bg: #272219;
+  --ev-bd: rgba(255, 159, 10, 0.24);
   --ev-bar: #FF9F0A;
   --ev-ink: #FFB84D;
 }
 :root[data-theme="dark"] .ev-rose {
-  --ev-bg: #30171E;
-  --ev-bd: rgba(255, 55, 95, 0.34);
+  --ev-bg: #291D21;
+  --ev-bd: rgba(255, 55, 95, 0.24);
   --ev-bar: #FF375F;
   --ev-ink: #FF6B8A;
 }
 :root[data-theme="dark"] .ev-slate {
-  --ev-bg: #242426;
-  --ev-bd: rgba(255, 255, 255, 0.12);
+  --ev-bg: #222225;
+  --ev-bd: rgba(255, 255, 255, 0.10);
   --ev-bar: #8E8E93;
   --ev-ink: #AEAEB2;
 }

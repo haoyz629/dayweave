@@ -3,6 +3,7 @@ name = "dayweave"
 version = "0.2.11"
 description = "今序 · Dayweave — Windows 本地优先任务管理"
 authors = ["今序开发者"]
+license = "MIT"
 edition = "2021"
 
 [lib]

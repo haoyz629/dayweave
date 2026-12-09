@@ -2,6 +2,7 @@
   "name": "dayweave",
   "private": true,
   "version": "0.2.11",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",

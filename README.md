@@ -3,7 +3,7 @@
   <h1>今序 · Dayweave</h1>
   <p><strong>面向 Windows 的本地任务与日程工作台</strong><br />离线可用 · 无需账号 · 本地 SQLite · 浅色 / 暗色双主题</p>
   <p><strong><a href="https://github.com/haoyz629/dayweave/releases">下载 Windows 安装包</a></strong> · <a href="#核心功能">核心功能</a> · <a href="#本地运行">本地运行</a></p>
-  <p>版本 <strong>0.2.11</strong> · Windows 10 / 11（64 位） · Apache-2.0</p>
+  <p>版本 <strong>0.2.11</strong> · Windows 10 / 11（64 位） · <a href="LICENSE">MIT License</a></p>
 </div>
 
 ![浅色日视图](docs/assets/preview-day-timeline.png)
@@ -51,4 +51,4 @@ npm run tauri:dev
 ## 致谢与协议
 
 - 感谢 [Linux.do 社区](https://linux.do/)。
-- 本项目基于 [Apache License 2.0](LICENSE) 开源。
+- 本项目采用 [MIT License](LICENSE) 开源。第三方依赖和素材仍适用各自的许可证。

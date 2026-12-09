@@ -10,6 +10,7 @@ import type {
   FloatingState,
   FloatingTheme,
   FloatingView,
+  McpStatus,
   RecurringOccurrence,
   RecurringOccurrenceStateInput,
   RecurringRule,
@@ -1250,6 +1251,13 @@ export async function onFloatingQuickCapture(handler: () => void): Promise<() =>
   return () => {};
 }
 
+export async function onFloatingSurfaceRefresh(handler: () => void): Promise<() => void> {
+  if (isDesktopRuntime()) {
+    return listen("floating-surface-refresh", () => handler());
+  }
+  return () => {};
+}
+
 export interface MainFocusRequestPayload {
   date?: string | null;
   taskId?: string | null;
@@ -1304,4 +1312,111 @@ export async function revealExportedFile(path: string): Promise<void> {
   if (isDesktopRuntime()) {
     await invokeDesktop<void>("reveal_exported_file", { path });
   }
+}
+
+// ---- Local MCP Server ----
+
+const DEV_MCP_KEY = "dayweave_v2_dev_mcp_state";
+const DEFAULT_MCP_PORT = 38471;
+
+function createDevMcpToken(): string {
+  const bytes = new Uint8Array(32);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return `dw_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function readDevMcpStatus(): McpStatus {
+  try {
+    const raw = localStorage.getItem(DEV_MCP_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<McpStatus>;
+      const port =
+        typeof parsed.port === "number" && Number.isInteger(parsed.port) && parsed.port >= 1024 && parsed.port <= 65535
+          ? parsed.port
+          : DEFAULT_MCP_PORT;
+      const enabled = Boolean(parsed.enabled);
+      return {
+        enabled,
+        running: enabled,
+        port,
+        endpointUrl: `http://127.0.0.1:${port}/mcp`,
+        token: typeof parsed.token === "string" ? parsed.token : "",
+        lastError: null,
+      };
+    }
+  } catch {
+    // ignore corrupted dev storage
+  }
+  return {
+    enabled: false,
+    running: false,
+    port: DEFAULT_MCP_PORT,
+    endpointUrl: `http://127.0.0.1:${DEFAULT_MCP_PORT}/mcp`,
+    token: "",
+    lastError: null,
+  };
+}
+
+function writeDevMcpStatus(next: McpStatus): McpStatus {
+  try {
+    localStorage.setItem(DEV_MCP_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
+
+export async function getMcpStatus(): Promise<McpStatus> {
+  if (isDesktopRuntime()) {
+    return invokeDesktop<McpStatus>("get_mcp_status");
+  }
+  return readDevMcpStatus();
+}
+
+export async function setMcpEnabled(enabled: boolean): Promise<McpStatus> {
+  if (isDesktopRuntime()) {
+    return invokeDesktop<McpStatus>("set_mcp_enabled", { enabled });
+  }
+  const current = readDevMcpStatus();
+  const token = enabled ? (current.token || createDevMcpToken()) : current.token;
+  return writeDevMcpStatus({
+    ...current,
+    enabled,
+    running: enabled,
+    token,
+    lastError: null,
+  });
+}
+
+export async function setMcpPort(port: number): Promise<McpStatus> {
+  if (isDesktopRuntime()) {
+    return invokeDesktop<McpStatus>("set_mcp_port", { port });
+  }
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+    throw new Error("端口必须在 1024 至 65535 之间");
+  }
+  const current = readDevMcpStatus();
+  return writeDevMcpStatus({
+    ...current,
+    port,
+    endpointUrl: `http://127.0.0.1:${port}/mcp`,
+    lastError: null,
+  });
+}
+
+export async function regenerateMcpToken(): Promise<McpStatus> {
+  if (isDesktopRuntime()) {
+    return invokeDesktop<McpStatus>("regenerate_mcp_token");
+  }
+  const current = readDevMcpStatus();
+  return writeDevMcpStatus({
+    ...current,
+    token: createDevMcpToken(),
+  });
 }

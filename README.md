@@ -3,7 +3,7 @@
   <h1>今序 · Dayweave</h1>
   <p><strong>面向 Windows 的本地任务与日程工作台</strong><br />离线可用 · 无需账号 · 本地 SQLite · 浅色 / 暗色双主题</p>
   <p><strong><a href="https://github.com/haoyz629/dayweave/releases">下载 Windows 安装包</a></strong> · <a href="#核心功能">核心功能</a> · <a href="#本地运行">本地运行</a></p>
-  <p>版本 <strong>0.2.11</strong> · Windows 10 / 11（64 位） · <a href="LICENSE">MIT License</a></p>
+  <p>版本 <strong>0.2.12</strong> · Windows 10 / 11（64 位） · <a href="LICENSE">MIT License</a></p>
 </div>
 
 ![浅色日视图](docs/assets/preview-day-timeline.png)

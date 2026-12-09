@@ -98,6 +98,7 @@ import type {
   LeavingViewSnapshot,
   RecurringViewSnapshot,
   ScrollOnlyViewSnapshot,
+  SettingsViewSnapshot,
   WorkbenchLeftPanelSnapshot,
   WorkspaceLocationChange,
 } from "./utils/workspaceViewState";
@@ -171,7 +172,7 @@ export default function App() {
   const insightsSnapshotGetterRef = useRef<(() => InsightsViewSnapshot) | null>(null);
   const recurringSnapshotGetterRef = useRef<(() => RecurringViewSnapshot) | null>(null);
   const trashSnapshotGetterRef = useRef<(() => ScrollOnlyViewSnapshot) | null>(null);
-  const settingsSnapshotGetterRef = useRef<(() => ScrollOnlyViewSnapshot) | null>(null);
+  const settingsSnapshotGetterRef = useRef<(() => SettingsViewSnapshot) | null>(null);
   const currentLocation = navigation.entries[navigation.index];
   const { activeModule, calendarView, selectedDate } = currentLocation;
   const captureLeavingSnapshot = useCallback((): LeavingViewSnapshot | null => {
@@ -359,12 +360,14 @@ export default function App() {
       .catch(() => {});
 
     void onReminderActivated((ev) => {
+      const isRecurring = ev.target.blockId.startsWith("ro:");
       if (ev.action === "completed") {
         void refreshWorkspace();
-        showToast("已通过提醒快捷完成任务");
+        showToast(isRecurring ? "已通过提醒快捷完成本次重复事项" : "已通过提醒快捷完成任务");
       } else {
         navigate({ activeModule: "workbench", calendarView: "day", selectedDate: ev.target.date });
-        setSelectedTaskId(ev.target.taskId);
+        setSelectedTaskId(isRecurring ? null : ev.target.taskId);
+        if (isRecurring) flashWovenTask(ev.target.blockId);
       }
     }).then((unlisten) => {
       stopReminder = unlisten;
@@ -406,7 +409,7 @@ export default function App() {
       stopFloating?.();
       stopFocus?.();
     };
-  }, [refreshWorkspace, showToast, navigate]);
+  }, [refreshWorkspace, showToast, navigate, flashWovenTask]);
 
   useEffect(() => {
     setInspectorPreview(null);
@@ -417,6 +420,14 @@ export default function App() {
     () => tasks.find((t) => t.id === selectedTaskId) ?? null,
     [tasks, selectedTaskId],
   );
+
+  useEffect(() => {
+    if (loaded && selectedTaskId && !selectedTask) {
+      setSelectedTaskId(null);
+      setInspectorPreview(null);
+      setPendingInspectorLeave(null);
+    }
+  }, [loaded, selectedTaskId, selectedTask]);
 
   const isInspectorDirty = useMemo(
     () =>

@@ -39,6 +39,11 @@ pub const KEY_WIDTH_MONTH_BOARD: &str = "ui.floating.width_month_board";
 const DOCK_SNAP_THRESHOLD_LOGICAL: f64 = 24.0;
 const DOCK_UNDOCK_OFFSET_LOGICAL: f64 = 32.0;
 const DOCK_PEEK_WIDTH_LOGICAL: f64 = 10.0;
+const DOCK_COLLAPSE_DRIFT_TOLERANCE_PX: i32 = 4;
+const DOCK_WAKE_SUPPRESS_MS: u64 = 350;
+const DOCK_WAKE_CURSOR_MOVE_THRESHOLD_PX: i32 = 2;
+const DISPLAY_RECOVERY_INITIAL_MS: u64 = 40;
+const DISPLAY_RECOVERY_FOLLOWUP_MS: u64 = 350;
 const DOCK_ANIM_DURATION_MS: u64 = 180;
 const DOCK_ANIM_FRAME_MS: u64 = 12;
 const DOCK_HOVER_EXPAND_MS: u64 = 90;
@@ -144,6 +149,13 @@ pub struct ViewResizeAnchor {
     pub origin_y: i32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeCursorGuard {
+    Inactive,
+    PendingAnchor,
+    Anchored(i32, i32),
+}
+
 pub struct FloatingRuntime {
     #[cfg(windows)]
     hotkey_manager: Mutex<Option<win_impl::HotkeyController>>,
@@ -160,6 +172,10 @@ pub struct FloatingRuntime {
     dock_animating: AtomicBool,
     dock_grace_until_ms: AtomicU64,
     dock_watcher_started: AtomicBool,
+    display_off: AtomicBool,
+    dock_wake_suppress_until_ms: AtomicU64,
+    wake_cursor_guard: Mutex<WakeCursorGuard>,
+    display_recovery_gen: AtomicU64,
     main_is_dark: AtomicBool,
 }
 
@@ -181,6 +197,10 @@ impl FloatingRuntime {
             dock_animating: AtomicBool::new(false),
             dock_grace_until_ms: AtomicU64::new(0),
             dock_watcher_started: AtomicBool::new(false),
+            display_off: AtomicBool::new(false),
+            dock_wake_suppress_until_ms: AtomicU64::new(0),
+            wake_cursor_guard: Mutex::new(WakeCursorGuard::Inactive),
+            display_recovery_gen: AtomicU64::new(0),
             main_is_dark: AtomicBool::new(false),
         }
     }
@@ -193,10 +213,88 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn dock_peek_px(scale: f64) -> i32 {
+    (DOCK_PEEK_WIDTH_LOGICAL * scale).round() as i32
+}
+
 fn set_dock_grace(app: &AppHandle, duration_ms: u64) {
     if let Some(rt) = app.try_state::<FloatingRuntime>() {
         rt.dock_grace_until_ms
             .store(now_epoch_ms().saturating_add(duration_ms), Ordering::Relaxed);
+    }
+}
+
+fn arm_wake_expand_suppression(app: &AppHandle) {
+    if let Some(rt) = app.try_state::<FloatingRuntime>() {
+        rt.dock_wake_suppress_until_ms.store(
+            now_epoch_ms().saturating_add(DOCK_WAKE_SUPPRESS_MS),
+            Ordering::SeqCst,
+        );
+        let anchor = get_cursor_pos()
+            .map(|(x, y)| WakeCursorGuard::Anchored(x, y))
+            .unwrap_or(WakeCursorGuard::PendingAnchor);
+        if let Ok(mut guard) = rt.wake_cursor_guard.lock() {
+            *guard = anchor;
+        }
+    }
+}
+
+fn clear_wake_expand_suppression(app: &AppHandle) {
+    if let Some(rt) = app.try_state::<FloatingRuntime>() {
+        rt.dock_wake_suppress_until_ms.store(0, Ordering::SeqCst);
+        if let Ok(mut guard) = rt.wake_cursor_guard.lock() {
+            *guard = WakeCursorGuard::Inactive;
+        }
+    }
+}
+
+pub fn should_suppress_expand_after_wake(
+    guard: &mut WakeCursorGuard,
+    cursor: (i32, i32),
+    in_cooldown: bool,
+) -> bool {
+    if in_cooldown {
+        if *guard == WakeCursorGuard::PendingAnchor {
+            *guard = WakeCursorGuard::Anchored(cursor.0, cursor.1);
+        }
+        return true;
+    }
+    match *guard {
+        WakeCursorGuard::Inactive => false,
+        WakeCursorGuard::PendingAnchor => {
+            *guard = WakeCursorGuard::Anchored(cursor.0, cursor.1);
+            true
+        }
+        WakeCursorGuard::Anchored(ax, ay) => {
+            if (cursor.0 - ax).abs() >= DOCK_WAKE_CURSOR_MOVE_THRESHOLD_PX
+                || (cursor.1 - ay).abs() >= DOCK_WAKE_CURSOR_MOVE_THRESHOLD_PX
+            {
+                *guard = WakeCursorGuard::Inactive;
+                false
+            } else {
+                true
+            }
+        }
+    }
+}
+
+pub fn collapsed_dock_reposition_target(
+    edge: &str,
+    win_rect: (i32, i32, i32, i32),
+    work_rect: (i32, i32, i32, i32),
+    peek_px: i32,
+) -> Option<(i32, i32)> {
+    let (win_left, win_top, win_right, win_bottom) = win_rect;
+    let w = (win_right - win_left).max(1);
+    let h = (win_bottom - win_top).max(1);
+    let (target_x, target_y) =
+        docked_collapsed_pos(edge, win_left, win_top, w, h, work_rect, peek_px)?;
+    if (win_left - target_x).abs() > DOCK_COLLAPSE_DRIFT_TOLERANCE_PX
+        || (win_top - target_y).abs() > DOCK_COLLAPSE_DRIFT_TOLERANCE_PX
+    {
+        Some((target_x, target_y))
+    } else {
+        None
     }
 }
 
@@ -451,13 +549,30 @@ pub fn cursor_in_dock_trigger(
     cy: i32,
     win_rect: (i32, i32, i32, i32),
     work_rect: (i32, i32, i32, i32),
+    peek_px: i32,
 ) -> bool {
     let (win_left, win_top, win_right, win_bottom) = win_rect;
     let (work_left, work_top, work_right, _) = work_rect;
+    let peek = peek_px.max(4);
     match normalize_docked_edge(edge) {
-        "left" => cy >= win_top - 4 && cy <= win_bottom + 4 && cx >= work_left - 2 && cx <= win_right + 2,
-        "right" => cy >= win_top - 4 && cy <= win_bottom + 4 && cx >= win_left - 2 && cx <= work_right + 2,
-        "top" => cx >= win_left - 4 && cx <= win_right + 4 && cy >= work_top - 2 && cy <= win_bottom + 2,
+        "left" => {
+            cy >= win_top - 4
+                && cy <= win_bottom + 4
+                && cx >= work_left - 2
+                && cx <= work_left + peek + 2
+        }
+        "right" => {
+            cy >= win_top - 4
+                && cy <= win_bottom + 4
+                && cx >= work_right - peek - 2
+                && cx <= work_right + 2
+        }
+        "top" => {
+            cx >= win_left - 4
+                && cx <= win_right + 4
+                && cy >= work_top - 2
+                && cy <= work_top + peek + 2
+        }
         _ => false,
     }
 }
@@ -483,6 +598,7 @@ pub struct DockWatchInput {
     pub in_grace: bool,
     pub in_safe_zone: bool,
     pub in_trigger: bool,
+    pub expand_suppressed: bool,
 }
 
 /// Pure decision step for the side-dock watcher. Returns the action to perform and a short
@@ -500,6 +616,10 @@ pub fn dock_watch_step(
 
     if input.collapsed {
         timers.leave_ms = 0;
+        if input.expand_suppressed {
+            timers.hover_ms = 0;
+            return (DockWatchAction::None, "collapsed-wake-suppressed");
+        }
         if input.in_trigger {
             timers.hover_ms = timers.hover_ms.saturating_add(tick_ms);
             if timers.hover_ms >= DOCK_HOVER_EXPAND_MS {
@@ -950,6 +1070,101 @@ impl Drop for DockAnimGuard {
     }
 }
 
+fn refresh_floating_window_surface(app: &AppHandle, win: &WebviewWindow) {
+    force_window_repaint(win);
+    let _ = app.emit_to(FLOATING_LABEL, "floating-surface-refresh", ());
+}
+
+fn recover_floating_surface_and_dock(app: &AppHandle, reason: &'static str) {
+    let Some(rt) = app.try_state::<FloatingRuntime>() else {
+        return;
+    };
+    if rt.display_off.load(Ordering::SeqCst) {
+        return;
+    }
+    let state = read_state(app);
+    if !state.visible {
+        return;
+    }
+    let Some(win) = app.get_webview_window(FLOATING_LABEL) else {
+        return;
+    };
+    let busy = rt.drag_session.lock().ok().map(|g| g.is_some()).unwrap_or(false)
+        || rt.resize_session.lock().ok().map(|g| g.is_some()).unwrap_or(false)
+        || rt.dock_animating.load(Ordering::Relaxed);
+    if !busy
+        && rt.dock_collapsed.load(Ordering::SeqCst)
+        && should_auto_hide_dock(state.edge_snap, &state.docked_edge, &state.layer)
+    {
+        if let (Some(win_rect), Some(work_rect)) = (
+            get_window_rect(&win),
+            monitor_work_rect_for_window(&win, &state.docked_edge),
+        ) {
+            let peek_px = dock_peek_px(win.scale_factor().unwrap_or(1.0));
+            if let Some((tx, ty)) =
+                collapsed_dock_reposition_target(&state.docked_edge, win_rect, work_rect, peek_px)
+            {
+                move_window_direct(&win, tx, ty);
+                dock_debug_log(
+                    app,
+                    &format!(
+                        "display-recover-realign reason={reason} edge={} win={win_rect:?} work={work_rect:?} target=({tx},{ty})",
+                        state.docked_edge
+                    ),
+                );
+            }
+        }
+    }
+    let effective_theme = effective_floating_theme(app, &state.theme);
+    apply_native_backdrop(&win, state.opacity, effective_theme);
+    if state.layer == "top" {
+        verify_and_restore_topmost(&win);
+    } else if state.layer == "desktop" {
+        apply_layer_to_window(&win, "desktop");
+    }
+    refresh_floating_window_surface(app, &win);
+}
+
+#[cfg(windows)]
+fn handle_display_power_off(app: &AppHandle, source: &'static str) {
+    let Some(rt) = app.try_state::<FloatingRuntime>() else {
+        return;
+    };
+    if !rt.display_off.swap(true, Ordering::SeqCst) {
+        dock_debug_log(app, &format!("display-off source={source}"));
+    }
+}
+
+#[cfg(windows)]
+fn schedule_display_recovery(app: &AppHandle, reason: &'static str, require_prior_off: bool) {
+    let Some(rt) = app.try_state::<FloatingRuntime>() else {
+        return;
+    };
+    let was_off = rt.display_off.swap(false, Ordering::SeqCst);
+    if require_prior_off && !was_off {
+        return;
+    }
+    arm_wake_expand_suppression(app);
+    let my_gen = rt.display_recovery_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    dock_debug_log(app, &format!("display-recover-scheduled reason={reason} was_off={was_off}"));
+
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        for delay_ms in [DISPLAY_RECOVERY_INITIAL_MS, DISPLAY_RECOVERY_FOLLOWUP_MS] {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+            let Some(rt) = app_clone.try_state::<FloatingRuntime>() else {
+                return;
+            };
+            if rt.display_recovery_gen.load(Ordering::SeqCst) != my_gen
+                || rt.display_off.load(Ordering::SeqCst)
+            {
+                return;
+            }
+            recover_floating_surface_and_dock(&app_clone, reason);
+        }
+    });
+}
+
 fn animate_window_pos_to(
     app: &AppHandle,
     win: &WebviewWindow,
@@ -962,6 +1177,9 @@ fn animate_window_pos_to(
         return;
     };
     let my_gen = cancel_dock_animation(app);
+    if !next_collapsed {
+        clear_wake_expand_suppression(app);
+    }
     runtime.dock_collapsed.store(next_collapsed, Ordering::SeqCst);
     emit_floating_state(app);
 
@@ -970,15 +1188,24 @@ fn animate_window_pos_to(
         .or_else(|| win.outer_position().ok().map(|p| (p.x, p.y)));
     let Some((start_x, start_y)) = start_pos else {
         move_window_direct(win, target_x, target_y);
+        if !next_collapsed {
+            refresh_floating_window_surface(app, win);
+        }
         return;
     };
     if (start_x - target_x).abs() <= 1 && (start_y - target_y).abs() <= 1 {
         move_window_direct(win, target_x, target_y);
+        if !next_collapsed {
+            refresh_floating_window_surface(app, win);
+        }
         return;
     }
 
     let Some(hwnd_raw) = window_hwnd_raw(win) else {
         move_window_direct(win, target_x, target_y);
+        if !next_collapsed {
+            refresh_floating_window_surface(app, win);
+        }
         return;
     };
 
@@ -1009,6 +1236,9 @@ fn animate_window_pos_to(
                 move_window_hwnd_async(hwnd_raw, target_x, target_y);
                 if !next_collapsed {
                     set_dock_grace(&app_clone, 360);
+                    if let Some(w) = app_clone.get_webview_window(FLOATING_LABEL) {
+                        refresh_floating_window_surface(&app_clone, &w);
+                    }
                 }
             }
         }
@@ -1040,7 +1270,7 @@ fn trigger_dock_collapse(app: &AppHandle, collapse: bool, duration_ms: u64) {
     let w = (win_right - win_left).max(1);
     let h = (win_bottom - win_top).max(1);
     let scale = win.scale_factor().unwrap_or(1.0);
-    let peek_px = (DOCK_PEEK_WIDTH_LOGICAL * scale).round() as i32;
+    let peek_px = dock_peek_px(scale);
 
     let (target_x, target_y) = if collapse {
         let Some(pos) = docked_collapsed_pos(edge, win_left, win_top, w, h, work_rect, peek_px) else {
@@ -1076,6 +1306,13 @@ fn dock_watch_tick(
         }
     };
 
+    let rt = app.try_state::<FloatingRuntime>()?;
+    if rt.display_off.load(Ordering::Relaxed) {
+        *timers = DockWatchTimers::default();
+        note("display-off", "display powered off; pausing dock watcher".to_string());
+        return Some(DOCK_IDLE_TICK_MS);
+    }
+
     let state = read_state(app);
     let now = now_epoch_ms();
     if should_run_topmost_guard(
@@ -1101,7 +1338,6 @@ fn dock_watch_tick(
         return Some(DOCK_IDLE_TICK_MS);
     }
 
-    let rt = app.try_state::<FloatingRuntime>()?;
     let busy = rt.drag_session.lock().ok().map(|g| g.is_some()).unwrap_or(false)
         || rt.resize_session.lock().ok().map(|g| g.is_some()).unwrap_or(false);
     if busy {
@@ -1123,21 +1359,57 @@ fn dock_watch_tick(
     };
 
     let scale = win.scale_factor().unwrap_or(1.0);
+    let peek_px = dock_peek_px(scale);
+    let animating = rt.dock_animating.load(Ordering::Relaxed);
+    let collapsed = rt.dock_collapsed.load(Ordering::Relaxed);
+
+    // Windows 11 may clamp an off-screen collapsed window back into the work area on monitor wake.
+    // Snap it straight back to its docked edge before evaluating hover triggers so it never strands
+    // a blank collapsed surface on screen.
+    if !animating && collapsed {
+        if let Some((tx, ty)) =
+            collapsed_dock_reposition_target(&state.docked_edge, win_rect, work_rect, peek_px)
+        {
+            *timers = DockWatchTimers::default();
+            move_window_direct(&win, tx, ty);
+            refresh_floating_window_surface(app, &win);
+            note(
+                "collapsed-realigned",
+                format!(
+                    "edge={} win={win_rect:?} work={work_rect:?} target=({tx},{ty})",
+                    state.docked_edge
+                ),
+            );
+            return Some(DOCK_WATCH_TICK_MS);
+        }
+    }
+
     let safe_pad = (10.0 * scale).round() as i32;
+    let expand_suppressed = if collapsed {
+        let in_cooldown = now < rt.dock_wake_suppress_until_ms.load(Ordering::Relaxed);
+        rt.wake_cursor_guard
+            .lock()
+            .ok()
+            .map(|mut g| should_suppress_expand_after_wake(&mut g, (cx, cy), in_cooldown))
+            .unwrap_or(false)
+    } else {
+        false
+    };
     let input = DockWatchInput {
-        animating: rt.dock_animating.load(Ordering::Relaxed),
-        collapsed: rt.dock_collapsed.load(Ordering::Relaxed),
+        animating,
+        collapsed,
         held: rt.dock_hold.load(Ordering::Relaxed),
-        in_grace: now_epoch_ms() < rt.dock_grace_until_ms.load(Ordering::Relaxed),
+        in_grace: now < rt.dock_grace_until_ms.load(Ordering::Relaxed),
         in_safe_zone: cursor_in_expanded_safe_zone(cx, cy, win_rect, safe_pad),
-        in_trigger: cursor_in_dock_trigger(&state.docked_edge, cx, cy, win_rect, work_rect),
+        in_trigger: cursor_in_dock_trigger(&state.docked_edge, cx, cy, win_rect, work_rect, peek_px),
+        expand_suppressed,
     };
     let (action, reason) = dock_watch_step(input, timers, DOCK_WATCH_TICK_MS);
     note(
         reason,
         format!(
-            "collapsed={} held={} grace={} safe={} trigger={} cursor=({cx},{cy}) win={win_rect:?} work={work_rect:?}",
-            input.collapsed, input.held, input.in_grace, input.in_safe_zone, input.in_trigger
+            "collapsed={} held={} grace={} safe={} trigger={} suppressed={} cursor=({cx},{cy}) win={win_rect:?} work={work_rect:?}",
+            input.collapsed, input.held, input.in_grace, input.in_safe_zone, input.in_trigger, input.expand_suppressed
         ),
     );
     match action {
@@ -1236,6 +1508,7 @@ pub fn ensure_floating_window(app: &AppHandle) -> Result<WebviewWindow, String> 
 
     position_window_safely(app, &window, read_saved_position(app), None);
     let effective_theme = effective_floating_theme(app, &state.theme);
+    install_floating_window_hooks(&window);
     apply_native_backdrop(&window, state.opacity, effective_theme);
     apply_layer_to_window(&window, &state.layer);
     Ok(window)
@@ -1331,6 +1604,7 @@ pub fn set_visible(app: &AppHandle, visible: bool) -> Result<FloatingStateDto, S
         let win = ensure_floating_window(app)?;
         let state = read_state(app);
         let runtime = app.state::<FloatingRuntime>();
+        clear_wake_expand_suppression(app);
         runtime.dock_collapsed.store(false, Ordering::SeqCst);
         let cap_open = runtime.capsule_quick_open.load(Ordering::Relaxed);
         let (w, h) = logical_size_for_view(app, &state.view, cap_open);
@@ -1484,6 +1758,7 @@ pub fn set_dock_hold(app: &AppHandle, hold: bool, seq: u64) -> Result<(), String
 }
 
 pub fn expand_dock(app: &AppHandle) -> Result<FloatingStateDto, String> {
+    clear_wake_expand_suppression(app);
     let state = read_state(app);
     if state.dock_collapsed {
         set_dock_grace(app, 900);
@@ -1595,6 +1870,7 @@ pub fn trigger_quick_capture(app: &AppHandle) {
         return;
     };
     let runtime = app.state::<FloatingRuntime>();
+    clear_wake_expand_suppression(app);
     let was_collapsed = runtime.dock_collapsed.load(Ordering::Relaxed);
     if state.view == "capsule" {
         runtime.capsule_quick_open.store(true, Ordering::Relaxed);
@@ -1686,6 +1962,7 @@ pub fn begin_drag(app: &AppHandle) -> Result<(), String> {
     };
     cancel_dock_animation(app);
     clear_view_anchor(app);
+    clear_wake_expand_suppression(app);
     let runtime = app.state::<FloatingRuntime>();
     runtime.dock_collapsed.store(false, Ordering::SeqCst);
 
@@ -2231,19 +2508,27 @@ mod win_impl {
     use std::time::Duration;
 
     use tauri::{AppHandle, Manager, WebviewWindow};
+    use windows_sys::core::GUID;
     use windows_sys::Win32::Foundation::{
-        ERROR_HOTKEY_ALREADY_REGISTERED, ERROR_HOTKEY_NOT_REGISTERED, HWND, LPARAM, LRESULT, POINT,
-        RECT, WPARAM,
+        ERROR_HOTKEY_ALREADY_REGISTERED, ERROR_HOTKEY_NOT_REGISTERED, HANDLE, HWND, LPARAM,
+        LRESULT, POINT, RECT, WPARAM,
     };
     use windows_sys::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
         DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     };
     use windows_sys::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-        MONITOR_DEFAULTTONULL,
+        GetMonitorInfoW, MonitorFromPoint, RedrawWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        MONITOR_DEFAULTTONULL, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
     };
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
+    use windows_sys::Win32::System::Power::{
+        RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY,
+        POWERBROADCAST_SETTING,
+    };
+    use windows_sys::Win32::System::SystemServices::{
+        GUID_CONSOLE_DISPLAY_STATE, GUID_MONITOR_POWER_ON,
+    };
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
@@ -2251,15 +2536,17 @@ mod win_impl {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, FindWindowW, GetCursorPos, GetMessageW, GetWindow, GetWindowLongPtrW,
         GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, PeekMessageW, PostQuitMessage,
-        PostThreadMessageW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWLP_HWNDPARENT,
-        GWLP_WNDPROC, GW_OWNER, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, MSG, PM_NOREMOVE,
-        PM_REMOVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        WINDOWPOS, WM_APP, WM_HOTKEY, WM_QUIT, WM_USER, WM_WINDOWPOSCHANGING,
+        PostThreadMessageW, SetWindowLongPtrW, SetWindowPos, DEVICE_NOTIFY_WINDOW_HANDLE,
+        GWL_EXSTYLE, GWLP_HWNDPARENT, GWLP_WNDPROC, GW_OWNER, HWND_BOTTOM, HWND_NOTOPMOST,
+        HWND_TOPMOST, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE,
+        PM_NOREMOVE, PM_REMOVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, WINDOWPOS, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY,
+        WM_NCDESTROY, WM_POWERBROADCAST, WM_QUIT, WM_USER, WM_WINDOWPOSCHANGING,
     };
 
     use super::{
-        acrylic_tint_and_alpha, dock_debug_log, has_topmost_ex_style, normalize_resolved_theme,
-        trigger_quick_capture, ParsedShortcut,
+        acrylic_tint_and_alpha, dock_debug_log, handle_display_power_off, has_topmost_ex_style,
+        normalize_resolved_theme, schedule_display_recovery, trigger_quick_capture, ParsedShortcut,
     };
 
     const BINDING_IDS: [i32; 2] = [0x4457, 0x4458];
@@ -2268,9 +2555,50 @@ mod win_impl {
 
     static SUBCLASSED_HWND: AtomicIsize = AtomicIsize::new(0);
     static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+    static POWER_NOTIFY_CONSOLE: AtomicIsize = AtomicIsize::new(0);
+    static POWER_NOTIFY_MONITOR: AtomicIsize = AtomicIsize::new(0);
+    static SUBCLASSED_APP: Mutex<Option<AppHandle>> = Mutex::new(None);
     static DESKTOP_LAYER_ACTIVE: AtomicBool = AtomicBool::new(false);
     static TEMP_FRONT_ACTIVE: AtomicBool = AtomicBool::new(false);
     static LAYER_APPLY_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn guid_eq(a: GUID, b: GUID) -> bool {
+        a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
+    }
+
+    fn current_subclassed_app() -> Option<AppHandle> {
+        SUBCLASSED_APP.try_lock().ok().and_then(|g| g.clone())
+    }
+
+    unsafe fn parse_display_power_setting(lparam: LPARAM) -> Option<(&'static str, u32)> {
+        if lparam == 0 {
+            return None;
+        }
+        let setting = &*(lparam as *const POWERBROADCAST_SETTING);
+        let source = if guid_eq(setting.PowerSetting, GUID_CONSOLE_DISPLAY_STATE) {
+            "console-display"
+        } else if guid_eq(setting.PowerSetting, GUID_MONITOR_POWER_ON) {
+            "monitor-power"
+        } else {
+            return None;
+        };
+        if setting.DataLength < std::mem::size_of::<u32>() as u32 {
+            return None;
+        }
+        let value = std::ptr::read_unaligned(setting.Data.as_ptr().cast::<u32>());
+        Some((source, value))
+    }
+
+    unsafe fn unregister_power_notifications() {
+        let console = POWER_NOTIFY_CONSOLE.swap(0, Ordering::SeqCst);
+        if console != 0 {
+            let _ = UnregisterPowerSettingNotification(console as HPOWERNOTIFY);
+        }
+        let monitor = POWER_NOTIFY_MONITOR.swap(0, Ordering::SeqCst);
+        if monitor != 0 {
+            let _ = UnregisterPowerSettingNotification(monitor as HPOWERNOTIFY);
+        }
+    }
 
     unsafe extern "system" fn floating_wndproc(
         hwnd: HWND,
@@ -2278,13 +2606,53 @@ mod win_impl {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        if msg == WM_WINDOWPOSCHANGING
-            && DESKTOP_LAYER_ACTIVE.load(Ordering::Relaxed)
-            && !TEMP_FRONT_ACTIVE.load(Ordering::Relaxed)
-            && lparam != 0
-        {
-            let pos = &mut *(lparam as *mut WINDOWPOS);
-            pos.hwndInsertAfter = HWND_BOTTOM;
+        match msg {
+            WM_WINDOWPOSCHANGING
+                if DESKTOP_LAYER_ACTIVE.load(Ordering::Relaxed)
+                    && !TEMP_FRONT_ACTIVE.load(Ordering::Relaxed)
+                    && lparam != 0 =>
+            {
+                let pos = &mut *(lparam as *mut WINDOWPOS);
+                pos.hwndInsertAfter = HWND_BOTTOM;
+            }
+            WM_POWERBROADCAST => {
+                if let Some(app) = current_subclassed_app() {
+                    let event = wparam as u32;
+                    if event == PBT_POWERSETTINGCHANGE {
+                        if let Some((source, value)) = parse_display_power_setting(lparam) {
+                            if value == 0 {
+                                handle_display_power_off(&app, source);
+                            } else {
+                                schedule_display_recovery(&app, source, true);
+                            }
+                        }
+                    } else if event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMESUSPEND {
+                        schedule_display_recovery(&app, "power-resume", false);
+                    }
+                }
+            }
+            WM_DISPLAYCHANGE => {
+                if let Some(app) = current_subclassed_app() {
+                    schedule_display_recovery(&app, "display-change", false);
+                }
+            }
+            WM_DPICHANGED => {
+                if let Some(app) = current_subclassed_app() {
+                    schedule_display_recovery(&app, "dpi-changed", false);
+                }
+            }
+            WM_NCDESTROY => {
+                unregister_power_notifications();
+                SUBCLASSED_HWND.store(0, Ordering::SeqCst);
+                let orig = ORIG_WNDPROC.swap(0, Ordering::SeqCst);
+                if orig != 0 {
+                    let proc_fn: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
+                        std::mem::transmute(orig);
+                    return CallWindowProcW(Some(proc_fn), hwnd, msg, wparam, lparam);
+                }
+                return 0;
+            }
+            _ => {}
         }
         let orig = ORIG_WNDPROC.load(Ordering::Relaxed);
         if orig != 0 {
@@ -2296,18 +2664,71 @@ mod win_impl {
         }
     }
 
-    fn ensure_subclass(hwnd: HWND) {
+    fn ensure_subclass(hwnd: HWND, app: &AppHandle) {
+        if let Ok(mut guard) = SUBCLASSED_APP.lock() {
+            *guard = Some(app.clone());
+        }
         let hwnd_val = hwnd as isize;
         if SUBCLASSED_HWND.load(Ordering::Relaxed) == hwnd_val {
             return;
         }
         unsafe {
+            unregister_power_notifications();
             let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, floating_wndproc as *const () as isize);
             if prev != 0 {
-                ORIG_WNDPROC.store(prev, Ordering::Relaxed);
-                SUBCLASSED_HWND.store(hwnd_val, Ordering::Relaxed);
+                ORIG_WNDPROC.store(prev, Ordering::SeqCst);
+                SUBCLASSED_HWND.store(hwnd_val, Ordering::SeqCst);
+                let console = RegisterPowerSettingNotification(
+                    hwnd as HANDLE,
+                    &GUID_CONSOLE_DISPLAY_STATE,
+                    DEVICE_NOTIFY_WINDOW_HANDLE,
+                );
+                if console != 0 {
+                    POWER_NOTIFY_CONSOLE.store(console, Ordering::SeqCst);
+                }
+                let monitor = RegisterPowerSettingNotification(
+                    hwnd as HANDLE,
+                    &GUID_MONITOR_POWER_ON,
+                    DEVICE_NOTIFY_WINDOW_HANDLE,
+                );
+                if monitor != 0 {
+                    POWER_NOTIFY_MONITOR.store(monitor, Ordering::SeqCst);
+                }
             }
         }
+    }
+
+    pub fn install_floating_window_hooks(win: &WebviewWindow) {
+        let Ok(raw_hwnd) = win.hwnd() else {
+            return;
+        };
+        let hwnd_raw = raw_hwnd.0 as isize;
+        let app = win.app_handle().clone();
+        let _ = win.run_on_main_thread(move || {
+            ensure_subclass(hwnd_raw as HWND, &app);
+        });
+    }
+
+    pub fn force_window_repaint(win: &WebviewWindow) {
+        let _ = win.with_webview(|webview| {
+            let controller = webview.controller();
+            unsafe {
+                let _ = controller.SetIsVisible(true);
+                let _ = controller.NotifyParentWindowPositionChanged();
+            }
+        });
+        let Ok(raw_hwnd) = win.hwnd() else {
+            return;
+        };
+        let hwnd_raw = raw_hwnd.0 as isize;
+        let _ = win.run_on_main_thread(move || unsafe {
+            let _ = RedrawWindow(
+                hwnd_raw as HWND,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_FRAME,
+            );
+        });
     }
 
     fn find_progman_hwnd() -> HWND {
@@ -2458,10 +2879,11 @@ mod win_impl {
                 return;
             }
             let hwnd = hwnd_raw as HWND;
+            let app = window.app_handle().clone();
+            ensure_subclass(hwnd, &app);
             TEMP_FRONT_ACTIVE.store(false, Ordering::SeqCst);
             if is_desktop {
                 let _ = window.set_always_on_top(false);
-                ensure_subclass(hwnd);
                 DESKTOP_LAYER_ACTIVE.store(true, Ordering::SeqCst);
                 unsafe {
                     let progman = find_progman_hwnd();
@@ -3233,6 +3655,8 @@ mod win_impl {
         let _ = win.set_background_color(Some(bg));
     }
     pub fn apply_native_backdrop(_win: &WebviewWindow, _opacity: u8, _theme: &str) {}
+    pub fn install_floating_window_hooks(_win: &WebviewWindow) {}
+    pub fn force_window_repaint(_win: &WebviewWindow) {}
     pub fn apply_layer_to_window(win: &WebviewWindow, layer: &str) {
         let _ = win.set_always_on_top(layer != "desktop");
     }
@@ -3277,10 +3701,11 @@ mod win_impl {
 
 use win_impl::{
     apply_layer_to_window, apply_main_window_chrome, apply_native_backdrop, can_snap_outer_edges,
-    clamp_to_monitor_work_area, get_cursor_pos, get_window_rect, is_point_on_any_monitor,
-    lift_for_quick_capture, monitor_rect_and_work, monitor_work_rect, move_window_direct,
-    move_window_hwnd_async, read_system_prefers_dark, restore_desktop_layer_after_quick,
-    set_window_rect_direct, set_window_rect_sync, verify_and_restore_topmost, window_hwnd_raw,
+    clamp_to_monitor_work_area, force_window_repaint, get_cursor_pos, get_window_rect,
+    install_floating_window_hooks, is_point_on_any_monitor, lift_for_quick_capture,
+    monitor_rect_and_work, monitor_work_rect, move_window_direct, move_window_hwnd_async,
+    read_system_prefers_dark, restore_desktop_layer_after_quick, set_window_rect_direct,
+    set_window_rect_sync, verify_and_restore_topmost, window_hwnd_raw,
 };
 
 pub fn ensure_topmost_if_needed(app: &AppHandle) -> bool {
@@ -3503,28 +3928,100 @@ mod tests {
         let work = (0, 0, 1920, 1040);
         // Collapsed on right: win_left = 1910, win_right = 2242, y = 100..580
         let collapsed_right = (1910, 100, 2242, 580);
-        assert!(cursor_in_dock_trigger("right", 1919, 300, collapsed_right, work));
-        assert!(cursor_in_dock_trigger("right", 1910, 100, collapsed_right, work));
-        assert!(!cursor_in_dock_trigger("right", 1880, 300, collapsed_right, work));
-        assert!(!cursor_in_dock_trigger("right", 1919, 40, collapsed_right, work));
+        assert!(cursor_in_dock_trigger("right", 1919, 300, collapsed_right, work, 10));
+        assert!(cursor_in_dock_trigger("right", 1910, 100, collapsed_right, work, 10));
+        assert!(!cursor_in_dock_trigger("right", 1880, 300, collapsed_right, work, 10));
+        assert!(!cursor_in_dock_trigger("right", 1919, 40, collapsed_right, work, 10));
 
         // Collapsed on left: win_left = -322, win_right = 10, y = 100..580
         let collapsed_left = (-322, 100, 10, 580);
-        assert!(cursor_in_dock_trigger("left", 0, 260, collapsed_left, work));
-        assert!(cursor_in_dock_trigger("left", 10, 580, collapsed_left, work));
-        assert!(!cursor_in_dock_trigger("left", 40, 260, collapsed_left, work));
+        assert!(cursor_in_dock_trigger("left", 0, 260, collapsed_left, work, 10));
+        assert!(cursor_in_dock_trigger("left", 10, 580, collapsed_left, work, 10));
+        assert!(!cursor_in_dock_trigger("left", 40, 260, collapsed_left, work, 10));
+
+        // Even if Windows clamps a collapsed window onto the screen on monitor wake,
+        // the trigger band must stay strictly on the 10px docked edge rather than the full width.
+        let displaced_left = (0, 100, 332, 580);
+        assert!(cursor_in_dock_trigger("left", 4, 260, displaced_left, work, 10));
+        assert!(!cursor_in_dock_trigger("left", 200, 260, displaced_left, work, 10));
+        let displaced_right = (1588, 100, 1920, 580);
+        assert!(cursor_in_dock_trigger("right", 1916, 260, displaced_right, work, 10));
+        assert!(!cursor_in_dock_trigger("right", 1700, 260, displaced_right, work, 10));
+        let displaced_top = (400, 0, 732, 480);
+        assert!(cursor_in_dock_trigger("top", 520, 4, displaced_top, work, 10));
+        assert!(!cursor_in_dock_trigger("top", 520, 200, displaced_top, work, 10));
 
         // Collapsed on top: win_left = 400..732, win_top = -470, win_bottom = 10
         let collapsed_top = (400, -470, 732, 10);
-        assert!(cursor_in_dock_trigger("top", 520, 0, collapsed_top, work));
-        assert!(cursor_in_dock_trigger("top", 400, 10, collapsed_top, work));
-        assert!(!cursor_in_dock_trigger("top", 520, 35, collapsed_top, work));
-        assert!(!cursor_in_dock_trigger("top", 320, 4, collapsed_top, work));
+        assert!(cursor_in_dock_trigger("top", 520, 0, collapsed_top, work, 10));
+        assert!(cursor_in_dock_trigger("top", 400, 10, collapsed_top, work, 10));
+        assert!(!cursor_in_dock_trigger("top", 520, 35, collapsed_top, work, 10));
+        assert!(!cursor_in_dock_trigger("top", 320, 4, collapsed_top, work, 10));
 
         // Expanded safe zone with 10px padding
         let expanded_right = (1588, 100, 1920, 580);
         assert!(cursor_in_expanded_safe_zone(1580, 200, expanded_right, 10));
         assert!(!cursor_in_expanded_safe_zone(1560, 200, expanded_right, 10));
+    }
+
+    #[test]
+    fn collapsed_dock_reposition_detects_os_clamped_windows_and_ignores_minor_rounding() {
+        let work = (0, 0, 1920, 1040);
+
+        // Properly collapsed windows need no realignment (even with <=4px DPI rounding jitter)
+        assert_eq!(collapsed_dock_reposition_target("left", (-322, 120, 10, 600), work, 10), None);
+        assert_eq!(collapsed_dock_reposition_target("left", (-320, 120, 12, 600), work, 10), None);
+        assert_eq!(collapsed_dock_reposition_target("right", (1910, 120, 2242, 600), work, 10), None);
+        assert_eq!(collapsed_dock_reposition_target("top", (400, -470, 732, 10), work, 10), None);
+
+        // Windows clamping an off-screen collapsed window back into the work area must snap back
+        assert_eq!(
+            collapsed_dock_reposition_target("left", (0, 120, 332, 600), work, 10),
+            Some((-322, 120))
+        );
+        assert_eq!(
+            collapsed_dock_reposition_target("right", (1588, 120, 1920, 600), work, 10),
+            Some((1910, 120))
+        );
+        assert_eq!(
+            collapsed_dock_reposition_target("top", (400, 0, 732, 480), work, 10),
+            Some((400, -470))
+        );
+        assert_eq!(collapsed_dock_reposition_target("none", (0, 120, 332, 600), work, 10), None);
+    }
+
+    #[test]
+    fn wake_cursor_guard_suppresses_spontaneous_expand_until_cursor_actually_moves() {
+        let mut guard = WakeCursorGuard::PendingAnchor;
+        // During cooldown: anchor cursor and keep suppressed
+        assert!(should_suppress_expand_after_wake(&mut guard, (4, 240), true));
+        assert_eq!(guard, WakeCursorGuard::Anchored(4, 240));
+        // After cooldown with stationary cursor on edge: stay suppressed
+        assert!(should_suppress_expand_after_wake(&mut guard, (4, 240), false));
+        assert!(should_suppress_expand_after_wake(&mut guard, (5, 240), false));
+        // Once cursor moves by >= 2px: clear guard and allow normal hover-expand
+        assert!(!should_suppress_expand_after_wake(&mut guard, (6, 240), false));
+        assert_eq!(guard, WakeCursorGuard::Inactive);
+        assert!(!should_suppress_expand_after_wake(&mut guard, (6, 240), false));
+
+        // Verify dock_watch_step honors expand_suppressed and resets hover_ms
+        let mut timers = DockWatchTimers { hover_ms: 45, leave_ms: 0 };
+        let (act, reason) = dock_watch_step(
+            DockWatchInput {
+                animating: false,
+                collapsed: true,
+                held: false,
+                in_grace: false,
+                in_safe_zone: false,
+                in_trigger: true,
+                expand_suppressed: true,
+            },
+            &mut timers,
+            DOCK_WATCH_TICK_MS,
+        );
+        assert_eq!(act, DockWatchAction::None);
+        assert_eq!(reason, "collapsed-wake-suppressed");
+        assert_eq!(timers.hover_ms, 0);
     }
 
     #[test]
@@ -3540,6 +4037,7 @@ mod tests {
                 in_grace: false,
                 in_safe_zone: false,
                 in_trigger: true,
+                expand_suppressed: false,
             },
             &mut timers,
             DOCK_WATCH_TICK_MS,
@@ -3559,6 +4057,7 @@ mod tests {
                     in_grace: false,
                     in_safe_zone: false,
                     in_trigger: false,
+                    expand_suppressed: false,
                 },
                 &mut timers,
                 DOCK_WATCH_TICK_MS,

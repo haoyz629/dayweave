@@ -8,11 +8,17 @@ mod error;
 mod floating_window;
 mod holiday_calendar;
 mod legacy;
+mod mcp;
 
 #[cfg(test)]
 mod logo_test;
 
-use std::{fs, sync::Mutex, thread, time::Duration};
+use std::{
+    fs,
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
 
 use database::{
     Database, DraftDto, DraftInput, RecurringOccurrenceDto, RecurringOccurrenceStateInput,
@@ -33,7 +39,7 @@ pub(crate) const DISABLE_CONTEXT_MENU_SCRIPT: &str =
     "window.addEventListener('contextmenu', function (e) { e.preventDefault(); }, true);";
 
 pub(crate) struct AppState {
-    pub(crate) database: Mutex<Database>,
+    pub(crate) database: Arc<Mutex<Database>>,
 }
 
 fn with_database<T>(
@@ -308,6 +314,44 @@ fn reschedule_recurring_occurrence(
     input: RescheduleRecurringOccurrenceInput,
 ) -> Result<RescheduleRecurringResultDto, String> {
     with_database_emit(&app, &state, |db| db.reschedule_recurring_occurrence(input))
+}
+
+// ---- Local MCP Server ----
+
+#[tauri::command]
+async fn get_mcp_status(
+    mcp: State<'_, mcp::McpRuntime>,
+) -> Result<mcp::config::McpStatusDto, String> {
+    Ok(mcp.status().await)
+}
+
+#[tauri::command]
+async fn set_mcp_enabled(
+    app: AppHandle,
+    mcp: State<'_, mcp::McpRuntime>,
+    enabled: bool,
+) -> Result<mcp::config::McpStatusDto, String> {
+    let backend = mcp::McpBackend::from_app(&app)?;
+    mcp.set_enabled(backend, enabled).await
+}
+
+#[tauri::command]
+async fn set_mcp_port(
+    app: AppHandle,
+    mcp: State<'_, mcp::McpRuntime>,
+    port: u16,
+) -> Result<mcp::config::McpStatusDto, String> {
+    let backend = mcp::McpBackend::from_app(&app)?;
+    mcp.set_port(backend, port).await
+}
+
+#[tauri::command]
+async fn regenerate_mcp_token(
+    app: AppHandle,
+    mcp: State<'_, mcp::McpRuntime>,
+) -> Result<mcp::config::McpStatusDto, String> {
+    let backend = mcp::McpBackend::from_app(&app)?;
+    mcp.regenerate_token(backend).await
 }
 
 // ---- UI Settings & Desktop ----
@@ -1128,7 +1172,7 @@ fn export_text_to_downloads(
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(single_instance_plugin())
         .plugin(
             tauri_plugin_autostart::Builder::new()
@@ -1145,8 +1189,9 @@ pub fn run() {
             let mut database = Database::open(data_dir.join(legacy::DATABASE_NAME))?;
             let _ = database.purge_expired_trash();
             application.manage(AppState {
-                database: Mutex::new(database),
+                database: Arc::new(Mutex::new(database)),
             });
+            application.manage(mcp::McpRuntime::new());
             reconcile_autostart_on_startup(application.handle());
             application.manage(floating_window::FloatingRuntime::new());
             application.manage(app_update::AppUpdateState::default());
@@ -1159,6 +1204,10 @@ pub fn run() {
             .build()?;
             setup_tray(application)?;
             let app_handle = application.handle().clone();
+            if let Ok(backend) = mcp::McpBackend::from_app(&app_handle) {
+                let mcp_runtime = app_handle.state::<mcp::McpRuntime>();
+                let _ = tauri::async_runtime::block_on(mcp_runtime.initialize_from_db(backend));
+            }
             floating_window::initialize_main_window_theme(&app_handle);
             initialize_app_logo(app_handle.clone()).map_err(std::io::Error::other)?;
             floating_window::initialize_on_startup(&app_handle);
@@ -1248,6 +1297,10 @@ pub fn run() {
             list_recurring_occurrences_range,
             set_recurring_occurrence_state,
             reschedule_recurring_occurrence,
+            get_mcp_status,
+            set_mcp_enabled,
+            set_mcp_port,
+            regenerate_mcp_token,
             get_ui_setting,
             set_ui_setting,
             sync_main_window_theme,
@@ -1282,8 +1335,16 @@ pub fn run() {
             update_floating_resize,
             end_floating_resize,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("启动今序时发生无法恢复的错误");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Some(mcp_runtime) = app_handle.try_state::<mcp::McpRuntime>() {
+                tauri::async_runtime::block_on(mcp_runtime.shutdown());
+            }
+        }
+    });
 }
 
 #[cfg(test)]

@@ -577,6 +577,8 @@ impl Database {
             ("ui.reminder.enabled", "true"),
             ("ui.reminder.task_lead", "5"),
             ("ui.desktop.close_to_tray", "true"),
+            ("mcp.enabled", "false"),
+            ("mcp.port", "38471"),
         ];
         for (key, value) in default_settings {
             connection.execute(
@@ -834,12 +836,15 @@ impl Database {
         ))
     }
 
-    pub fn create_task(&mut self, input: TaskInput, from_draft_id: Option<&str>) -> AppResult<TaskDto> {
+    fn insert_task_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        input: TaskInput,
+        from_draft_id: Option<&str>,
+        now: &str,
+    ) -> AppResult<TaskDto> {
         let (title, note, mode, tag_id, priority, done, date, start_min, duration, date_start, date_end, subtasks) =
             Self::normalize_task_input(input)?;
         let id = format!("t-{}", Uuid::new_v4());
-        let now = now_rfc3339();
-        let tx = self.connection.transaction()?;
         tx.execute(
             "INSERT INTO tasks (id, title, note, mode, tag_id, priority, done, date, start_min, duration, date_start, date_end, deleted_at, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, ?13, ?14)",
@@ -860,24 +865,25 @@ impl Database {
                 now,
             ],
         )?;
-        Self::sync_subtasks(&tx, &id, subtasks, None, false, &now)?;
+        Self::sync_subtasks(tx, &id, subtasks, None, false, now)?;
         if let Some(draft_id) = from_draft_id {
             if tx.execute("DELETE FROM drafts WHERE id = ?1", [draft_id])? == 0 {
                 return Err(AppError::NotFound("找不到待转换的草稿".into()));
             }
         }
-        let saved = Self::read_task(&tx, &id)?;
-        tx.commit()?;
-        Ok(saved)
+        Self::read_task(tx, &id)
     }
 
-    pub fn update_task(&mut self, task_id: &str, mut input: TaskInput) -> AppResult<TaskDto> {
+    fn update_task_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        task_id: &str,
+        mut input: TaskInput,
+        now: &str,
+    ) -> AppResult<TaskDto> {
         let changed_done = input.changed_subtask_done_ids.take();
         let clear_conflicts = input.clear_conflicting_subtask_schedules;
         let (title, note, mode, tag_id, priority, done, date, start_min, duration, date_start, date_end, subtasks) =
             Self::normalize_task_input(input)?;
-        let now = now_rfc3339();
-        let tx = self.connection.transaction()?;
         let changed = tx.execute(
             "UPDATE tasks
              SET title = ?2, note = ?3, mode = ?4, tag_id = ?5, priority = ?6, done = ?7,
@@ -902,22 +908,92 @@ impl Database {
         if changed == 0 {
             return Err(AppError::NotFound("找不到可编辑的任务".into()));
         }
-        Self::sync_subtasks(&tx, task_id, subtasks, changed_done.as_deref(), clear_conflicts, &now)?;
-        let saved = Self::read_task(&tx, task_id)?;
-        tx.commit()?;
-        Ok(saved)
+        Self::sync_subtasks(tx, task_id, subtasks, changed_done.as_deref(), clear_conflicts, now)?;
+        Self::read_task(tx, task_id)
     }
 
-    pub fn soft_delete_task(&mut self, task_id: &str) -> AppResult<TaskDto> {
-        let now = now_rfc3339();
-        let changed = self.connection.execute(
+    fn soft_delete_task_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        task_id: &str,
+        now: &str,
+    ) -> AppResult<TaskDto> {
+        let changed = tx.execute(
             "UPDATE tasks SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
             params![task_id, now],
         )?;
         if changed == 0 {
             return Err(AppError::NotFound("找不到指定任务".into()));
         }
-        self.get_task(task_id)
+        Self::read_task(tx, task_id)
+    }
+
+    pub fn create_task(&mut self, input: TaskInput, from_draft_id: Option<&str>) -> AppResult<TaskDto> {
+        let now = now_rfc3339();
+        let tx = self.connection.transaction()?;
+        let saved = Self::insert_task_in_tx(&tx, input, from_draft_id, &now)?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    pub fn create_tasks_batch(&mut self, inputs: Vec<TaskInput>) -> AppResult<Vec<TaskDto>> {
+        let now = now_rfc3339();
+        let tx = self.connection.transaction()?;
+        let mut saved = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            saved.push(Self::insert_task_in_tx(&tx, input, None, &now)?);
+        }
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    pub fn update_task(&mut self, task_id: &str, input: TaskInput) -> AppResult<TaskDto> {
+        let now = now_rfc3339();
+        let tx = self.connection.transaction()?;
+        let saved = Self::update_task_in_tx(&tx, task_id, input, &now)?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    pub fn update_tasks_batch_from_existing<F>(
+        &mut self,
+        task_ids: &[String],
+        mut make_input: F,
+    ) -> AppResult<Vec<TaskDto>>
+    where
+        F: FnMut(usize, &TaskDto) -> AppResult<TaskInput>,
+    {
+        let now = now_rfc3339();
+        let tx = self.connection.transaction()?;
+        let mut saved = Vec::with_capacity(task_ids.len());
+        for (index, task_id) in task_ids.iter().enumerate() {
+            let existing = Self::read_task(&tx, task_id)?;
+            if existing.deleted_at.is_some() {
+                return Err(AppError::NotFound(format!("找不到可编辑的任务：{task_id}")));
+            }
+            let input = make_input(index, &existing)?;
+            saved.push(Self::update_task_in_tx(&tx, task_id, input, &now)?);
+        }
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    pub fn soft_delete_task(&mut self, task_id: &str) -> AppResult<TaskDto> {
+        let now = now_rfc3339();
+        let tx = self.connection.transaction()?;
+        let deleted = Self::soft_delete_task_in_tx(&tx, task_id, &now)?;
+        tx.commit()?;
+        Ok(deleted)
+    }
+
+    pub fn soft_delete_tasks_batch(&mut self, task_ids: &[String]) -> AppResult<Vec<TaskDto>> {
+        let now = now_rfc3339();
+        let tx = self.connection.transaction()?;
+        let mut deleted = Vec::with_capacity(task_ids.len());
+        for task_id in task_ids {
+            deleted.push(Self::soft_delete_task_in_tx(&tx, task_id, &now)?);
+        }
+        tx.commit()?;
+        Ok(deleted)
     }
 
     pub fn restore_task(&mut self, task_id: &str) -> AppResult<TaskDto> {

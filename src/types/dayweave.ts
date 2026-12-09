@@ -191,6 +191,15 @@ export interface AppSettings {
   autoCheckAppUpdates: boolean;
 }
 
+export interface McpStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  endpointUrl: string;
+  token: string;
+  lastError: string | null;
+}
+
 export interface WorkspaceSnapshot {
   tags: Tag[];
   tasks: Task[];

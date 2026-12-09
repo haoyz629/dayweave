@@ -76,6 +76,13 @@ function fixture(mode) {
   if (mode === 'trash') state.snap.trash=[{...task,id:'trash-a',deletedAt:day},{...task,id:'trash-b',deletedAt:day}];
   if (mode === 'consistency') {
     state.floating = {visible:true, shortcut:'Alt+Shift+Space'};
+    if (new URLSearchParams(location.search).has('capsule')) {
+      Object.assign(state.floating, {view:'capsule', lastExpandedView:'today', layer:'top', edgeSnap:true, dockedEdge:'left', dockCollapsed:false, locked:true, opacity:92});
+      state.events = new Map();
+      state.emit = (event,payload) => {
+        for (const [id,name] of state.events) if (event === name) ls[id-1]({event,id,payload});
+      };
+    }
     state.snap.tags = [{id:'work',name:'work',color:'blue'}, {id:'shop',name:'workshop',color:'rose'}];
     state.snap.drafts = [{...task,id:'tagged-draft',title:'Tagged draft',mode:'pool',tagId:'work'}];
     state.snap.tasks.push(...['Timeline drop','Mini calendar drop','Month drop'].map(title=>({...task,id:title,title,mode:'pool',startMin:0,duration:45})));
@@ -128,6 +135,15 @@ function fixture(mode) {
       if (cmd === 'check_floating_shortcut') return reply;
     }
     switch(cmd) {
+      case 'plugin:event|listen':
+        state.events?.set(args.handler,args.event);
+        return args.handler;
+      case 'plugin:event|unlisten':
+        state.events?.delete(args.eventId);
+        return null;
+      case 'set_floating_visible':
+        state.floating.visible = args.visible;
+        return structuredClone(state.floating);
       case 'get_workspace_snapshot': return structuredClone(state.snap);
       case 'get_floating_state':
         if (mode === 'subtasks') return (state.floating ??= {theme:'dark', view:'today', locked:false});
@@ -530,11 +546,21 @@ async function testFloatingShortcuts({rpc,js,evaluate,wait,press,byText,pointerB
   await displayed('Ctrl+Alt+D');
 
   // The consistency suite starts at the app's 960×640 minimum. Use a long chord to exercise wrapping.
+  const openSection = async (sec) => {
+    await js((s) => document.querySelector(`.dw-settings-nav-item[data-settings-section="${s}"]`)?.click(), sec);
+    await wait(`document.querySelector('.dw-settings-nav-item[data-settings-section="${sec}"].is-active')`);
+  };
   const themeButtons = '.dw-theme-seg button';
+  await openSection('appearance');
+  await wait(query(themeButtons));
   const originalTheme = await js(s=>document.querySelector(`${s}[aria-pressed=true]`).textContent.trim(),themeButtons);
   for (const [theme,label] of [['light','浅色'],['dark','暗色']]) {
+    await openSection('appearance');
+    await wait(query(themeButtons));
     await byText(themeButtons,label);
     await wait(`document.documentElement.dataset.theme===${JSON.stringify(theme)} && document.querySelector('${themeButtons}[aria-pressed=true]')?.textContent.trim()===${JSON.stringify(label)}`);
+    await openSection('floating');
+    await wait(query(row));
     await open();
     await stroke('F11',15);
     await preview(normalized);
@@ -580,8 +606,12 @@ async function testFloatingShortcuts({rpc,js,evaluate,wait,press,byText,pointerB
     await press('Escape');
     await closed();
   }
+  await openSection('appearance');
+  await wait(query(themeButtons));
   await byText(themeButtons,originalTheme);
   await wait(`document.querySelector('${themeButtons}[aria-pressed=true]')?.textContent.trim()===${JSON.stringify(originalTheme)}`);
+  await openSection('floating');
+  await wait(query(row));
   assert.deepEqual(await calls(set),[{shortcut:'Ctrl+H'},{shortcut:'Ctrl+J'},{shortcut:'Ctrl+Alt+D'},{shortcut:''},{shortcut:'Ctrl+Alt+D'},{shortcut:'Ctrl+Alt+K'},{shortcut:'Ctrl+Alt+D'}]);
   log('FLOATING_SHORTCUT',{keyboard:true,imeCtrlSpace:true,occupiedPickerToRecorder:true,tabAndEscape:true,staleAndCancelledProbes:true,checkRetry:true,registrationRace:true,duplicateSaveBlocked:true,defaultAndClose:true,interceptHintAndClickCompose:true,minWidthBothThemes:true});
 }
@@ -606,7 +636,7 @@ async function run() {
     const js=(fn,...args)=>evaluate(`(${fn})(${args.map(x=>JSON.stringify(x)).join(',')})`);
     const wait=async expression=>{for(let i=0;i<150;i++){if(await evaluate(`Boolean(${expression})`))return;await pause(40);}throw Error(`Wait timed out: ${expression}\n${JSON.stringify(errors)}\n${await evaluate('document.body.innerText.slice(0,1000)')}`);};
     const click=selector=>js(s=>document.querySelector(s).click(),selector);
-    const press=async (key,mods=0)=>{const code=key.length===1?'Key'+key.toUpperCase():key;const v={Escape:27,Tab:9,Enter:13,Backspace:8,a:65,n:78}[key];await rpc('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:v,modifiers:mods,...(key==='Enter'?{text:'\r',unmodifiedText:'\r'}:{})});await rpc('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:v,modifiers:mods});};
+    const press=async (key,mods=0)=>{const code=key.length===1?'Key'+key.toUpperCase():key;const v={Escape:27,Tab:9,Enter:13,Backspace:8,ArrowUp:38,ArrowDown:40,a:65,n:78}[key];await rpc('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:v,modifiers:mods,...(key==='Enter'?{text:'\r',unmodifiedText:'\r'}:{})});await rpc('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:v,modifiers:mods});};
     const type=s=>rpc('Input.insertText',{text:s});
     const trace=()=>evaluate('audit.calls.map(x=>x.cmd)');
     const log=(name,data)=>console.log(name,JSON.stringify(data));
@@ -634,7 +664,12 @@ async function run() {
       const area = '.dw-app-update';
       const status = text => wait(`document.querySelector('${area} [role=status]')?.textContent.includes(${JSON.stringify(text)})`);
       const button = label => pointerByText(`${area} button`,label);
-      const settings = async () => { await click('button[aria-label="设置"]'); await wait(`document.querySelector('${area}')`); };
+      const settings = async () => {
+        await click('button[aria-label="设置"]');
+        await wait('document.querySelector(\'.dw-settings-nav-item[data-settings-section="about"]\')');
+        await click('.dw-settings-nav-item[data-settings-section="about"]');
+        await wait(`document.querySelector('${area}')`);
+      };
       const modeControl = `${area} [role=combobox][aria-label="更新方式"]`;
       const calls = cmd => js(c=>audit.calls.filter(x=>x.cmd===c).map(x=>x.args),cmd);
       const updateArgs = {version:'0.2.12'};
@@ -715,8 +750,12 @@ async function run() {
       await status('正在启动安装程序');
       assert.deepEqual(await calls('install_app_update'),[updateArgs,updateArgs]);
       assert.deepEqual(await calls('download_app_update'),[updateArgs,updateArgs]);
+      await click('.dw-settings-nav-item[data-settings-section="appearance"]');
+      await wait('document.querySelector(".dw-theme-seg")');
       await click('.dw-theme-seg button[aria-pressed=false]:last-child');
       await wait('document.documentElement.dataset.theme === "dark"');
+      await click('.dw-settings-nav-item[data-settings-section="about"]');
+      await wait(`document.querySelector('${area}')`);
       const geometry = await js(s=>{
         const section=document.querySelector(s);
         const {left,right}=section.getBoundingClientRect();
@@ -1187,6 +1226,8 @@ async function run() {
       await wait(`document.querySelector('${lunar}')?.getAttribute('aria-checked') === 'false'`);
       assert.equal(await evaluate('audit.snap.settings["ui.show_lunar"]'),'false');
 
+      await click('.dw-settings-nav-item[data-settings-section="floating"]');
+      await wait('document.querySelector(".dw-shortcut-setting")');
       await testFloatingShortcuts({rpc,js,evaluate,wait,press,byText,pointerByText,defer,log});
 
       await js(()=>document.querySelector('.dw-quick-detail-btn').focus());
@@ -1216,6 +1257,8 @@ async function run() {
       await type('send #workshop');
       await press('Enter');
       await wait('audit.snap.tasks.some(t=>t.title==="send" && t.tagId==="shop" && t.mode==="flex")');
+      await click('.dw-settings-nav-item[data-settings-section="schedule"]');
+      await wait('document.querySelector(".dw-tag-mgmt-row")');
       await js(()=>[...document.querySelectorAll('.dw-settings-card span')].find(el=>el.textContent==='#work').parentElement.parentElement.querySelector('button').click());
       await wait('!!document.querySelector("dialog.dw-modal[open]")');
       assert.equal(await evaluate('document.activeElement?.textContent?.trim()'),'取消');
@@ -1322,6 +1365,68 @@ async function run() {
       await click('.dw-pool-tabs [role=tab]:nth-child(1)');
       await wait('document.querySelector(".dw-pool-toolbar")');
       log('POOL_DRAG',{timeline:true,miniCalendar:true,monthCalendar:true,upcomingTab:true,cancelWrites:0,pointerDrag:true});
+      await rpc('Emulation.setFocusEmulationEnabled',{enabled:true});
+      await rpc('Page.navigate',{url:`http://127.0.0.1:${port}/?window=floating&capsule`});
+      const capInput = '.dw-fl-cap-quick input';
+      const submit = '.dw-fl-cap-quick button[type=submit]';
+      const resize = 'set_floating_capsule_quick_open';
+      const lastHold = 'audit.calls.filter(x=>x.cmd==="set_floating_dock_hold").at(-1)?.args.hold';
+      const focused = `document.activeElement.matches(${JSON.stringify(capInput)})`;
+      const pointerOn = async selector => {
+        const {x,y} = await js(s=>{const r=document.querySelector(s).getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};},selector);
+        await rpc('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});
+        await rpc('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1});
+      };
+      await wait('document.querySelector(".dw-fl-capsule") && [...audit.events.values()].includes("floating-quick-capture")');
+      const hotkey = async () => {
+        await js(()=>audit.emit('floating-quick-capture'));
+        await wait(`${focused} && ${lastHold} === true`);
+      };
+      const closed = () => wait(`document.querySelector('.dw-fl-capsule') && !document.querySelector('.dw-fl-cap-quick') && ${lastHold} === false`);
+      const closes = () => evaluate(`audit.calls.filter(x=>x.cmd===${JSON.stringify(resize)} && x.args.open===false).length`);
+      await hotkey();
+      await type('Retained quick draft');
+      await press('Tab');
+      await wait(`document.activeElement.matches(${JSON.stringify(submit)}) && ${lastHold} === true`);
+      await js(()=>{window.dispatchEvent(new Event('blur'));window.dispatchEvent(new Event('blur'));});
+      await closed();
+      assert.equal(await closes(),1,'repeated blur must shrink native capsule only once');
+      assert.equal(await writes('set_floating_visible'),0,'blur must not hide the whole window');
+      const trigger = '.dw-fl-capsule button[aria-label="快速记录"]';
+      await pointerOn(trigger);
+      await wait(`${focused} && document.activeElement.value === 'Retained quick draft'`);
+      await pointerOn('.dw-fl-cap-time');
+      await closed();
+      assert.equal(await closes(),2);
+      await js(()=>{audit.emit('floating-quick-capture');window.dispatchEvent(new Event('blur'));});
+      await closed();
+      await wait(`audit.calls.filter(x=>x.cmd===${JSON.stringify(resize)} && x.args.open===false).length === 3`);
+      await pause(70);
+      assert.equal(await evaluate(focused),false,'late focus must not resurrect closed quick capture');
+      await hotkey();
+      assert.equal(await evaluate('document.activeElement.value'),'Retained quick draft');
+      await press('Tab');
+      await press('Escape');
+      await closed();
+      await hotkey();
+      assert.equal(await evaluate('document.activeElement.value'),'');
+      await pointerOn('.dw-fl-capsule button[aria-label="隐藏桌面浮窗"]');
+      await closed();
+      assert.equal(await writes('set_floating_visible'),1);
+      assert.equal(await closes(),5);
+      assert.equal(await writes('create_task'),0);
+      await hotkey();
+      await type('Capsule click task');
+      await pointerByText(submit,'入库');
+      await closed();
+      assert.equal(await writes('create_task'),1);
+      await hotkey();
+      await type('Capsule enter task');
+      await press('Enter');
+      await closed();
+      assert.deepEqual(await evaluate('audit.calls.filter(x=>x.cmd==="create_task").map(x=>x.args.input.title)'),['Capsule click task','Capsule enter task']);
+      assert.equal(await closes(),7);
+      log('CAPSULE_QUICK_DISMISSAL',{autoFocus:true,windowBlur:true,outsideClick:true,focusRace:true,draft:true,tab:true,escape:true,hide:true,clickSubmit:true,enterSubmit:true});
     }
     if (mode === 'subtasks') {
       const openDrawer = async () => {
@@ -1882,10 +1987,31 @@ async function run() {
       await wait('document.querySelector(".dw-task-row")');
       const trashTarget = await setScroll('.dw-module-body', 240);
 
-      // 8) SettingsView: scroll
+      // 8) SettingsView: section switch + scroll + geometry across all sections
       await click('button[aria-label="设置"]');
-      await wait('document.querySelector(".dw-settings-stack")');
-      const settingsTarget = await setScroll('.dw-module-body', 380);
+      await wait('document.querySelector(".dw-settings-nav") && document.querySelector(".dw-settings-stack")');
+      for (const sec of ['appearance', 'schedule', 'floating', 'notifications', 'mcp', 'about']) {
+        await click(`.dw-settings-nav-item[data-settings-section="${sec}"]`);
+        await wait(`document.querySelector('.dw-settings-nav-item[data-settings-section="${sec}"].is-active')`);
+        const geo = await js(() => {
+          const content = document.querySelector('.dw-settings-content');
+          const nav = document.querySelector('.dw-settings-nav');
+          return {
+            navW: nav.getBoundingClientRect().width,
+            contentScrollW: content.scrollWidth,
+            contentClientW: content.clientWidth,
+          };
+        });
+        assert.ok(geo.navW >= 150 && geo.contentScrollW <= geo.contentClientW + 1, `settings section ${sec} overflowed: ${JSON.stringify(geo)}`);
+      }
+      await click('.dw-settings-nav-item[data-settings-section="schedule"]');
+      await wait('document.querySelector(".dw-settings-nav-item[data-settings-section=\\"schedule\\"].is-active")');
+      await js(() => document.querySelector('.dw-settings-nav-item[data-settings-section="schedule"]')?.focus());
+      await press('ArrowDown');
+      await wait('document.querySelector(".dw-settings-nav-item[data-settings-section=\\"floating\\"].is-active")');
+      await press('ArrowUp');
+      await wait('document.querySelector(".dw-settings-nav-item[data-settings-section=\\"schedule\\"].is-active")');
+      const settingsTarget = await setScroll('.dw-module-body', 240);
 
       // 9) Direct re-entries across all modules via IconRail must restore each page's previous position & filters
       await click('button[aria-label="全部任务管理"]');
@@ -1905,6 +2031,7 @@ async function run() {
 
       await click('button[aria-label="设置"]');
       await wait('document.querySelector(".dw-settings-stack")');
+      assert.ok(await evaluate('Boolean(document.querySelector(\'.dw-settings-nav-item[data-settings-section="schedule"].is-active\'))'), '设置 must restore active section');
       assertScrollNear(await getScroll('.dw-module-body'), settingsTarget, '设置 must restore scrollTop');
 
       // 10) Workbench Month view & History Back/Forward across dates in Day view

@@ -418,18 +418,19 @@ export function DayTimeline({
     monthEntry?.finish();
   }, [dayTasks, dayOccs, dayChildren, monthEntry, nowMinutes]);
 
-  // Auto-scroll smoothly to a freshly woven task or located subtask so it never disappears offscreen
+  // Auto-scroll to newly scheduled or located blocks.
   useEffect(() => {
     if (!justWovenTaskId || !scrollRef.current) return;
     const targetStart =
       dayTasks.find((t) => t.id === justWovenTaskId)?.startMin ??
-      dayChildren.find((c) => c.id === justWovenTaskId)?.schedule.startMin;
+      dayChildren.find((c) => c.id === justWovenTaskId)?.schedule.startMin ??
+      dayOccs.find((o) => o.id === justWovenTaskId)?.startMin ?? undefined;
     if (targetStart === undefined) return;
     scrollRef.current.scrollTo({
       top: Math.max(0, targetStart - 120),
       behavior: "smooth",
     });
-  }, [justWovenTaskId, dayTasks, dayChildren]);
+  }, [justWovenTaskId, dayTasks, dayChildren, dayOccs]);
 
   useEffect(() => {
     if (inlineRange) {
@@ -1531,7 +1532,7 @@ export function DayTimeline({
                     }}
                     className={`dw-event-block ev-${getColorClass(occ.tagId)} ${durCls}${compact ? " is-compact" : ""}${
                       spacious ? " is-spacious" : ""
-                    }${occ.done ? " is-done" : ""}${isPending ? " is-pending-reschedule" : ""}`}
+                    }${occ.done ? " is-done" : ""}${isPending ? " is-pending-reschedule" : ""}${justWovenTaskId === occ.id ? " is-just-woven" : ""}`}
                     style={{
                       top: `${startMin}px`,
                       height: `${height}px`,

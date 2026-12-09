@@ -510,6 +510,113 @@
   color: var(--w-rose-text);
 }
 
+/* Settings Split Layout & Navigation */
+.dw-settings-layout {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.dw-settings-nav {
+  flex: 0 0 200px;
+  min-width: 0;
+  padding: 20px 12px;
+  border-right: 1px solid var(--w-border);
+  background: var(--w-panel);
+  overflow-y: auto;
+}
+
+.dw-settings-nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.dw-settings-nav-item {
+  position: relative;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 12px 0 13px;
+  border-radius: var(--w-radius-md);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--w-text-2);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  transition:
+    background-color var(--w-dur-fast) var(--w-ease),
+    border-color var(--w-dur-fast) var(--w-ease),
+    color var(--w-dur-fast) var(--w-ease),
+    box-shadow var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-settings-nav-item:hover:not(.is-active) {
+  background: var(--w-hover);
+  color: var(--w-text);
+}
+
+.dw-settings-nav-item.is-active {
+  background: var(--w-rail-btn-active);
+  border-color: var(--w-rail-btn-active-border);
+  color: var(--w-accent-ink);
+  font-weight: 600;
+  box-shadow: var(--w-shadow-xs);
+}
+
+.dw-settings-nav-pill {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 16px;
+  border-radius: 0 3px 3px 0;
+  background: var(--w-rail-pill-color);
+  pointer-events: none;
+}
+
+.dw-settings-nav-icon {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  opacity: 0.84;
+}
+
+.dw-settings-nav-item.is-active .dw-settings-nav-icon {
+  opacity: 1;
+}
+
+.dw-settings-nav-label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dw-settings-nav-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--w-radius-pill);
+  background: var(--w-rail-pill-color);
+  flex-shrink: 0;
+}
+
+.dw-settings-content {
+  flex: 1;
+  min-width: 0;
+  padding: 20px 28px 36px;
+}
+
 /* Settings Cards */
 .dw-settings-stack {
   max-width: 720px;
@@ -517,6 +624,22 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.dw-settings-content .dw-settings-stack {
+  margin: 0;
+  animation: dw-view-enter 160ms var(--w-ease);
+}
+
+@media (max-width: 1040px) {
+  .dw-settings-nav {
+    flex-basis: 172px;
+    padding: 20px 10px;
+  }
+
+  .dw-settings-content {
+    padding: 20px 20px 36px;
+  }
 }
 
 .dw-settings-card {
@@ -1700,4 +1823,145 @@ dialog.dw-modal.dw-update-modal {
     border-left: none;
     border-top: 1px solid var(--w-border);
   }
+}
+
+/* Local MCP Server Settings Card */
+.dw-mcp-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.dw-mcp-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: var(--w-radius-pill);
+  border: 1px solid var(--w-border);
+  background: var(--w-subtle);
+  color: var(--w-text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.dw-mcp-status-pill.is-running {
+  background: var(--w-success-soft);
+  border-color: var(--w-success-border);
+  color: var(--w-success-text);
+}
+
+.dw-mcp-status-pill.is-error {
+  background: var(--w-rose-soft);
+  border-color: var(--w-rose-border);
+  color: var(--w-rose-text);
+}
+
+.dw-mcp-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.dw-mcp-error-banner {
+  padding: 10px 12px;
+  border-radius: var(--w-radius-md);
+  border: 1px solid var(--w-rose-border);
+  background: var(--w-banner-rose-bg);
+  color: var(--w-rose-text);
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.dw-mcp-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--w-border);
+}
+
+.dw-mcp-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.dw-mcp-field-meta {
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.dw-mcp-inline-code {
+  font-size: 11.5px;
+  color: var(--w-text-2);
+}
+
+.dw-mcp-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dw-mcp-port-input {
+  width: 96px;
+  height: 32px;
+  padding: 0 10px;
+}
+
+.dw-mcp-token-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 320px;
+  max-width: 460px;
+}
+
+.dw-mcp-token-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.dw-mcp-config-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--w-radius-md);
+  border: 1px solid var(--w-border);
+  background: var(--w-banner-neutral-bg);
+}
+
+.dw-mcp-config-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.dw-mcp-snippet {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--w-radius-sm);
+  border: 1px solid var(--w-border);
+  background: var(--w-input);
+  color: var(--w-text-2);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-x: auto;
+  user-select: text;
 }

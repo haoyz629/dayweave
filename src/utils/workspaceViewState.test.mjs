@@ -111,7 +111,7 @@ test("all non-workbench modules preserve and restore their snapshots on direct s
   };
   const recurringSnap = { tab: "archived", scrollTop: 195 };
   const trashSnap = { scrollTop: 145 };
-  const settingsSnap = { scrollTop: 520 };
+  const settingsSnap = { section: "mcp", scrollTop: 520 };
 
   nav = pushNavigation(nav, { activeModule: "tasks" }, { module: "workbench", snapshot: { dayScrollTop: 410 } });
   nav = pushNavigation(nav, { activeModule: "recurring" }, { module: "tasks", snapshot: tasksSnap });
@@ -133,9 +133,10 @@ test("all non-workbench modules preserve and restore their snapshots on direct s
   assert.deepEqual(nav.entries[nav.index].settingsSnapshot, settingsSnap);
 
   // Back step restores each historical visit's own snapshot
-  nav = stepNavigation(nav, -1, { module: "settings", snapshot: { scrollTop: 610 } });
+  nav = stepNavigation(nav, -1, { module: "settings", snapshot: { section: "about", scrollTop: 610 } });
   assert.equal(nav.entries[nav.index].activeModule, "trash");
   assert.deepEqual(nav.entries[nav.index].trashSnapshot, trashSnap);
+  assert.equal(nav.moduleSnapshots.settings?.section, "about");
   assert.equal(nav.moduleSnapshots.settings?.scrollTop, 610);
 });
 

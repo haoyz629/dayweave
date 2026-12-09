@@ -23,6 +23,7 @@ import {
   listRecurringOccurrencesRange,
   onFloatingQuickCapture,
   onFloatingStateUpdated,
+  onFloatingSurfaceRefresh,
   onMainThemeSynced,
   onWorkspaceUpdated,
   openMainWindowFocus,
@@ -227,16 +228,71 @@ export function FloatingApp() {
   const suppressClickAfterDragRef = useRef(false);
   const quickInputRef = useRef<HTMLInputElement>(null);
   const capInputRef = useRef<HTMLInputElement>(null);
+  const floatingViewRef = useRef(flState.view);
+  const capsuleQuickOpenRef = useRef(false);
+  const quickFocusTimerRef = useRef<number | null>(null);
+  const capsuleResizeRef = useRef(Promise.resolve());
   const surfaceRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const ctxMenuRef = useRef<HTMLDivElement>(null);
   const boardRef = useRef<HTMLDivElement>(null);
+  const repaintRafRef = useRef<number | null>(null);
+  const prevDockCollapsedRef = useRef(flState.dockCollapsed);
+
+  const nudgeSurfacePaint = useCallback(() => {
+    if (repaintRafRef.current !== null) {
+      window.cancelAnimationFrame(repaintRafRef.current);
+      repaintRafRef.current = null;
+    }
+    repaintRafRef.current = window.requestAnimationFrame(() => {
+      repaintRafRef.current = null;
+      const el = surfaceRef.current;
+      if (!el) return;
+      el.style.opacity = "0.999";
+      void el.offsetHeight;
+      repaintRafRef.current = window.requestAnimationFrame(() => {
+        repaintRafRef.current = null;
+        const latest = surfaceRef.current;
+        if (latest) latest.style.opacity = "";
+      });
+    });
+  }, []);
 
   const showToast = useCallback((text: string, isError = false, undo?: () => void | Promise<void>) => {
     setToast({ text, isError, undo });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), undo ? 6500 : 2000);
   }, []);
+
+  const cancelQuickFocus = useCallback(() => {
+    if (quickFocusTimerRef.current !== null) window.clearTimeout(quickFocusTimerRef.current);
+    quickFocusTimerRef.current = null;
+  }, []);
+
+  const scheduleQuickFocus = useCallback((capsule: boolean) => {
+    cancelQuickFocus();
+    quickFocusTimerRef.current = window.setTimeout(() => {
+      quickFocusTimerRef.current = null;
+      if (document.hasFocus()) (capsule ? capInputRef : quickInputRef).current?.focus();
+    }, 40);
+  }, [cancelQuickFocus]);
+
+  const resizeCapsuleQuick = useCallback((open: boolean) => {
+    // A dismissal can arrive before a manual open finishes resizing the native window.
+    capsuleResizeRef.current = capsuleResizeRef.current
+      .then(() => setFloatingCapsuleQuickOpen(open))
+      .catch(() => {});
+    return capsuleResizeRef.current;
+  }, []);
+
+  const closeCapsuleQuick = useCallback(() => {
+    cancelQuickFocus();
+    if (!capsuleQuickOpenRef.current) return capsuleResizeRef.current;
+    capsuleQuickOpenRef.current = false;
+    capInputRef.current?.blur();
+    setCapsuleQuickOpen(false);
+    return resizeCapsuleQuick(false);
+  }, [cancelQuickFocus, resizeCapsuleQuick]);
 
   // Build 42-day grid covering monthAnchor; keep today / out-of-grid selectedDate as
   // separate single-day queries so browsing far months never exceeds the 93-day backend cap.
@@ -275,6 +331,7 @@ export function FloatingApp() {
   useEffect(() => {
     void getFloatingState()
       .then((s) => {
+        floatingViewRef.current = s.view;
         setFlState(s);
         if (s.view === "month-compact" || s.view === "month-board") {
           setLastMonthStyle(s.view);
@@ -298,6 +355,8 @@ export function FloatingApp() {
     let stopFlState: (() => void) | undefined;
     let stopMainTheme: (() => void) | undefined;
     let stopQuick: (() => void) | undefined;
+    let stopSurfaceRefresh: (() => void) | undefined;
+    let disposed = false;
 
     void onWorkspaceUpdated(() => {
       if (timer) window.clearTimeout(timer);
@@ -322,42 +381,55 @@ export function FloatingApp() {
     window.addEventListener("storage", onStorage);
 
     void onFloatingStateUpdated((next) => {
+      if (floatingViewRef.current !== next.view || next.visible === false) void closeCapsuleQuick();
+      floatingViewRef.current = next.view;
       setFlState(next);
       if (next.view === "month-compact" || next.view === "month-board") {
         setLastMonthStyle(next.view);
-      }
-      if (next.view !== "capsule") {
-        setCapsuleQuickOpen(false);
       }
     }).then((fn) => {
       stopFlState = fn;
     });
 
     void onFloatingQuickCapture(() => {
+      if (disposed) return;
       setPopoverOpen(false);
       setCtxMenu(null);
-      setFlState((prev) => {
-        if (prev.view === "capsule") {
-          setCapsuleQuickOpen(true);
-          window.setTimeout(() => capInputRef.current?.focus(), 40);
-        } else {
-          window.setTimeout(() => quickInputRef.current?.focus(), 40);
-        }
-        return prev;
-      });
+      const capsule = floatingViewRef.current === "capsule";
+      if (capsule) {
+        capsuleQuickOpenRef.current = true;
+        setCapsuleQuickOpen(true);
+      }
+      scheduleQuickFocus(capsule);
     }).then((fn) => {
-      stopQuick = fn;
+      if (disposed) fn();
+      else stopQuick = fn;
+    });
+
+    void onFloatingSurfaceRefresh(() => {
+      if (disposed) return;
+      nudgeSurfacePaint();
+    }).then((fn) => {
+      if (disposed) fn();
+      else stopSurfaceRefresh = fn;
     });
 
     return () => {
+      disposed = true;
+      cancelQuickFocus();
+      if (repaintRafRef.current !== null) {
+        window.cancelAnimationFrame(repaintRafRef.current);
+        repaintRafRef.current = null;
+      }
       if (timer) window.clearTimeout(timer);
       window.removeEventListener("storage", onStorage);
       stopWorkspace?.();
       stopMainTheme?.();
       stopFlState?.();
       stopQuick?.();
+      stopSurfaceRefresh?.();
     };
-  }, [refreshData]);
+  }, [refreshData, cancelQuickFocus, closeCapsuleQuick, scheduleQuickFocus, nudgeSurfacePaint]);
 
   // Close appearance popover on outside pointerdown, Escape key, or when the floating window loses focus
   useEffect(() => {
@@ -417,10 +489,29 @@ export function FloatingApp() {
   }, [flState.view]);
 
   useEffect(() => {
-    const onWinBlur = () => setInputFocused(false);
+    const onWinBlur = () => {
+      setInputFocused(false);
+      void closeCapsuleQuick();
+    };
+    const onClick = (e: MouseEvent) => {
+      if (!(e.target instanceof Element) || e.target.closest(".dw-fl-cap-quick, [data-fl-cap-quick-trigger]")) return;
+      if (capsuleQuickOpenRef.current) void closeCapsuleQuick();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || !capsuleQuickOpenRef.current) return;
+      e.preventDefault();
+      setQuickText("");
+      void closeCapsuleQuick();
+    };
     window.addEventListener("blur", onWinBlur);
-    return () => window.removeEventListener("blur", onWinBlur);
-  }, []);
+    document.addEventListener("click", onClick);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("blur", onWinBlur);
+      document.removeEventListener("click", onClick);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [closeCapsuleQuick]);
 
   // Hold side-docked window open while user has popover/context menu/capsule quick-capture open or input focused
   // (drag/resize sessions are tracked directly in Rust, avoiding pointer-release IPC races)
@@ -431,11 +522,15 @@ export function FloatingApp() {
   }, [popoverOpen, ctxMenu, capsuleQuickOpen, inputFocused]);
 
   useEffect(() => {
+    const wasCollapsed = prevDockCollapsedRef.current;
+    prevDockCollapsedRef.current = flState.dockCollapsed;
     if (flState.dockCollapsed) {
       if (popoverOpen) setPopoverOpen(false);
       if (ctxMenu) setCtxMenu(null);
+    } else if (wasCollapsed) {
+      nudgeSurfacePaint();
     }
-  }, [flState.dockCollapsed, popoverOpen, ctxMenu]);
+  }, [flState.dockCollapsed, popoverOpen, ctxMenu, nudgeSurfacePaint]);
 
   const tagMap = useMemo(() => {
     const m = new Map<string, Tag>();
@@ -670,28 +765,26 @@ export function FloatingApp() {
     if (nextView === "month-compact" || nextView === "month-board") {
       setLastMonthStyle(nextView);
     }
-    if (nextView !== "capsule") {
-      setCapsuleQuickOpen(false);
-    }
+    await closeCapsuleQuick();
     try {
       const updated = await setFloatingView(nextView);
       setFlState(updated);
     } catch (err) {
       showToast(`切换视图失败：${String(err)}`, true);
     }
-  }, [showToast]);
+  }, [closeCapsuleQuick, showToast]);
 
-  const toggleCapsuleQuick = useCallback(async (nextOpen: boolean) => {
-    setCapsuleQuickOpen(nextOpen);
-    try {
-      await setFloatingCapsuleQuickOpen(nextOpen);
-      if (nextOpen) {
-        window.setTimeout(() => capInputRef.current?.focus(), 40);
-      }
-    } catch {
-      // ignore resize error
+  const toggleCapsuleQuick = useCallback(() => {
+    if (capsuleQuickOpenRef.current) {
+      void closeCapsuleQuick();
+      return;
     }
-  }, []);
+    capsuleQuickOpenRef.current = true;
+    setCapsuleQuickOpen(true);
+    const resize = resizeCapsuleQuick(true);
+    scheduleQuickFocus(true);
+    return resize;
+  }, [closeCapsuleQuick, resizeCapsuleQuick, scheduleQuickFocus]);
 
   const handleToggleLayer = useCallback(
     async (nextLayer?: FloatingLayer) => {
@@ -786,13 +879,14 @@ export function FloatingApp() {
   const handleHideFloating = useCallback(async () => {
     setPopoverOpen(false);
     setCtxMenu(null);
+    await closeCapsuleQuick();
     try {
       const updated = await setFloatingVisible(false);
       setFlState(updated);
     } catch (err) {
       showToast(`隐藏浮窗失败：${String(err)}`, true);
     }
-  }, [showToast]);
+  }, [closeCapsuleQuick, showToast]);
 
   const handleOpenCtxMenu = useCallback((e: ReactMouseEvent<HTMLElement>) => {
     e.preventDefault();
@@ -1069,7 +1163,7 @@ export function FloatingApp() {
           setPoolOpen(true);
         }
         if (fromCapsule) {
-          await toggleCapsuleQuick(false);
+          await closeCapsuleQuick();
         } else {
           showToast(`已录入「${created.title}」`);
         }
@@ -1088,7 +1182,7 @@ export function FloatingApp() {
       clock.date,
       activeTargetDate,
       flState.view,
-      toggleCapsuleQuick,
+      closeCapsuleQuick,
       showToast,
     ],
   );
@@ -1612,7 +1706,8 @@ export function FloatingApp() {
                 type="button"
                 className={`dw-fl-ico${capsuleQuickOpen ? " is-active" : ""}`}
                 aria-label="快速记录"
-                onClick={() => void toggleCapsuleQuick(!capsuleQuickOpen)}
+                data-fl-cap-quick-trigger
+                onClick={toggleCapsuleQuick}
               >
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
                   <path d="M8 3.25v9.5M3.25 8h9.5" />
@@ -1665,15 +1760,6 @@ export function FloatingApp() {
                   className="dw-fl-quick-input"
                   value={quickText}
                   onChange={(e) => setQuickText(e.target.value)}
-                  onFocus={() => setInputFocused(true)}
-                  onBlur={() => setInputFocused(false)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") {
-                      e.preventDefault();
-                      setQuickText("");
-                      void toggleCapsuleQuick(false);
-                    }
-                  }}
                   placeholder="16:30 复盘 30m #P1"
                 />
                 {quickText.trim() && (

@@ -1,4 +1,4 @@
-use chrono::DateTime;
+use chrono::{DateTime, Duration, FixedOffset};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::domain::{minutes_to_rfc3339, shanghai_now};
 use crate::error::AppResult;
 
-use super::{Database, TaskBlockNotificationDto};
+use super::{Database, RecurringOccurrenceDto, RecurringOccurrenceStateInput, TaskBlockNotificationDto};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DueReminderSnooze {
@@ -33,13 +33,31 @@ impl Database {
         block_id.strip_prefix("subtask:")
     }
 
-    fn reminder_task_is_current(
-        connection: &rusqlite::Connection,
-        reminder: &TaskBlockNotificationDto,
-    ) -> AppResult<bool> {
-        let row: Option<(String, i64, i64, String)> =
-            if let Some(sub_id) = Self::reminder_subtask_id(&reminder.block_id) {
-                connection
+    fn reminder_recurring_date(reminder: &TaskBlockNotificationDto) -> Option<&str> {
+        let (rule_id, date) = reminder.block_id.strip_prefix("ro:")?.rsplit_once(':')?;
+        (rule_id == reminder.task_id).then_some(date)
+    }
+
+    fn timed_recurring_reminder_occurrences(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> AppResult<impl Iterator<Item = (RecurringOccurrenceDto, i64)>> {
+        Ok(self.list_recurring_occurrences_range(from, to)?.into_iter().filter_map(|occurrence| {
+            let start = occurrence.start_min?;
+            (occurrence.mode == "timeline" && !occurrence.done && !occurrence.skipped)
+                .then_some((occurrence, start))
+        }))
+    }
+
+    fn reminder_task_is_current(&self, reminder: &TaskBlockNotificationDto) -> AppResult<bool> {
+        let row: Option<(String, i64, i64, Option<String>)> =
+            if let Some(date) = Self::reminder_recurring_date(reminder) {
+                self.timed_recurring_reminder_occurrences(date, date)?
+                    .find(|(occurrence, _)| occurrence.id == reminder.block_id)
+                    .map(|(occurrence, start)| (occurrence.occurrence_date, start, occurrence.duration, None))
+            } else if let Some(sub_id) = Self::reminder_subtask_id(&reminder.block_id) {
+                self.connection
                     .query_row(
                         "SELECT s.scheduled_date, s.scheduled_start_min, s.scheduled_duration, t.updated_at
                          FROM task_subtasks s
@@ -52,7 +70,7 @@ impl Database {
                     )
                     .optional()?
             } else {
-                connection
+                self.connection
                     .query_row(
                         "SELECT date, start_min, duration, updated_at FROM tasks WHERE id = ?1 AND mode = 'timeline' AND done = 0 AND deleted_at IS NULL",
                         [&reminder.task_id],
@@ -60,27 +78,34 @@ impl Database {
                     )
                     .optional()?
             };
-        let Some((date, start_min, duration, updated_at)) = row else {
+        let Some((date, start_min, duration, revision)) = row else {
             return Ok(false);
         };
         let starts_at = minutes_to_rfc3339(&date, start_min)?;
         let ends_at = minutes_to_rfc3339(&date, (start_min + duration).min(24 * 60))?;
         Ok(starts_at == reminder.starts_at
             && ends_at == reminder.ends_at
-            && reminder.schedule_revision.as_deref() == Some(updated_at.as_str()))
+            && reminder.schedule_revision == revision)
     }
 
     pub fn claim_due_task_block_notifications(
         &mut self,
         lead_minutes: i64,
     ) -> AppResult<Vec<TaskBlockNotificationDto>> {
+        self.claim_due_task_block_notifications_at(lead_minutes, shanghai_now())
+    }
+
+    fn claim_due_task_block_notifications_at(
+        &mut self,
+        lead_minutes: i64,
+        now: DateTime<FixedOffset>,
+    ) -> AppResult<Vec<TaskBlockNotificationDto>> {
         if lead_minutes <= 0 {
             return Ok(Vec::new());
         }
-        let now = shanghai_now();
         let today = now.format("%Y-%m-%d").to_string();
         let now_ts = now.timestamp();
-        let window_secs = lead_minutes * 60;
+        let window_secs = lead_minutes.saturating_mul(60);
 
         let mut stmt = self.connection.prepare(
             "SELECT t.id, t.id, t.title, t.note, t.priority, COALESCE(tg.name, ''), t.date, t.start_min, t.duration, t.updated_at
@@ -96,7 +121,7 @@ impl Database {
              WHERE t.mode = 'flex' AND t.deleted_at IS NULL AND s.done = 0
                AND s.scheduled_date = ?1 AND s.scheduled_start_min IS NOT NULL AND s.scheduled_duration IS NOT NULL",
         )?;
-        let candidates: Vec<(String, String, String, String, String, String, String, i64, i64, String)> = stmt
+        let mut candidates: Vec<(String, String, String, String, String, String, String, i64, i64, Option<String>)> = stmt
             .query_map([&today], |r| {
                 Ok((
                     r.get(0)?,
@@ -114,8 +139,21 @@ impl Database {
             .collect::<Result<Vec<_>, _>>()?;
         drop(stmt);
 
+        // A block ending at midnight belongs to the previous day, including the 60s grace period.
+        let from = (now - Duration::seconds(61)).format("%Y-%m-%d").to_string();
+        let to = (now + Duration::seconds(window_secs.min(24 * 60 * 60))).format("%Y-%m-%d").to_string();
+        let mut tag_name = self.connection.prepare_cached("SELECT name FROM tags WHERE id = ?1")?;
+        for (occurrence, start_min) in self.timed_recurring_reminder_occurrences(&from, &to)? {
+            let name = tag_name.query_row([&occurrence.tag_id], |r| r.get(0)).optional()?.unwrap_or_default();
+            candidates.push((
+                occurrence.id, occurrence.rule_id, occurrence.title, occurrence.note, occurrence.priority,
+                name, occurrence.occurrence_date, start_min, occurrence.duration, None,
+            ));
+        }
+        drop(tag_name);
+
         let mut due = Vec::new();
-        for (block_id, task_id, title, note, priority, tag_name, date, start_min, duration, updated_at) in candidates {
+        for (block_id, task_id, title, note, priority, tag_name, date, start_min, duration, revision) in candidates {
             let starts_at = minutes_to_rfc3339(&date, start_min)?;
             let ends_at = minutes_to_rfc3339(&date, (start_min + duration).min(24 * 60))?;
             let start_dt = DateTime::parse_from_rfc3339(&starts_at)
@@ -141,7 +179,7 @@ impl Database {
                         block_id,
                         if is_end { "end" } else { "start" },
                         event_str,
-                        updated_at
+                        revision.as_deref().unwrap_or_default()
                     );
                     let inserted = self.connection.execute(
                         "INSERT OR IGNORE INTO task_reminder_sent (reminder_key, sent_at) VALUES (?1, ?2)",
@@ -159,7 +197,7 @@ impl Database {
                             ends_at: ends_at.clone(),
                             event_at: event_str.clone(),
                             is_end,
-                            schedule_revision: Some(updated_at.clone()),
+                            schedule_revision: revision.clone(),
                         });
                     }
                 }
@@ -172,8 +210,19 @@ impl Database {
         &mut self,
         reminder: &TaskBlockNotificationDto,
     ) -> AppResult<bool> {
-        if !reminder.is_end || !Self::reminder_task_is_current(&self.connection, reminder)? {
+        if !reminder.is_end || !self.reminder_task_is_current(reminder)? {
             return Ok(false);
+        }
+        if let Some(date) = Self::reminder_recurring_date(reminder) {
+            self.set_recurring_occurrence_state(RecurringOccurrenceStateInput {
+                rule_id: reminder.task_id.clone(),
+                occurrence_date: date.into(),
+                done: Some(true),
+                skipped: None,
+                override_start_min: None,
+                override_duration: None,
+            })?;
+            return Ok(true);
         }
         let now = crate::domain::now_rfc3339();
         if let Some(sub_id) = Self::reminder_subtask_id(&reminder.block_id) {
@@ -201,7 +250,7 @@ impl Database {
         reminder: &TaskBlockNotificationDto,
         now: &str,
     ) -> AppResult<bool> {
-        if !Self::reminder_task_is_current(&self.connection, reminder)? {
+        if !self.reminder_task_is_current(reminder)? {
             return Ok(false);
         }
         let key = format!(
@@ -226,7 +275,7 @@ impl Database {
         &mut self,
         now: &str,
     ) -> AppResult<Vec<DueReminderSnooze>> {
-        let transaction = self.connection.transaction()?;
+        let transaction = self.connection.unchecked_transaction()?;
         let due = {
             let mut stmt = transaction.prepare(
                 "SELECT id, payload FROM task_reminder_snoozes WHERE status = 'pending' AND julianday(fire_at) <= julianday(?1)",
@@ -243,7 +292,7 @@ impl Database {
                 "UPDATE task_reminder_snoozes SET status = 'sent' WHERE id = ?1 AND status = 'pending'",
                 [&id],
             )?;
-            if changed == 1 && Self::reminder_task_is_current(&transaction, &reminder)? {
+            if changed == 1 && self.reminder_task_is_current(&reminder)? {
                 claimed.push(DueReminderSnooze {
                     reminder,
                     is_snoozed: true,
@@ -257,19 +306,138 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
-    use chrono::Timelike;
-
     use super::*;
-    use crate::database::{SubtaskInput, SubtaskSchedule, TaskInput};
+    use crate::database::{RecurringRuleInput, SubtaskInput, SubtaskSchedule, TaskInput};
+
+    const TODAY: &str = "2026-11-23";
+    const TOMORROW: &str = "2026-11-24";
+
+    fn at(value: &str) -> DateTime<FixedOffset> {
+        DateTime::parse_from_rfc3339(value).unwrap()
+    }
+
+    fn daily_rule() -> RecurringRuleInput {
+        serde_json::from_value(serde_json::json!({
+            "title": "每日练习",
+            "note": "记得热身",
+            "priority": "P2",
+            "frequency": "daily",
+            "startsOn": TODAY,
+            "startMin": 540,
+            "duration": 15
+        })).unwrap()
+    }
+
+    #[test]
+    fn recurring_reminders_follow_schedule_dedupe_snooze_and_complete_only_one_date() {
+        let mut db = Database::in_memory().unwrap();
+        let tag = db.create_tag("练习", "blue").unwrap();
+        let rule = db.create_recurring_rule(RecurringRuleInput { tag_id: tag.id, ..daily_rule() }).unwrap();
+        let now = at("2026-11-23T08:55:00+08:00");
+        assert!(db.claim_due_task_block_notifications_at(0, now).unwrap().is_empty());
+        let due = db.claim_due_task_block_notifications_at(5, now).unwrap();
+        let [start] = due.as_slice() else { panic!("expected only a start reminder: {due:?}") };
+        assert!(!start.is_end);
+        assert_eq!(start.block_id, format!("ro:{}:{TODAY}", rule.id));
+        assert_eq!(start.task_id, rule.id);
+        assert_eq!(start.task_title, "每日练习");
+        assert_eq!(start.task_notes.as_deref(), Some("记得热身"));
+        assert_eq!(start.task_priority.as_deref(), Some("P2"));
+        assert_eq!(start.task_tags, ["练习"]);
+        assert!(!db.complete_task_block_reminder(start).unwrap());
+        assert!(db.claim_due_task_block_notifications_at(5, now).unwrap().is_empty());
+
+        assert!(db.snooze_task_block_reminder(start, &now.to_rfc3339()).unwrap());
+        assert!(!db.snooze_task_block_reminder(start, &now.to_rfc3339()).unwrap());
+        assert!(db.claim_due_task_block_reminder_snoozes("2026-11-23T08:59:59+08:00").unwrap().is_empty());
+        let snoozed = db.claim_due_task_block_reminder_snoozes("2026-11-23T09:00:00+08:00").unwrap();
+        assert_eq!(snoozed.len(), 1);
+        assert!(snoozed[0].is_snoozed);
+        assert_eq!(&snoozed[0].reminder, start);
+        assert!(db.claim_due_task_block_reminder_snoozes("2026-11-23T09:00:00+08:00").unwrap().is_empty());
+
+        let due = db.claim_due_task_block_notifications_at(5, at("2026-11-23T09:10:00+08:00")).unwrap();
+        let [end] = due.as_slice() else { panic!("expected only an end reminder: {due:?}") };
+        assert!(end.is_end);
+        assert_eq!(end.event_at, "2026-11-23T09:15:00+08:00");
+        assert!(db.complete_task_block_reminder(end).unwrap());
+        assert!(!db.complete_task_block_reminder(end).unwrap());
+        let occurrences = db.list_recurring_occurrences_range(TODAY, TOMORROW).unwrap();
+        assert!(occurrences[0].done);
+        assert!(!occurrences[1].done);
+        assert_eq!(db.claim_due_task_block_notifications_at(5, at("2026-11-24T08:55:00+08:00")).unwrap()[0].block_id, occurrences[1].id);
+    }
+
+    #[test]
+    fn recurring_reminders_ignore_unscheduled_and_inactive_occurrences_and_reject_stale_actions() {
+        let mut db = Database::in_memory().unwrap();
+        db.create_recurring_rule(RecurringRuleInput { mode: "pool".into(), ..daily_rule() }).unwrap();
+        db.create_recurring_rule(RecurringRuleInput { active: false, ..daily_rule() }).unwrap();
+        db.create_recurring_rule(RecurringRuleInput { starts_on: TOMORROW.into(), ..daily_rule() }).unwrap();
+        let archived = db.create_recurring_rule(daily_rule()).unwrap();
+        db.archive_recurring_rule(&archived.id).unwrap();
+        for done in [true, false] {
+            let rule = db.create_recurring_rule(daily_rule()).unwrap();
+            db.set_recurring_occurrence_state(RecurringOccurrenceStateInput {
+                rule_id: rule.id,
+                occurrence_date: TODAY.into(),
+                done: Some(done),
+                skipped: Some(!done),
+                override_start_min: None,
+                override_duration: None,
+            }).unwrap();
+        }
+        let rule = db.create_recurring_rule(daily_rule()).unwrap();
+        let now = at("2026-11-23T08:55:00+08:00");
+        let due = db.claim_due_task_block_notifications_at(20, now).unwrap();
+        assert_eq!(due.len(), 2);
+        assert!(due.iter().all(|reminder| reminder.task_id == rule.id));
+        let end = due.iter().find(|reminder| reminder.is_end).unwrap();
+        assert!(db.snooze_task_block_reminder(end, &now.to_rfc3339()).unwrap());
+        db.set_recurring_occurrence_state(RecurringOccurrenceStateInput {
+            rule_id: rule.id.clone(),
+            occurrence_date: TODAY.into(),
+            done: None,
+            skipped: None,
+            override_start_min: Some(Some(570)),
+            override_duration: Some(Some(20)),
+        }).unwrap();
+        assert!(!db.complete_task_block_reminder(end).unwrap());
+        assert!(!db.snooze_task_block_reminder(end, &now.to_rfc3339()).unwrap());
+        assert!(db.claim_due_task_block_reminder_snoozes("2026-11-23T09:00:00+08:00").unwrap().is_empty());
+        assert!(db.claim_due_task_block_notifications_at(5, at("2026-11-23T09:10:00+08:00")).unwrap().is_empty());
+        let due = db.claim_due_task_block_notifications_at(5, at("2026-11-23T09:45:00+08:00")).unwrap();
+        let [end] = due.as_slice() else { panic!("expected rescheduled end: {due:?}") };
+        assert_eq!(end.starts_at, "2026-11-23T09:30:00+08:00");
+        assert_eq!(end.event_at, "2026-11-23T09:50:00+08:00");
+        db.toggle_recurring_rule(&rule.id, false).unwrap();
+        assert!(!db.complete_task_block_reminder(end).unwrap());
+    }
+
+    #[test]
+    fn recurring_reminders_use_the_occurrence_date_across_midnight() {
+        let mut db = Database::in_memory().unwrap();
+        let late = db.create_recurring_rule(RecurringRuleInput { start_min: Some(1425), ..daily_rule() }).unwrap();
+        let early = db.create_recurring_rule(RecurringRuleInput { start_min: Some(0), starts_on: TOMORROW.into(), ..daily_rule() }).unwrap();
+        let due = db.claim_due_task_block_notifications_at(5, at("2026-11-24T00:01:00+08:00")).unwrap();
+        let end = due.iter().find(|r| r.is_end).unwrap();
+        assert_eq!(end.block_id, format!("ro:{}:{TODAY}", late.id));
+        assert_eq!(end.event_at, "2026-11-24T00:00:00+08:00");
+        assert!(db.complete_task_block_reminder(end).unwrap());
+        let start = due.iter().find(|r| !r.is_end).unwrap();
+        assert_eq!(start.block_id, format!("ro:{}:{TOMORROW}", early.id));
+
+        let due = db.claim_due_task_block_notifications_at(5, at("2026-11-24T23:55:00+08:00")).unwrap();
+        assert_eq!(due.len(), 2);
+        assert!(due.iter().any(|r| !r.is_end && r.block_id == format!("ro:{}:2026-11-25", early.id)));
+    }
 
     #[test]
     fn scheduled_subtask_reminder_claims_snoozes_and_completes_subtask() {
         let mut db = Database::in_memory().unwrap();
-        let now = shanghai_now();
-        let today = now.format("%Y-%m-%d").to_string();
-        let now_min = (now.hour() * 60 + now.minute()) as i64;
-        // Pick a valid 5-minute aligned block whose start and end are both ahead of now (within lead window).
-        let start_min = (((now_min + 4) / 5) * 5).min(1410);
+        let now = at("2026-11-23T08:55:00+08:00");
+        let today = TODAY.to_string();
+        let start_min = 540;
         let duration = 20;
         let parent = db
             .create_task(
@@ -308,7 +476,7 @@ mod tests {
             )
             .unwrap();
 
-        let due = db.claim_due_task_block_notifications(35).unwrap();
+        let due = db.claim_due_task_block_notifications_at(35, now).unwrap();
         let start_rem = due.iter().find(|r| r.block_id == "subtask:sub-rem" && !r.is_end).unwrap();
         let end_rem = due.iter().find(|r| r.block_id == "subtask:sub-rem" && r.is_end).unwrap();
         assert_eq!(start_rem.task_id, parent.id);

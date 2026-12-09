@@ -78,13 +78,26 @@ export interface ScrollOnlyViewSnapshot {
   scrollTop: number;
 }
 
+export type SettingsSection =
+  | "appearance"
+  | "schedule"
+  | "floating"
+  | "notifications"
+  | "mcp"
+  | "about";
+
+export interface SettingsViewSnapshot {
+  section: SettingsSection;
+  scrollTop: number;
+}
+
 export interface ModuleSnapshotMap {
   workbench?: WorkbenchViewSnapshot;
   tasks?: AllTasksViewSnapshot;
   insights?: InsightsViewSnapshot;
   recurring?: RecurringViewSnapshot;
   trash?: ScrollOnlyViewSnapshot;
-  settings?: ScrollOnlyViewSnapshot;
+  settings?: SettingsViewSnapshot;
 }
 
 export type LeavingViewSnapshot =
@@ -93,7 +106,7 @@ export type LeavingViewSnapshot =
   | { module: "insights"; snapshot: InsightsViewSnapshot }
   | { module: "recurring"; snapshot: RecurringViewSnapshot }
   | { module: "trash"; snapshot: ScrollOnlyViewSnapshot }
-  | { module: "settings"; snapshot: ScrollOnlyViewSnapshot };
+  | { module: "settings"; snapshot: SettingsViewSnapshot };
 
 export interface WorkspaceLocation {
   activeModule: AppModule;
@@ -104,7 +117,7 @@ export interface WorkspaceLocation {
   insightsSnapshot?: InsightsViewSnapshot;
   recurringSnapshot?: RecurringViewSnapshot;
   trashSnapshot?: ScrollOnlyViewSnapshot;
-  settingsSnapshot?: ScrollOnlyViewSnapshot;
+  settingsSnapshot?: SettingsViewSnapshot;
 }
 
 export type WorkspaceLocationChange = Pick<

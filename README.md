@@ -1,59 +1,64 @@
 <div align="center">
-  <img src="src-tauri/icons/dayweave.svg" alt="今序图标" width="76" />
+  <img src="src-tauri/icons/dayweave.svg" width="72" height="72" alt="今序图标" />
   <h1>今序 · Dayweave</h1>
-  <p><strong>面向 Windows 的本地任务与日程工作台</strong><br />离线可用 · 无需账号 · 本地 SQLite · 本地 MCP · 浅色 / 暗色双主题</p>
-  <p><strong><a href="https://github.com/haoyz629/dayweave/releases">下载 Windows 安装包</a></strong> · <a href="#核心功能">核心功能</a> · <a href="#本地-mcp-服务">本地 MCP</a> · <a href="#本地运行">本地运行</a></p>
-  <p>版本 <strong>0.2.12</strong> · Windows 10 / 11（64 位） · <a href="LICENSE">MIT License</a></p>
+  <p><strong>把待办放进真实的一天。</strong></p>
+  <p>Windows 上的本地任务与日程工作台。无需注册，离线也能安排、查看和完成任务。</p>
+  <p><strong><a href="https://github.com/haoyz629/dayweave/releases/latest">下载 Windows 安装包</a></strong> · <a href="#本地开发">本地开发</a> · <a href="LICENSE">MIT License</a></p>
 </div>
 
-![浅色日视图](docs/assets/preview-day-timeline.png)
+<img src="docs/assets/preview-day-split.png" alt="今序的日视图：斜线分割的浅色与深色界面，左侧是待安排与全天／多日任务，右侧时间轴可并排显示重叠任务" />
 
-## 核心功能
+## 从待办到日程
 
-### 待办编织与日时间轴
-- **三态任务调度**：先放进「待安排」，再拖入日时间轴具体时段，或设为「全天 / 多日」。
-- **非独占排布**：同一时段支持多任务并排显示，支持拖拽调时与边缘拉伸改时长。
-- **子任务单独排期**：跨日任务可保留原日期范围，仅将其中一步排入时间轴，计入当日进度并支持提醒。
-- **快速录入**：顶栏支持自然语义输入，如 `整理周报 45m`、`评审方案 14:30 1.5h #工作`、`修复导出异常 #P1`。
+1. **先记下。** 不确定什么时候做，就放进「待安排」。快录支持直接输入时长、时间和标签，例如 `评审方案 14:30 1.5h #工作`。
+2. **给任务合适的位置。** 没有固定时段的事设为「全天／多日」；有明确时间的事拖到日时间轴。同一时段的多件事可以并排查看。
+3. **给大任务先排下一步。** 保留父任务的日期范围，把一个子任务单独排进今天。完成后，它会计入当天进度。
 
-![暗色日视图](docs/assets/preview-day-dark.png)
+任务、排期和完成记录保存在本机 SQLite 数据库中。安排、查看和完成任务不依赖云端账号；检查更新、更新节假日数据等功能需要联网。
 
-### 桌面浮窗
-- 提供**悬浮胶囊、今日轻单、紧凑月历、桌面大月历**四种形态，在桌面直接查看、快录与勾选完成。
-- 默认用 `Ctrl + Alt + D` 全局呼出并聚焦快录；可在设置中按键录入自定义组合，保存前检测 Windows 当前能否注册，也可关闭全局快捷键。
-- 支持置顶守护、贴靠桌面（`Win + D` 保留）、贴边收起、位置锁定与透明度调节。
-- 主应用与浮窗均支持浅色 / 暗色模式，浮窗可跟随主应用或独立切换。
+## 日常使用
 
-![桌面浮窗](docs/assets/preview-floating-widget.png)
+- **月历**：查看跨日任务、农历、节气和法定节假日，也可直接把待安排任务拖放到日期上。
+- **重复事项与提醒**：支持每天、法定工作日、每周指定日期或每月固定日期；调整规则保留历史记录。定时任务可设置 Windows 开始前或结束前提醒。
+- **桌面浮窗**：在悬浮胶囊、今日轻单、紧凑月历和桌面大月历之间切换；可用全局快捷键唤出快录，不必先打开主窗口。
+- **多维看板**：回看完成趋势、活跃时段与标签分布，或检查未来哪些天排得太满、哪些时段有重叠。
 
-### 多维看板
-- **复盘洞察**：按本周、本月、近 30 天、近 90 天或今年查看完成趋势曲线、日历热力图、时段热力图与标签分布。
-- **未来安排**：标出未来 7–90 天的高负荷日期与重叠时段，明细支持一键复制或导出 Markdown。
+<details>
+<summary>查看更多界面截图</summary>
 
-![多维看板](docs/assets/preview-insights-board.png)
+**月历**
 
-### 月历、重复规则与提醒
-- 月历展示跨日任务条、农历、节气及法定节假日「休 / 班」标记，支持按年联网更新公开节假日数据。
-- 重复事项支持按天、法定工作日、指定星期或每月固定日期生成，调整规则不影响历史记录。
-- 支持 Windows 原生开始前 / 结束前提醒、草稿箱、30 天回收站、短时撤销及应用内签名更新（GitHub / Gitee）。
+![今序月历：跨日任务、节气和休班标记](docs/assets/preview-month-view.png)
 
-![月视图](docs/assets/preview-month-view.png)
+**桌面浮窗**
 
-### 本地 MCP 服务
-- **本机直连 AI Agent**：内置本地 Streamable HTTP 服务（默认 `http://127.0.0.1:38471/mcp`），支持接入 Claude Code、Codex、Cursor、Antigravity 等本地客户端。
-- **完整任务读写**：支持上下文与标签查询、任务单条 / 批量增删改与回收站恢复、子任务勾选与排期、重复事项状态更新与顺延，写入实时同步至主窗口与桌面浮窗。
-- **默认关闭与本机鉴权**：随应用启停、仅监听 `127.0.0.1` 并强制 Bearer Token 校验，可在「偏好设置 → 本地 MCP」一键开启、修改端口、重置令牌并复制接入配置 JSON。
+![今序桌面浮窗的任务清单与日历](docs/assets/preview-floating-widget.png)
 
-## 本地运行
+**多维看板**
 
-需要 Node.js 22+、Rust 工具链与 [Tauri Windows 构建依赖](https://v2.tauri.app/start/prerequisites/#windows)：
+![今序多维看板：完成趋势、日历热力图与标签分布](docs/assets/preview-insights-board.png)
+
+</details>
+
+## 下载与安装
+
+支持 **Windows 10／11（64 位）**。到 [GitHub Releases](https://github.com/haoyz629/dayweave/releases/latest) 的 **Assets** 下载 `.exe` 安装包。已发布版本支持哪些功能，以对应的发布说明为准；本页介绍的是仓库当前源码。
+
+## 本地 MCP
+
+当前源码提供可选的本地 MCP 服务，默认关闭。需要让支持 MCP 的客户端查询或修改任务时，在「偏好设置 → 本地 MCP」启用服务，并复制接入配置。默认地址为 `http://127.0.0.1:38471/mcp`；服务仅监听本机，要求 Bearer Token 鉴权。日常使用今序无需开启 MCP。
+
+## 本地开发
+
+技术栈：**Tauri v2 · React · TypeScript · Rust · SQLite**。在 Windows 上准备 Node.js 22+、Rust 工具链和 [Tauri 构建依赖](https://v2.tauri.app/start/prerequisites/#windows)，然后在仓库根目录运行：
 
 ```powershell
 npm ci
 npm run tauri:dev
 ```
 
-## 致谢与协议
+## 反馈与许可
 
-- 感谢 [Linux.do 社区](https://linux.do/)。
-- 本项目采用 [MIT License](LICENSE) 开源。第三方依赖和素材仍适用各自的许可证。
+欢迎在 [GitHub Issues](https://github.com/haoyz629/dayweave/issues) 反馈问题或建议。报错时可以附上应用版本、Windows 版本和复现步骤，记得隐去截图中的私人任务和 MCP 令牌。
+
+本项目采用 [MIT License](LICENSE)；第三方依赖与素材适用各自的许可证。感谢 [Linux.do 社区](https://linux.do/)。

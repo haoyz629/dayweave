@@ -48,6 +48,7 @@ import {
   undoPostponeRecurringOccurrence,
   updateRecurringRule,
   updateTask,
+  updateTaskSchedules,
   setSubtaskDone,
   setSubtaskSchedule,
   upsertDraft,
@@ -78,8 +79,11 @@ import {
   fmtMinutes,
   formatDateShortCn,
   shanghaiNowParts,
+  shiftDate,
 } from "./utils/dateUtils";
 import { parseQuickCapture } from "./utils/quickCapture";
+import { isShortcutRecorderTarget, matchesNewTaskShortcut } from "./utils/newTaskShortcut";
+import { isMultiDay, overdueTasksOn, planOverdue, scheduleState, todayOccupancy, type OverdueAction, type TaskScheduleChange } from "./utils/overdueRollover";
 import {
   applyDocumentTheme,
   nextThemeMode,
@@ -214,6 +218,8 @@ export default function App() {
 
   const [tags, setTags] = useState<Tag[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
+  const latestTasks = useRef(tasks);
+  latestTasks.current = tasks;
   const [trash, setTrash] = useState<Task[]>([]);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [recurringRules, setRecurringRules] = useState<RecurringRule[]>([]);
@@ -338,6 +344,9 @@ export default function App() {
   const effectiveResult = currentResult ?? sameRangeFallback;
   const occurrences = effectiveResult?.items ?? NO_OCCURRENCES;
   const occurrenceStatus = !effectiveResult ? "loading" : effectiveResult.items ? "ready" : "error";
+  const overdueTasks = useMemo(() => overdueTasksOn(tasks, clock.date), [tasks, clock.date]);
+  const overdueOccupancy = useMemo(() => selectedDate === clock.date && occurrenceStatus === "ready"
+    ? todayOccupancy(tasks, occurrences, clock.date) : null, [selectedDate, clock.date, occurrenceStatus, tasks, occurrences]);
 
   useEffect(() => {
     if (!loaded) return;
@@ -492,13 +501,14 @@ export default function App() {
     [selectedTaskId, isInspectorDirty, applyInspectorLeave, navigate],
   );
 
-  // Global keyboard shortcuts (Ctrl+N, Ctrl+Z undo, Escape)
+  // Global keyboard shortcuts (configurable New Task shortcut, Ctrl+Z undo, Escape)
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.defaultPrevented || e.isComposing || document.querySelector("dialog[open]")) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
+      if (isShortcutRecorderTarget(e.target) || isShortcutRecorderTarget(document.activeElement)) return;
+      if (matchesNewTaskShortcut(e, settings.newTaskShortcut)) {
         e.preventDefault();
-        if (createModalOpen) return;
+        if (e.repeat || createModalOpen) return;
         setDraftsOpen(false);
         setModalDraft(null);
         setCreateModalOpen(true);
@@ -527,7 +537,7 @@ export default function App() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [createModalOpen, selectedTaskId, draftsOpen, toast, pendingOccReschedule, reschedulingOcc, requestInspectorLeave]);
+  }, [createModalOpen, selectedTaskId, draftsOpen, toast, pendingOccReschedule, reschedulingOcc, requestInspectorLeave, settings.newTaskShortcut]);
 
   const displayedTasks = useMemo(
     () =>
@@ -538,6 +548,136 @@ export default function App() {
   );
 
   // ---- Task Mutations ----
+
+  const inspectorDirtyRef = useRef(isInspectorDirty);
+  inspectorDirtyRef.current = isInspectorDirty;
+  const selectedTaskIdRef = useRef(selectedTaskId);
+  selectedTaskIdRef.current = selectedTaskId;
+  const postponingTaskIds = useRef(new Set<string>());
+  const overduePending = useRef(false);
+  const [overdueBusy, setOverdueBusy] = useState(false);
+  const saveOverdueChanges = useCallback(async (changes: TaskScheduleChange[]) => {
+    const saved = await updateTaskSchedules(changes);
+    const byId = new Map(saved.map((task) => [task.id, task]));
+    setTasks((previous) => previous.map((task) => byId.get(task.id) ?? task));
+    return byId;
+  }, []);
+
+  const handleOverdueAction = async (action: OverdueAction, taskId?: string) => {
+    if (overduePending.current || selectedDate !== clock.date) return;
+    const now = shanghaiNowParts();
+    if (now.date !== clock.date) {
+      setClock(now);
+      showToast("日期已切换，请回到今天后再接续", true);
+      return;
+    }
+    const before = overdueTasksOn(latestTasks.current, now.date).filter((task) => !taskId || task.id === taskId);
+    if (!before.length || before.some((task) => postponingTaskIds.current.has(task.id))) return;
+    if (isInspectorDirty && before.some((task) => task.id === selectedTaskId)) {
+      showToast("请先保存或放弃任务详情中的修改", true);
+      return;
+    }
+    const occupancy = overdueOccupancy && todayOccupancy(latestTasks.current, occurrences, now.date);
+    const result = planOverdue(before, action, now.date, now.minutes, settings.snapStep, occupancy);
+    if (!result.changes) {
+      showToast(result.error, true);
+      return;
+    }
+    const lock = (busy: boolean) => {
+      overduePending.current = busy;
+      setOverdueBusy(busy);
+      for (const { id } of before) {
+        if (busy) postponingTaskIds.current.add(id);
+        else postponingTaskIds.current.delete(id);
+      }
+    };
+    lock(true);
+    try {
+      const saved = await saveOverdueChanges(result.changes);
+      const first = before[0];
+      const scheduled = saved.get(first.id)!;
+      const message = before.length > 1 ? `已将 ${before.length} 项逾期任务排到今天`
+        : action === "done" ? `已保留原日期并完成「${first.title}」`
+          : action === "pool" ? `已将「${first.title}」移回待安排`
+            : isMultiDay(first) ? `已将「${first.title}」延至今日`
+              : scheduled.mode === "timeline" ? `已将「${first.title}」排入今日 ${fmtMinutes(scheduled.startMin)}–${fmtMinutes(scheduled.startMin + scheduled.duration)}`
+                : `已将「${first.title}」排到今日全天`;
+      if (action === "carry") flashWovenTask(first.id);
+      showToast(message, false, async () => {
+        if (overduePending.current || before.some(({ id }) => postponingTaskIds.current.has(id))) {
+          showToast("任务正在保存，暂不能撤销", true);
+          return;
+        }
+        if (inspectorDirtyRef.current && before.some(({ id }) => id === selectedTaskIdRef.current)) {
+          showToast("请先保存或放弃任务详情中的修改", true);
+          return;
+        }
+        lock(true);
+        try {
+          await saveOverdueChanges(before.map((task) => ({
+            taskId: task.id, expectedUpdatedAt: saved.get(task.id)!.updatedAt, schedule: scheduleState(task),
+          })));
+          showToast("已撤销逾期任务操作");
+        } catch (error) {
+          showToast(`撤销失败：${String(error)}`, true);
+          void refreshWorkspace();
+        } finally {
+          lock(false);
+        }
+      });
+    } catch (error) {
+      showToast(`处理逾期任务失败：${String(error)}`, true);
+      void refreshWorkspace();
+    } finally {
+      lock(false);
+    }
+  };
+
+  const handlePostponeTask = useCallback(async (task: Task) => {
+    const pending = postponingTaskIds.current;
+    const current = latestTasks.current.find((item) => item.id === task.id);
+    if (!current || current.done || current.deletedAt || current.mode === "pool" || pending.has(current.id)) return;
+    if (isInspectorDirty && selectedTaskId === current.id) {
+      showToast("请先保存或放弃任务详情中的修改", true);
+      return;
+    }
+    const sourceDate = current.mode === "flex" ? current.dateStart : current.date;
+    if (current.mode === "flex" && current.dateEnd !== sourceDate) return;
+    if (current.subtasks.some((subtask) => subtask.schedule)) {
+      showToast("请先调整或取消子任务的时间安排，再推迟这条任务", true);
+      return;
+    }
+    const targetDate = shiftDate(sourceDate, 1);
+    const saveDate = async (item: Task, dates: Pick<Task, "date" | "dateStart" | "dateEnd">) => {
+      const saved = await updateTask(item.id, toTaskInput({ ...item, ...dates }));
+      setTasks((prev) => prev.map((existing) => (existing.id === saved.id ? saved : existing)));
+    };
+    pending.add(current.id);
+    try {
+      await saveDate(current, { date: targetDate, dateStart: targetDate, dateEnd: targetDate });
+      showToast(`已将「${current.title}」推迟至 ${formatDateShortCn(targetDate)}`, false, async () => {
+        const latest = latestTasks.current.find((item) => item.id === current.id);
+        if (!latest || latest.done || latest.mode !== current.mode || latest.date !== targetDate ||
+          latest.dateStart !== targetDate || latest.dateEnd !== targetDate || pending.has(current.id)) {
+          showToast("任务安排已变更，无法撤销推迟", true);
+          return;
+        }
+        pending.add(current.id);
+        try {
+          await saveDate(latest, { date: current.date, dateStart: current.dateStart, dateEnd: current.dateEnd });
+          showToast("已撤销推迟安排");
+        } catch (error) {
+          showToast(`撤销推迟失败：${String(error)}`, true);
+        } finally {
+          pending.delete(current.id);
+        }
+      });
+    } catch (error) {
+      showToast(`推迟任务失败：${String(error)}`, true);
+    } finally {
+      pending.delete(current.id);
+    }
+  }, [isInspectorDirty, selectedTaskId, showToast]);
 
   const persistTask = useCallback(
     async (nextTask: Task) => {
@@ -640,7 +780,7 @@ export default function App() {
   );
 
   const handleScheduleSubtask = useCallback(
-    async (task: Task, subtask: Subtask, schedule: SubtaskSchedule | null) => {
+    async (task: Task, subtask: Subtask, schedule: SubtaskSchedule | null, successMessage?: string) => {
       const currentTask = tasks.find((item) => item.id === task.id) ?? task;
       const current = currentTask.subtasks.find((item) => item.id === subtask.id);
       if (!current || current.done || currentTask.mode !== "flex") throw new Error("该子任务目前不能调整时间安排");
@@ -653,7 +793,7 @@ export default function App() {
       try {
         const saved = await setSubtaskSchedule(task.id, subtask.id, schedule);
         applySaved(saved);
-        showToast(schedule ? "已更新子任务时间安排" : "已取消子任务时间安排", false, async () => {
+        showToast(successMessage ?? (schedule ? "已更新子任务时间安排" : "已取消子任务时间安排"), false, async () => {
           try {
             applySaved(await setSubtaskSchedule(task.id, subtask.id, previous));
             showToast("已撤销时间安排变更");
@@ -998,7 +1138,12 @@ export default function App() {
     async (rawText: string) => {
       if (createModalOpen) return false;
       try {
-        const parsed = parseQuickCapture(rawText, tags, settings.defaultDuration, settings.snapStep);
+        const today = shanghaiNowParts().date;
+        const parsed = parseQuickCapture(rawText, tags, settings.defaultDuration, settings.snapStep, {
+          todayDate: today,
+          defaultDate: selectedDate,
+        });
+        const targetDate = parsed.targetDate ?? selectedDate;
         const created = await createTask({
           title: parsed.title,
           note: "",
@@ -1006,21 +1151,22 @@ export default function App() {
           tagId: parsed.tagId,
           priority: parsed.priority,
           done: false,
-          date: selectedDate,
+          date: targetDate,
           startMin: parsed.startMin,
           duration: parsed.duration,
-          dateStart: selectedDate,
-          dateEnd: selectedDate,
+          dateStart: targetDate,
+          dateEnd: targetDate,
           subtasks: [],
         });
         setTasks((prev) => [created, ...prev]);
         const tg = tags.find((t) => t.id === created.tagId);
         const tgHint = tg ? ` · #${tg.name}` : "";
+        const datePrefixText = targetDate !== selectedDate ? `${formatDateShortCn(targetDate)} ` : "";
         showToast(
           created.mode === "timeline"
-            ? `已排入 ${fmtMinutes(created.startMin)}（${fmtDuration(created.duration)}${tgHint}）`
+            ? `已排入 ${datePrefixText}${fmtMinutes(created.startMin)}（${fmtDuration(created.duration)}${tgHint}）`
             : created.mode === "flex"
-              ? `已加入全天安排${tgHint}`
+              ? `已加入${datePrefixText}全天安排${tgHint}`
               : `已加入待安排（${fmtDuration(created.duration)}${tgHint}）`,
         );
         return true;
@@ -1464,6 +1610,7 @@ export default function App() {
         defaultDuration: "ui.default_duration",
         enableDragCreate: "ui.enable_drag_create",
         autoDraft: "ui.auto_draft",
+        newTaskShortcut: "ui.shortcut.new_task",
         reminderEnabled: "ui.reminder.enabled",
         taskLeadMinutes: "ui.reminder.task_lead",
         closeToTray: "ui.desktop.close_to_tray",
@@ -1495,6 +1642,8 @@ export default function App() {
                 ? "主应用已切换为暗色模式"
                 : "主应用已切换为浅色模式",
           );
+        } else if (key === "newTaskShortcut") {
+          showToast(value ? `新建任务快捷键已设为 ${String(value)}` : "已关闭新建任务快捷键");
         } else {
           showToast("偏好设置已生效");
         }
@@ -1565,8 +1714,12 @@ export default function App() {
         canGoForward={navigation.index < navigation.entries.length - 1}
         onStepHistory={(step) => requestInspectorLeave({ kind: "stepHistory", step })}
         tags={tags}
+        todayDate={clock.date}
+        selectedDate={selectedDate}
         nowMinutes={clock.minutes}
+        defaultDuration={settings.defaultDuration}
         snapStep={settings.snapStep}
+        newTaskShortcut={settings.newTaskShortcut}
         onSwitchCalendarView={(v) => {
           if (v === "day" && calendarView === "month") enterDayView(selectedDate);
           else navigate({ activeModule: "workbench", calendarView: v });
@@ -1625,6 +1778,7 @@ export default function App() {
               tasks={displayedTasks}
               occurrences={occurrences}
               selectedTaskId={selectedTaskId}
+              justWovenTaskId={justWovenTaskId}
               initialSnapshot={currentWorkbenchSnapshot?.leftPanel}
               restoreSnapshot={workbenchRestoreLeftPanel}
               snapshotGetterRef={workbenchLeftSnapshotGetterRef}
@@ -1640,6 +1794,7 @@ export default function App() {
               onLocateSubtaskSchedule={handleLocateSubtaskSchedule}
               onToggleOccurrenceDone={(occ) => void handleToggleOccurrenceDone(occ)}
               onPostponeOccurrence={(occ) => void handlePostponeOccurrence(occ)}
+              onPostponeTask={handlePostponeTask}
               onSkipOccurrence={(occ) => void handleSkipOccurrence(occ)}
               onReturnToPool={handleReturnToPool}
               onQuickWeaveTask={handleQuickWeaveTask}
@@ -1685,6 +1840,10 @@ export default function App() {
                     occurrences={occurrences}
                     selectedTaskId={selectedTaskId}
                     justWovenTaskId={justWovenTaskId}
+                    overdueTasks={overdueTasks}
+                    overdueOccupancy={overdueOccupancy}
+                    overdueBusy={overdueBusy}
+                    onOverdueAction={handleOverdueAction}
                     pointerDropGhost={
                       poolDrag?.moved && poolDrag.hoverTimelineStartMin !== null
                         ? {
@@ -1709,6 +1868,7 @@ export default function App() {
                     onReorderSubtasks={handleReorderSubtasks}
                     onToggleOccurrenceDone={(occ) => void handleToggleOccurrenceDone(occ)}
                     onPostponeOccurrence={(occ) => void handlePostponeOccurrence(occ)}
+                    onPostponeTask={handlePostponeTask}
                     onSkipOccurrence={(occ) => void handleSkipOccurrence(occ)}
                     onReturnToPool={handleReturnToPool}
                     onMoveOrResizeTask={handleMoveOrResizeTask}

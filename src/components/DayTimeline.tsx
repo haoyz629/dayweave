@@ -21,6 +21,8 @@ import { useSaveAttempt } from "../utils/useSaveAttempt";
 import { FluentSelect } from "./FluentSelect";
 import { taskTip, tip } from "./TooltipHost";
 import { SortableSubtasks } from "./SortableSubtasks";
+import { PostponeDayButton, PostponeTomorrowIcon } from "./PostponeDayButton";
+import { OverdueRollover, type OverdueRolloverProps } from "./OverdueRollover";
 
 const TOTAL_MINS = 24 * 60; // 1440px (1px = 1 minute)
 
@@ -44,10 +46,14 @@ interface DayTimelineProps {
   tags: Tag[];
   tasks: Task[];
   subtaskParents: Task[];
-  onScheduleSubtask: (task: Task, subtask: Subtask, schedule: SubtaskSchedule | null) => Promise<void>;
+  onScheduleSubtask: (task: Task, subtask: Subtask, schedule: SubtaskSchedule | null, successMessage?: string) => Promise<void>;
   occurrences: RecurringOccurrence[];
   selectedTaskId: string | null;
   justWovenTaskId?: string | null;
+  overdueTasks: OverdueRolloverProps["tasks"];
+  overdueOccupancy: OverdueRolloverProps["occupied"];
+  overdueBusy: boolean;
+  onOverdueAction: OverdueRolloverProps["onAction"];
   pointerDropGhost?: { top: number; height: number; title: string } | null;
   pendingOccReschedule?: PendingOccReschedule | null;
   onSelectDate: (date: string) => void;
@@ -58,6 +64,7 @@ interface DayTimelineProps {
   onReorderSubtasks: (task: Task, subtasks: Task["subtasks"]) => Promise<void>;
   onToggleOccurrenceDone: (occ: RecurringOccurrence) => void;
   onPostponeOccurrence: (occ: RecurringOccurrence) => void;
+  onPostponeTask: (task: Task) => void;
   onSkipOccurrence: (occ: RecurringOccurrence) => void;
   onReturnToPool: (task: Task) => void;
   onMoveOrResizeTask: (task: Task, nextStartMin: number, nextDuration: number) => void;
@@ -111,12 +118,6 @@ const ReturnIcon = () => (
 const RemoveIcon = () => (
   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
     <path strokeLinecap="round" d="M6 6l12 12M18 6L6 18" />
-  </svg>
-);
-
-const PostponeTomorrowIcon = () => (
-  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-    <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h11M12 7l5 5-5 5M20 6v12" />
   </svg>
 );
 
@@ -176,6 +177,10 @@ export function DayTimeline({
   occurrences,
   selectedTaskId,
   justWovenTaskId,
+  overdueTasks,
+  overdueOccupancy,
+  overdueBusy,
+  onOverdueAction,
   pointerDropGhost,
   pendingOccReschedule,
   onSelectDate,
@@ -186,6 +191,7 @@ export function DayTimeline({
   onReorderSubtasks,
   onToggleOccurrenceDone,
   onPostponeOccurrence,
+  onPostponeTask,
   onSkipOccurrence,
   onReturnToPool,
   onMoveOrResizeTask,
@@ -215,12 +221,12 @@ export function DayTimeline({
   const [subPopoverCoords, setSubPopoverCoords] = useState<{ left: number; top: number } | null>(null);
   const { pending, saving, save } = useSaveAttempt();
   const scheduleWrites = useRef(new Set<string>());
-  const changeSchedule = useCallback(async (task: Task, subtask: Subtask, next: SubtaskSchedule | null) => {
+  const changeSchedule = useCallback(async (task: Task, subtask: Subtask, next: SubtaskSchedule | null, successMessage?: string) => {
     const key = JSON.stringify([task.id, subtask.id]);
     if (scheduleWrites.current.has(key) || subtask.done) return;
     scheduleWrites.current.add(key);
     try {
-      await onScheduleSubtask(task, subtask, next);
+      await onScheduleSubtask(task, subtask, next, successMessage);
     } catch (error) {
       onLocateTodayToast(`子任务安排未保存：${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -812,7 +818,7 @@ export function DayTimeline({
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
       {/* Day Header */}
-      <div className="dw-canvas-header">
+      <div className="dw-canvas-header dw-day-header">
         <div className="dw-canvas-header-left">
           <div className="dw-canvas-heading">
             <h2 className="dw-canvas-title tabular-nums">{formatDateLongCn(selectedDate)}</h2>
@@ -836,16 +842,9 @@ export function DayTimeline({
         </div>
 
         <div className="dw-step-group">
-          {!isToday && (
-            <button
-              type="button"
-              className="dw-btn-ghost"
-              onClick={locateToday}
-              {...tip("回到今天当前时刻", { side: "bottom" })}
-            >
-              回到今天
-            </button>
-          )}
+          <OverdueRollover selectedDate={selectedDate} today={todayDate} now={nowMinutes} snapStep={settings.snapStep}
+            tasks={overdueTasks} occupied={overdueOccupancy} busy={overdueBusy} tags={tags}
+            onAction={onOverdueAction} onToday={locateToday} />
           <button
             type="button"
             className="dw-step-icon-btn"
@@ -1394,19 +1393,22 @@ export function DayTimeline({
                     </div>
 
                     {!ev.done && (
-                      <button
-                        type="button"
-                        className="dw-return-pool-btn dw-event-hover-action"
-                        aria-label="移回待安排"
-                        onMouseDown={(e) => e.stopPropagation()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onReturnToPool(ev);
-                        }}
-                        {...tip("移回待安排", { side: "top" })}
-                      >
-                        <ReturnIcon />
-                      </button>
+                      <div className="dw-hover-action-group dw-event-hover-action is-dual">
+                        <PostponeDayButton date={ev.date} onPostpone={() => onPostponeTask(ev)} />
+                        <button
+                          type="button"
+                          className="dw-return-pool-btn"
+                          aria-label="移回待安排"
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onReturnToPool(ev);
+                          }}
+                          {...tip("移回待安排", { side: "top" })}
+                        >
+                          <ReturnIcon />
+                        </button>
+                      </div>
                     )}
 
                     {isDragging && (
@@ -1473,6 +1475,15 @@ export function DayTimeline({
                     }}
                     onOpenParent={() => onOpenInspector(item.task.id)}
                     onToggle={() => onToggleSubtaskDone(item.task, item.subtask.id)}
+                    onPostpone={() => {
+                      const date = shiftDate(item.schedule.date, 1);
+                      if (date > item.task.dateEnd) {
+                        onLocateTodayToast("次日超出父任务的日期范围，无法推迟这条子任务");
+                        return;
+                      }
+                      void changeSchedule(item.task, item.subtask, { ...item.schedule, date },
+                        `已将「${item.subtask.text}」推迟至 ${formatDateShortCn(date)}`);
+                    }}
                     onQuickRemove={() => void changeSchedule(item.task, item.subtask, null)}
                   />
                 );

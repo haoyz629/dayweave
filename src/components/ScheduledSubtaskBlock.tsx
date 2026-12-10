@@ -4,6 +4,7 @@ import { fmtDuration, fmtMinutes } from "../utils/dateUtils";
 import { subtaskCompletionLabel } from "../utils/subtaskSchedule";
 import { MIN_TIMELINE_BLOCK_HEIGHT } from "../utils/timelineLayout";
 import { taskTip, tip } from "./TooltipHost";
+import { PostponeDayButton } from "./PostponeDayButton";
 
 export interface ScheduledChild {
   id: string;
@@ -48,6 +49,7 @@ export function ScheduledSubtaskBlock({
   onGesture,
   onOpenParent,
   onToggle,
+  onPostpone,
   onQuickRemove,
 }: {
   item: ScheduledChild;
@@ -63,6 +65,7 @@ export function ScheduledSubtaskBlock({
   onGesture: (kind: ScheduleGesture, e: MouseEvent) => void;
   onOpenParent: () => void;
   onToggle: () => void;
+  onPostpone: () => void;
   onQuickRemove: () => void;
 }) {
   const { task, subtask } = item;
@@ -171,22 +174,25 @@ export function ScheduledSubtaskBlock({
       </div>
 
       {!subtask.done && (
-        <button
-          type="button"
-          className="dw-return-pool-btn dw-event-hover-action"
-          aria-label={`退回全天/多日任务：${subtask.text}`}
-          onMouseDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            onQuickRemove();
-          }}
-          {...tip("退回全天/多日任务", { side: "top" })}
-        >
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" d="M9 14L4 9l5-5" />
-            <path strokeLinecap="round" strokeLinejoin="round" d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
-          </svg>
-        </button>
+        <div className="dw-hover-action-group dw-event-hover-action is-dual">
+          <PostponeDayButton date={item.schedule.date} onPostpone={onPostpone} />
+          <button
+            type="button"
+            className="dw-return-pool-btn"
+            aria-label={`退回全天/多日任务：${subtask.text}`}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onQuickRemove();
+            }}
+            {...tip("退回全天/多日任务", { side: "top" })}
+          >
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M9 14L4 9l5-5" />
+              <path strokeLinecap="round" strokeLinejoin="round" d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+            </svg>
+          </button>
+        </div>
       )}
 
       {dragging && (

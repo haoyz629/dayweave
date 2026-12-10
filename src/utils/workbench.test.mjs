@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { extractTagFromText, parseQuickCapture } from "./quickCapture.ts";
+import { extractTagFromText, parseQuickCapture, replaceQuickDatePrefix } from "./quickCapture.ts";
+import {
+  DEFAULT_NEW_TASK_SHORTCUT,
+  eventToNewTaskShortcut,
+  matchesNewTaskShortcut,
+  normalizeNewTaskShortcut,
+  validateNewTaskShortcut,
+} from "./newTaskShortcut.ts";
 import { findAvailableSlot, layoutOverlappingItems } from "./timelineLayout.ts";
 import { layoutWeekMultiDayBars } from "./monthSpanLayout.ts";
 import { filterPoolTasks } from "./poolFilter.ts";
@@ -69,6 +76,67 @@ test("quick entry removes only a complete registered tag", () => {
   assert.deepEqual(extractTagFromText("send issue#work", [short]), { tagId: "", cleaned: "send issue#work" });
   assert.deepEqual(extractTagFromText("send #C++", [{...short, name: "C++"}]), { tagId: "work", cleaned: "send" });
   assert.equal(parseQuickCapture("send #工作坊", sampleTags).title, "send #工作坊");
+});
+
+test("parseQuickCapture resolves leading relative dates from Beijing today independently of selectedDate", () => {
+  const opts = { todayDate: "2026-12-10", defaultDate: "2026-12-15" };
+
+  const tomorrowTimed = parseQuickCapture("明天 14:30 评审方案 45m #工作 #P2", sampleTags, 0, 15, opts);
+  assert.equal(tomorrowTimed.datePrefix, "明天");
+  assert.equal(tomorrowTimed.targetDate, "2026-12-11");
+  assert.equal(tomorrowTimed.mode, "timeline");
+  assert.equal(tomorrowTimed.startMin, 14 * 60 + 30);
+  assert.equal(tomorrowTimed.duration, 45);
+  assert.equal(tomorrowTimed.title, "评审方案");
+  assert.equal(tomorrowTimed.tagId, "work");
+  assert.equal(tomorrowTimed.priority, "P2");
+
+  const dayAfterFlex = parseQuickCapture("后天 整理周报 30m", sampleTags, 60, 15, opts);
+  assert.equal(dayAfterFlex.datePrefix, "后天");
+  assert.equal(dayAfterFlex.targetDate, "2026-12-12");
+  assert.equal(dayAfterFlex.mode, "flex");
+  assert.equal(dayAfterFlex.title, "整理周报");
+
+  const noPrefix = parseQuickCapture("16:00 代码评审", sampleTags, 0, 15, opts);
+  assert.equal(noPrefix.datePrefix, null);
+  assert.equal(noPrefix.targetDate, "2026-12-15");
+  assert.equal(noPrefix.mode, "timeline");
+
+  // Non-delimited leading words and invalid clock tokens remain part of the title
+  const naturalSentence = parseQuickCapture("明天的项目复盘 25:99", sampleTags, 0, 15, opts);
+  assert.equal(naturalSentence.datePrefix, null);
+  assert.equal(naturalSentence.targetDate, "2026-12-15");
+  assert.equal(naturalSentence.mode, "flex");
+  assert.equal(naturalSentence.title, "明天的项目复盘 25:99");
+
+  assert.equal(replaceQuickDatePrefix("今天 14:30 评审", "明天"), "明天 14:30 评审");
+  assert.equal(replaceQuickDatePrefix("评审方案/", "后天"), "后天 评审方案");
+});
+
+test("newTaskShortcut validates, normalizes, blocks reserved/floating conflicts, and matches keyboard events", () => {
+  assert.equal(DEFAULT_NEW_TASK_SHORTCUT, "Ctrl+N");
+  assert.equal(normalizeNewTaskShortcut(undefined), "Ctrl+N");
+  assert.equal(normalizeNewTaskShortcut(""), "");
+  assert.equal(normalizeNewTaskShortcut("shift+ctrl+n"), "Ctrl+Shift+N");
+  assert.equal(normalizeNewTaskShortcut("Ctrl+S"), "Ctrl+N");
+
+  assert.equal(validateNewTaskShortcut("Ctrl+Shift+N", "Ctrl+Alt+D").ok, true);
+  assert.equal(validateNewTaskShortcut("Ctrl+C", "Ctrl+Alt+D").ok, false);
+  assert.equal(validateNewTaskShortcut("Ctrl+Z", "Ctrl+Alt+D").ok, false);
+  assert.equal(validateNewTaskShortcut("Alt+F4", "Ctrl+Alt+D").ok, false);
+  assert.equal(validateNewTaskShortcut("Shift+N", "Ctrl+Alt+D").ok, false);
+  assert.equal(validateNewTaskShortcut("Ctrl+Alt+D", "Ctrl+Alt+D").ok, false);
+
+  const evt = { ctrlKey: true, altKey: false, shiftKey: true, metaKey: false, key: "N", code: "KeyN", location: 0 };
+  assert.equal(eventToNewTaskShortcut(evt), "Ctrl+Shift+N");
+  assert.equal(matchesNewTaskShortcut(evt, "Ctrl+Shift+N"), true);
+  assert.equal(matchesNewTaskShortcut(evt, "Ctrl+N"), false);
+  assert.equal(matchesNewTaskShortcut(evt, ""), false);
+
+  assert.equal(parseSettingsMap({}).newTaskShortcut, "Ctrl+N");
+  assert.equal(parseSettingsMap({ "ui.shortcut.new_task": "Ctrl+Shift+N" }).newTaskShortcut, "Ctrl+Shift+N");
+  assert.equal(parseSettingsMap({ "ui.shortcut.new_task": "" }).newTaskShortcut, "");
+  assert.equal(parseSettingsMap({ "ui.shortcut.new_task": "Ctrl+Z" }).newTaskShortcut, "Ctrl+N");
 });
 
 test("layoutOverlappingItems groups connected clusters into equal columns", () => {

@@ -1146,13 +1146,32 @@ export function FloatingApp() {
   const parsedPreview = useMemo(() => {
     const clean = quickText.trim();
     if (!clean) return null;
-    const parsed = parseQuickCapture(clean, tags, settings.defaultDuration, settings.snapStep);
-    const forceDateFlex = flState.view === "month-compact" && selectedDate !== clock.date && parsed.mode === "pool";
+    const defaultDate = flState.view === "month-compact" ? selectedDate : clock.date;
+    const parsed = parseQuickCapture(clean, tags, settings.defaultDuration, settings.snapStep, {
+      todayDate: clock.date,
+      defaultDate,
+    });
+    const resolvedDate = parsed.targetDate ?? defaultDate;
+    const forceDateFlex =
+      !parsed.datePrefix &&
+      flState.view === "month-compact" &&
+      selectedDate !== clock.date &&
+      parsed.mode === "pool";
     return {
       ...parsed,
+      targetDate: resolvedDate,
       mode: forceDateFlex ? ("flex" as const) : parsed.mode,
     };
   }, [quickText, tags, settings.defaultDuration, settings.snapStep, flState.view, selectedDate, clock.date]);
+
+  const formatPreviewDateChip = useCallback(
+    (dateStr: string, prefix: string | null) => {
+      if (dateStr === clock.date) return "今日";
+      const parts = parseDateParts(dateStr);
+      return prefix ? `${prefix} ${parts.month}/${parts.day}` : `${parts.month}/${parts.day}`;
+    },
+    [clock.date],
+  );
 
   const handleSubmitQuick = useCallback(
     async (e: FormEvent, fromCapsule: boolean) => {
@@ -1161,10 +1180,19 @@ export function FloatingApp() {
       if (!raw || submitting) return;
       setSubmitting(true);
       try {
-        const parsed = parseQuickCapture(raw, tags, settings.defaultDuration, settings.snapStep);
-        const targetDate = fromCapsule ? clock.date : activeTargetDate;
+        const today = shanghaiNowParts().date;
+        const fallbackDate = fromCapsule ? today : activeTargetDate;
+        const parsed = parseQuickCapture(raw, tags, settings.defaultDuration, settings.snapStep, {
+          todayDate: today,
+          defaultDate: fallbackDate,
+        });
+        const targetDate = parsed.targetDate ?? fallbackDate;
         const effectiveMode =
-          !fromCapsule && flState.view === "month-compact" && targetDate !== clock.date && parsed.mode === "pool"
+          !fromCapsule &&
+          !parsed.datePrefix &&
+          flState.view === "month-compact" &&
+          targetDate !== today &&
+          parsed.mode === "pool"
             ? "flex"
             : parsed.mode;
         const created = await createTask({
@@ -1190,7 +1218,13 @@ export function FloatingApp() {
         if (fromCapsule) {
           await closeCapsuleQuick();
         } else {
-          showToast(`已录入「${created.title}」`);
+          const dateHint =
+            effectiveMode === "pool"
+              ? " · 待安排"
+              : targetDate !== today
+                ? ` · ${formatDateShortCn(targetDate)}`
+                : "";
+          showToast(`已录入「${created.title}」${dateHint}`);
         }
       } catch (err) {
         showToast(`录入失败：${String(err)}`, true);
@@ -1204,7 +1238,6 @@ export function FloatingApp() {
       tags,
       settings.defaultDuration,
       settings.snapStep,
-      clock.date,
       activeTargetDate,
       flState.view,
       closeCapsuleQuick,
@@ -1785,7 +1818,12 @@ export function FloatingApp() {
                   className="dw-fl-quick-input"
                   value={quickText}
                   onChange={(e) => setQuickText(e.target.value)}
-                  placeholder="16:30 复盘 30m #P1"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+                      e.preventDefault();
+                    }
+                  }}
+                  placeholder="明天 16:30 复盘 30m #P1"
                 />
                 {quickText.trim() && (
                   <button type="submit" className="dw-fl-quick-go" disabled={submitting}>
@@ -1797,9 +1835,9 @@ export function FloatingApp() {
                 <div className="dw-fl-parse-bar">
                   <span className="dw-fl-chip is-accent font-mono">
                     {parsedPreview.mode === "timeline"
-                      ? `今日 ${fmtMinutes(parsedPreview.startMin)} · ${parsedPreview.duration}m`
+                      ? `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)} ${fmtMinutes(parsedPreview.startMin)} · ${parsedPreview.duration}m`
                       : parsedPreview.mode === "flex"
-                        ? "今日全天"
+                        ? `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)}全天`
                         : "待安排池"}
                   </span>
                   {parsedPreview.priority === "P1" && <span className="dw-fl-chip is-p1">P1</span>}
@@ -2505,12 +2543,16 @@ export function FloatingApp() {
                   onFocus={() => setInputFocused(true)}
                   onBlur={() => setInputFocused(false)}
                   onKeyDown={(e) => {
+                    if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+                      e.preventDefault();
+                      return;
+                    }
                     if (e.key === "Escape") {
                       setQuickText("");
                       quickInputRef.current?.blur();
                     }
                   }}
-                  placeholder="记一条，如 15:30 评审 45m"
+                  placeholder="记一条，如 明天 15:30 评审 45m"
                 />
                 {quickText.trim() ? (
                   <button type="submit" className="dw-fl-quick-go" disabled={submitting}>
@@ -2536,9 +2578,9 @@ export function FloatingApp() {
                 <div className="dw-fl-parse-bar">
                   <span className="dw-fl-chip is-accent font-mono">
                     {parsedPreview.mode === "timeline"
-                      ? `${fmtMinutes(parsedPreview.startMin)} · ${parsedPreview.duration}m`
+                      ? `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)} ${fmtMinutes(parsedPreview.startMin)} · ${parsedPreview.duration}m`
                       : parsedPreview.mode === "flex"
-                        ? "今日全天"
+                        ? `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)}全天`
                         : "待安排池"}
                   </span>
                   {parsedPreview.priority === "P1" && <span className="dw-fl-chip is-p1">P1</span>}
@@ -2690,12 +2732,16 @@ export function FloatingApp() {
                   onFocus={() => setInputFocused(true)}
                   onBlur={() => setInputFocused(false)}
                   onKeyDown={(e) => {
+                    if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+                      e.preventDefault();
+                      return;
+                    }
                     if (e.key === "Escape") {
                       setQuickText("");
                       quickInputRef.current?.blur();
                     }
                   }}
-                  placeholder={`给 ${selectedParts.month}/${selectedParts.day} 记一条（如 14:00 会议）`}
+                  placeholder={`给 ${selectedParts.month}/${selectedParts.day} 记一条（如 明天 14:00 会议）`}
                 />
                 {quickText.trim() && (
                   <button type="submit" className="dw-fl-quick-go" disabled={submitting}>
@@ -2707,10 +2753,10 @@ export function FloatingApp() {
                 <div className="dw-fl-parse-bar">
                   <span className="dw-fl-chip is-accent font-mono">
                     {parsedPreview.mode === "timeline"
-                      ? `${selectedParts.month}/${selectedParts.day} ${fmtMinutes(parsedPreview.startMin)}`
+                      ? `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)} ${fmtMinutes(parsedPreview.startMin)}`
                       : parsedPreview.mode === "pool"
                         ? "待安排池"
-                        : `${selectedParts.month}/${selectedParts.day} 全天`}
+                        : `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)}全天`}
                   </span>
                   {parsedPreview.priority === "P1" && <span className="dw-fl-chip is-p1">P1</span>}
                   {parsedPreview.tagId && tagMap.get(parsedPreview.tagId) && (

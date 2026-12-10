@@ -105,6 +105,25 @@ pub struct TaskInput {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TaskScheduleChange {
+    pub task_id: String,
+    pub expected_updated_at: String,
+    pub schedule: TaskScheduleState,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskScheduleState {
+    pub mode: String,
+    pub done: bool,
+    pub date: String,
+    pub start_min: i64,
+    pub date_start: String,
+    pub date_end: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SubtaskInput {
     #[serde(default)]
     pub id: Option<String>,
@@ -977,6 +996,35 @@ impl Database {
         let saved = Self::update_task_in_tx(&tx, task_id, input, &now)?;
         tx.commit()?;
         Ok(saved)
+    }
+
+    pub fn update_task_schedules(&mut self, changes: Vec<TaskScheduleChange>) -> AppResult<Vec<TaskDto>> {
+        let task_ids = changes.iter().map(|change| change.task_id.clone()).collect::<Vec<_>>();
+        self.update_tasks_batch_from_existing(&task_ids, |index, current| {
+            let change = &changes[index];
+            if current.updated_at != change.expected_updated_at {
+                return Err(AppError::Domain(format!("「{}」已变更，请刷新后重试", current.title)));
+            }
+            let next = &change.schedule;
+            Ok(TaskInput {
+                title: current.title.clone(),
+                note: current.note.clone(),
+                mode: next.mode.clone(),
+                tag_id: current.tag_id.clone(),
+                priority: current.priority.clone(),
+                done: next.done,
+                date: next.date.clone(),
+                start_min: next.start_min,
+                duration: current.duration,
+                date_start: next.date_start.clone(),
+                date_end: next.date_end.clone(),
+                subtasks: current.subtasks.iter().map(|subtask| SubtaskInput {
+                    id: Some(subtask.id.clone()), text: subtask.text.clone(), done: subtask.done,
+                }).collect(),
+                changed_subtask_done_ids: Some(Vec::new()),
+                clear_conflicting_subtask_schedules: false,
+            })
+        })
     }
 
     pub fn update_tasks_batch_from_existing<F>(
@@ -1907,6 +1955,58 @@ mod tests {
                     done: false,
                 },
             ],
+        }
+    }
+
+    #[test]
+    fn overdue_schedule_batch_rolls_back_and_undo_preserves_subtask_facts() {
+        let mut db = Database::in_memory().unwrap();
+        let timed = db.create_task(sample_task_input("晚了的定时任务", "timeline"), None).unwrap();
+        let flex = db.create_task(sample_task_input("多日事项", "flex"), None).unwrap();
+        let flex = db.set_subtask_schedule(&flex.id, &flex.subtasks[1].id, Some(SubtaskSchedule {
+            date: flex.date.clone(), start_min: 540, duration: 30,
+        })).unwrap();
+        let change = |task: &TaskDto| TaskScheduleChange {
+            task_id: task.id.clone(), expected_updated_at: task.updated_at.clone(),
+            schedule: TaskScheduleState {
+                mode: task.mode.clone(), done: task.done, date: task.date.clone(), start_min: task.start_min,
+                date_start: task.date_start.clone(), date_end: task.date_end.clone(),
+            },
+        };
+        let today = "2026-11-28".to_string();
+        let mut carry = change(&timed);
+        carry.schedule.date = today.clone();
+        carry.schedule.start_min = 615;
+        let mut stale = change(&flex);
+        stale.expected_updated_at = "stale".into();
+        assert!(db.update_task_schedules(vec![carry.clone(), stale]).is_err());
+        assert_eq!(db.get_task(&timed.id).unwrap(), timed);
+
+        let mut conflict = change(&flex);
+        conflict.schedule.mode = "pool".into();
+        assert!(db.update_task_schedules(vec![carry.clone(), conflict]).is_err());
+        assert_eq!(db.get_task(&timed.id).unwrap(), timed);
+        assert_eq!(db.get_task(&flex.id).unwrap(), flex);
+
+        let mut extend = change(&flex);
+        extend.schedule.date_end = today.clone();
+        let saved = db.update_task_schedules(vec![carry, extend]).unwrap();
+        assert_eq!(saved[0].date, today);
+        assert_eq!(saved[0].note, timed.note);
+        assert_eq!(saved[0].subtasks, timed.subtasks);
+        assert_eq!(saved[1].date_start, flex.date_start);
+        assert_eq!(saved[1].date_end, today);
+        assert_eq!(saved[1].subtasks, flex.subtasks);
+
+        let undo = [&timed, &flex].into_iter().zip(&saved).map(|(before, after)| {
+            let mut edit = change(before);
+            edit.expected_updated_at = after.updated_at.clone();
+            edit
+        }).collect();
+        let reversed = db.update_task_schedules(undo).unwrap();
+        for (mut after, before) in reversed.into_iter().zip([timed, flex]) {
+            after.updated_at = before.updated_at.clone();
+            assert_eq!(after, before);
         }
     }
 

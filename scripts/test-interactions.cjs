@@ -5,7 +5,7 @@ const {spawn} = require('node:child_process');
 const pause = ms => new Promise(r => setTimeout(r, ms));
 const dir = path.resolve('Temp/cache/dayweave-interactions');
 const mode = process.argv[2] || 'core';
-assert.ok(['core', 'calendar', 'trash', 'consistency', 'subtasks', 'updates', 'navigation'].includes(mode), `Unknown suite: ${mode}`);
+assert.ok(['core', 'calendar', 'trash', 'consistency', 'subtasks', 'updates', 'navigation', 'overdue'].includes(mode), `Unknown suite: ${mode}`);
 fs.mkdirSync(dir, {recursive:true});
 const profile = fs.mkdtempSync(path.join(dir, `profile-${mode}-`));
 const browser = process.env.DAYWEAVE_TEST_CHROME || [process.env.ProgramFiles, process.env['ProgramFiles(x86)']]
@@ -24,6 +24,31 @@ function fixture(mode) {
   const day = '2026-10-01';
   const task = {id:'audit-task',title:'Audit initial',note:'',mode:'timeline',tagId:'',priority:'',done:false,date:day,startMin:607,duration:61,dateStart:day,dateEnd:day,subtasks:[],deletedAt:null,createdAt:day,updatedAt:day};
   const state = {snap:{tasks:[task],drafts:[],recurringRules:[],archivedRecurringRules:[],trash:[],tags:[],settings:{'ui.show_lunar':'true','ui.auto_draft':'true'}}, fail:new Set(), defer:new Set(), pending:[], calls, ls, occurrences:[]};
+  if (mode === 'overdue') {
+    state.snap.settings['ui.theme_mode'] = 'system';
+    const yesterday = '2026-09-30', older = '2026-09-28';
+    const doneChild = {id:'checked',text:'原完成记录',done:true,completedAt:'2026-09-29T11:00:00+08:00',schedule:null};
+    const sample = (id,title,date,patch={}) => ({...task,id,title,date,dateStart:date,dateEnd:date,duration:30,...patch});
+    state.snap.tasks = [
+      sample('today-busy','今日安排',day,{startMin:540,duration:30}),
+      sample('timed','定时任务：保留原标题备注标签和子任务进度'.repeat(3),yesterday,{startMin:540,note:'原备注',tagId:'work',priority:'P1',subtasks:[doneChild]}),
+      sample('timed-older','较早定时任务',older,{startMin:600}),
+      sample('all-day','昨日全天',yesterday,{mode:'flex'}),
+      sample('multi','多日备份',older,{mode:'flex',dateEnd:'2026-09-29',subtasks:[doneChild,{id:'planned',text:'原子任务安排',done:false,schedule:{date:older,startMin:540,duration:30}}]}),
+      sample('child-today','已排子任务的今日父任务',day,{mode:'flex',subtasks:[{id:'today-child',text:'今日子任务',done:false,schedule:{date:day,startMin:600,duration:15}}]}),
+      sample('past-done','之前已完成',yesterday,{done:true}),
+      sample('not-overdue','仍在进行的多日任务',older,{mode:'flex',dateEnd:day}),
+      sample('pool','未安排',older,{mode:'pool'}),
+    ];
+    if (location.search === '?protected') state.snap.tasks.push(sample('protected','带独立排期的昨日任务',yesterday,{mode:'flex',subtasks:[{id:'keep',text:'保留',done:false,schedule:{date:yesterday,startMin:630,duration:30}}]}));
+    if (location.search === '?packed') state.snap.tasks[0].duration = 900;
+    if (location.search === '?many') for (let i=0;i<24;i++) state.snap.tasks.push(sample(`more-${i}`,`更早的全天任务 ${i}`,older,{mode:'flex'}));
+    state.initial = structuredClone(state.snap.tasks);
+    state.snap.tags = [{id:'work',name:'工作',color:'blue'}];
+    state.events = new Map();
+    state.occurrences = [{...task,id:'busy-occ',ruleId:'busy',occurrenceDate:day,mode:'timeline',title:'今日重复占位',startMin:570,duration:30,skipped:false,done:false},
+      {...task,id:'past-repeat',ruleId:'old',occurrenceDate:yesterday,title:'历史重复不算逾期',skipped:false,done:false}];
+  }
   window.audit = state;
   if (mode === 'updates') {
     state.updateInfo = {version:'0.2.11',enabled:location.search !== '?updates-disabled'};
@@ -71,6 +96,20 @@ function fixture(mode) {
         {id:'B',text:'历史完成项',done:true,completedAt:null,schedule:null},
       ];
       state.snap.settings['ui.theme_mode'] = scenario.get('schedule');
+    }
+    if (scenario.has('postpone')) {
+      task.subtasks = [];
+      const flex = (id, title, extra = {}) => ({...task,id,title,mode:'flex',subtasks:[],...extra});
+      const child = (id, text, startMin, done = false) => ({id,text,done,completedAt:null,schedule:{date:day,startMin,duration:30}});
+      state.snap.tasks = [
+        task,
+        {...task,id:'pool',title:'Pool task',mode:'pool',subtasks:[]},
+        flex('all-day', 'All-day task'),
+        flex('done-day', 'Completed task', {done:true}),
+        flex('parent', 'Multi-day parent', {dateEnd:'2026-10-02', subtasks:[child('move','Scheduled child',720), child('keep','Completed child',780,true)]}),
+        flex('single-parent', 'Single-day parent', {subtasks:[child('locked','Single-day child',840)]}),
+      ];
+      state.snap.settings['ui.theme_mode'] = scenario.get('postpone');
     }
   }
   if (mode === 'trash') state.snap.trash=[{...task,id:'trash-a',deletedAt:day},{...task,id:'trash-b',deletedAt:day}];
@@ -193,6 +232,17 @@ function fixture(mode) {
         }
         return structuredClone(parent);
       }
+      case 'update_task_schedules': {
+        if (mode !== 'overdue') throw Error('Unexpected overdue write');
+        const saved = args.changes.map(({taskId,expectedUpdatedAt,schedule}) => {
+          const prior = state.snap.tasks.find(t=>t.id===taskId);
+          if (!prior || prior.updatedAt !== expectedUpdatedAt) throw Error('任务已变更');
+          if (prior.subtasks.some(s=>s.schedule && (schedule.mode!=='flex' || s.schedule.date<schedule.dateStart || s.schedule.date>schedule.dateEnd))) throw Error('子任务安排冲突');
+          return {...prior,...schedule,updatedAt:`version-${calls.length}`};
+        });
+        state.snap.tasks = state.snap.tasks.map(task=>saved.find(item=>item.id===task.id) ?? task);
+        return structuredClone(saved);
+      }
       case 'update_task': {
         const i = state.snap.tasks.findIndex(t=>t.id===args.taskId);
         const prev = state.snap.tasks[i];
@@ -249,7 +299,7 @@ function fixture(mode) {
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {unregisterListener:()=>{}};
 }
 async function testFloatingShortcuts({rpc,js,evaluate,wait,press,byText,pointerByText,defer,log}) {
-  const row = '.dw-shortcut-setting';
+  const row = '#dw-settings-section-floating .dw-shortcut-setting';
   const panel = `${row} .dw-shortcut-editor`;
   const input = `${panel} input[aria-label="录入快捷键"]`;
   const trigger = `${row} .dw-shortcut-trigger`;
@@ -660,6 +710,135 @@ async function run() {
     const release=cmd=>js(c=>{audit.defer.delete(c);const [request]=audit.pending.splice(audit.pending.findIndex(p=>p.cmd===c),1);request.resolve();},cmd);
     const retryTwice=selector=>js(s=>{const form=document.querySelector(s);form.requestSubmit();form.requestSubmit();},selector);
     const count=selector=>js(s=>document.querySelectorAll(s).length,selector);
+    if (mode === 'overdue') {
+      const query = selector => `document.querySelector(${JSON.stringify(selector)})`;
+      const trigger = '.dw-overdue-trigger', pop = '.dw-overdue-popover', action = 'update_task_schedules';
+      const step = label => pointerByText('.dw-day-header .dw-overdue-trigger',label);
+      const txt = (s,label) => wait(`${query(s)}?.textContent.includes(${JSON.stringify(label)})`);
+      const toast = label => txt('.dw-toast', label);
+      const openOverdue = async (n=4) => {
+        await txt(trigger,`逾期 ${n}`);
+        await step(`逾期 ${n}`);
+        await wait(`${query(pop)} && document.activeElement.classList.contains('dw-overdue-close')`);
+        await pause(170);
+      };
+      const row = (id,label) => pointerByText(`${pop} [data-task-id=${id}] button`,label);
+      const getTask = id => js(id=>audit.snap.tasks.find(t=>t.id===id),id);
+      const batch = () => pointerByText(`${pop} footer button`,'全部排到今天');
+      const clickDate = d => click(`.dw-minical-cell[data-date="${d}"]`);
+      const arrows = () => evaluate(`JSON.stringify([...document.querySelectorAll('.dw-day-header .dw-step-icon-btn')].map(e=>e.getBoundingClientRect().toJSON()))`);
+      const buttonRect = () => evaluate(`${query(trigger)}.getBoundingClientRect().toJSON()`);
+      const undo = async () => {await press('z',2);await toast('已撤销逾期任务操作');};
+      for (const [width,height] of [[960,640],[1280,800]]) {
+        await rpc('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+        for (const theme of ['light','dark']) {
+          await rpc('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:theme}]});
+          await wait(`document.documentElement.dataset.theme === '${theme}'`);
+          await openOverdue();
+          const geometry = await evaluate(`(() => {const p=${query(pop)}, b=${query(trigger)}, dot=b.querySelector('i'), w=p.getBoundingClientRect(); return {width:w.width,height:b.offsetHeight,right:w.right,bottom:w.bottom,dot:dot.offsetWidth,border:getComputedStyle(p).borderTopWidth,clr:getComputedStyle(p).backgroundColor,row:p.querySelector('.dw-overdue-row').scrollWidth <= p.querySelector('.dw-overdue-row').clientWidth};})()`);
+          assert.equal(geometry.width,392); assert.equal(geometry.height,28); assert.equal(geometry.dot,6); assert.equal(geometry.border,'1px');
+          assert.match(geometry.clr, theme === 'dark' ? /36, 36, 38/ : /255, 255, 255/);
+          assert.ok(geometry.right<=width && geometry.bottom<=height && geometry.row, JSON.stringify(geometry));
+          assert.equal(await count(`${pop} .dw-overdue-row`),4);
+          await txt(`${pop} section`, '昨天');
+          await txt(`${pop} section + section`, '更早');
+          await press('Escape');
+          await wait(`!${query(pop)} && document.activeElement === ${query(trigger)}`);
+          const before = await arrows(), b = await buttonRect();
+          await openOverdue();
+          await click('.dw-day-header button[aria-label="后一天"]');
+          await txt(trigger,'回到今天');
+          await wait(`!${query(pop)} && ${query(trigger)}.getAttribute('aria-description').includes('另有 4 项逾期未完')`);
+          assert.equal(await arrows(),before);
+          assert.deepEqual(await buttonRect(),b);
+          await step('回到今天');
+          await txt(trigger,'逾期 4');
+          assert.equal(await arrows(),before);
+        }
+      }
+      await openOverdue();
+      await clickDate('2026-09-30');
+      await txt(trigger,'回到今天');
+      await wait(`!${query(pop)}`);
+      await step('回到今天');
+      assert.equal(await writes(action),0);
+      await openOverdue();
+      await txt(`${pop} [data-task-id=timed] .dw-overdue-meta`,'空档 10:15');
+      await fault(action,true);
+      await row('timed','排到今天');
+      await toast('处理逾期任务失败');
+      assert.equal((await getTask('timed')).date,'2026-09-30');
+      await wait(`!${query(`${pop} [data-task-id=timed] .dw-weave-btn`)}.disabled`);
+      await fault(action,false);
+      await defer(action);
+      await row('timed','排到今天');
+      await wait(`audit.pending.some(p=>p.cmd==='${action}')`);
+      assert.equal(await count(`${pop} [data-task-id=timed] button:disabled`),3);
+      assert.equal(await writes(action),2);
+      await release(action);
+      await toast('今日 10:15–10:45');
+      await wait(`${query(trigger)}.textContent.includes('3') && !${query(`${pop} [data-task-id=timed]`)}`);
+      const timed = await getTask('timed');
+      assert.equal(timed.startMin,615); assert.equal(timed.date,day); assert.equal(timed.note,'原备注');
+      assert.equal(timed.subtasks[0].completedAt,'2026-09-29T11:00:00+08:00');
+      await wait(query('.dw-event-block.is-just-woven'));
+      await undo();
+      assert.equal((await getTask('timed')).date,'2026-09-30');
+      await row('multi','延至今日');
+      await toast('延至今日');
+      const multi = await getTask('multi');
+      assert.deepEqual([multi.dateStart,multi.dateEnd,multi.subtasks[1].schedule.date],['2026-09-28',day,'2026-09-28']);
+      await undo();
+      await row('all-day','待安排');
+      await toast('移回待安排');
+      assert.equal((await getTask('all-day')).mode,'pool');
+      await undo();
+      await row('timed','完成');
+      await toast('保留原日期');
+      assert.equal((await getTask('timed')).date,'2026-09-30');
+      assert.equal((await getTask('timed')).done,true);
+      await undo();
+      assert.equal((await getTask('timed')).done,false);
+      await batch();
+      await toast('4 项逾期任务');
+      await wait(`!${query(pop)} && !${query(trigger)} && document.activeElement.getAttribute('aria-label')==='前一天'`);
+      const changes = await evaluate(`audit.calls.findLast(x=>x.cmd==='${action}').args.changes`);
+      assert.equal(changes.length,4);
+      assert.deepEqual(changes.filter(t=>t.schedule.mode==='timeline').map(t=>t.schedule.startMin),[615,645]);
+      await undo();
+      await txt(trigger,'逾期 4');
+      assert.ok(await evaluate('audit.snap.tasks.every((task,i)=>JSON.stringify({...task,updatedAt:""})===JSON.stringify({...audit.initial[i],updatedAt:""}))'));
+      await openOverdue();
+      await row('all-day','排到今天');
+      await toast('今日全天');
+      await wait(query('.dw-flex-card.is-overdue-carried'));
+      await evaluate('audit.snap.tasks.find(t=>t.id==="all-day").updatedAt="external-edit"');
+      await press('z',2);
+      await toast('撤销失败');
+      assert.equal((await getTask('all-day')).date,day);
+      for (const scenario of ['packed','protected','many']) {
+        await deskOverdue(scenario);
+        await openOverdue({packed:4,protected:5,many:28}[scenario]);
+        if (scenario === 'many') {
+          assert.ok(await evaluate(`(() => {const el=${query(`${pop} .dw-overdue-list`)}; return el.scrollHeight > el.clientHeight && ${query(`${pop} footer`)}.getBoundingClientRect().bottom <= innerHeight;})()`));
+        } else {
+          const id = scenario === 'packed' ? 'timed' : 'protected';
+          await wait(`${query(`${pop} [data-task-id=${id}] .dw-weave-btn`)}.disabled && ${query(`${pop} footer button`)}.disabled`);
+          await txt(`${pop} [data-task-id=${id}] .dw-overdue-meta`, scenario === 'packed' ? '空档' : '子任务');
+        }
+        assert.equal(await writes(action),0);
+      }
+      assert.equal(errors.length,0,JSON.stringify(errors));
+      log('OVERDUE_ROLLOVER',{sameSlotBothSizesAndThemes:true,escAndDateSwitch:true,gapsAndChildProtection:true,failureAndBusy:true,singleAndAtomicBatchUndo:true,staleUndo:true,scrolling:true});
+      return;
+
+      async function deskOverdue(scenario) {
+        await rpc('Emulation.setDeviceMetricsOverride',{width:960,height:640,deviceScaleFactor:1,mobile:false});
+        await rpc('Page.navigate',{url:`http://127.0.0.1:${port}/?${scenario}`});
+        await wait(`location.search === '?${scenario}' && window.audit?.calls.some(x=>x.cmd==='list_recurring_occurrences_range') && ${query(trigger)}`);
+      }
+    }
+
     if (mode === 'updates') {
       const area = '.dw-app-update';
       const status = text => wait(`document.querySelector('${area} [role=status]')?.textContent.includes(${JSON.stringify(text)})`);
@@ -1227,8 +1406,34 @@ async function run() {
       assert.equal(await evaluate('audit.snap.settings["ui.show_lunar"]'),'false');
 
       await click('.dw-settings-nav-item[data-settings-section="floating"]');
-      await wait('document.querySelector(".dw-shortcut-setting")');
+      await wait('document.querySelector("#dw-settings-section-floating .dw-shortcut-setting")');
       await testFloatingShortcuts({rpc,js,evaluate,wait,press,byText,pointerByText,defer,log});
+
+      // Verify configurable main-window New Task shortcut + Quick Capture relative date prefix
+      await click('.dw-settings-nav-item[data-settings-section="timeline"]');
+      await wait('document.querySelector("#dw-settings-section-timeline .dw-shortcut-trigger")');
+      await click('#dw-settings-section-timeline .dw-shortcut-trigger');
+      await wait('document.activeElement?.getAttribute("aria-label") === "录入新建任务快捷键"');
+      await press('c', 2); // Ctrl+C reserved
+      await wait('document.querySelector("#dw-settings-section-timeline .dw-shortcut-feedback")?.textContent.includes("编辑")');
+      assert.equal(await evaluate('document.querySelector("#dw-settings-section-timeline .dw-shortcut-editor .dw-btn-primary").disabled'), true);
+      await press('n', 10); // Ctrl+Shift+N (2 + 8)
+      await wait('document.querySelector("#dw-settings-section-timeline .dw-shortcut-capture-input")?.value === "Ctrl+Shift+N"');
+      assert.equal(await evaluate('document.querySelector("#dw-settings-section-timeline .dw-shortcut-editor .dw-btn-primary").disabled'), false);
+      await click('#dw-settings-section-timeline .dw-shortcut-editor .dw-btn-primary');
+      await wait('audit.snap.settings["ui.shortcut.new_task"] === "Ctrl+Shift+N" && !document.querySelector("#dw-settings-section-timeline .dw-shortcut-editor")');
+      // Old Ctrl+N must no longer open CreateModal; new Ctrl+Shift+N must open CreateModal
+      await press('n', 2);
+      await pause(80);
+      assert.equal(await count('.dw-modal'), 0);
+      await press('n', 10);
+      await wait('document.activeElement?.placeholder?.includes("标题")');
+      await press('Escape');
+      await wait('!document.querySelector(".dw-modal")');
+      // Reset to default Ctrl+N
+      await click('#dw-settings-section-timeline .dw-shortcut-reset-btn');
+      await wait('audit.snap.settings["ui.shortcut.new_task"] === "Ctrl+N"');
+      log('NEW_TASK_SHORTCUT',{reservedRejected:true,rebind:true,oldInactive:true,resetDefault:true});
 
       await js(()=>document.querySelector('.dw-quick-detail-btn').focus());
       await press('Enter');
@@ -1365,6 +1570,13 @@ async function run() {
       await click('.dw-pool-tabs [role=tab]:nth-child(1)');
       await wait('document.querySelector(".dw-pool-toolbar")');
       log('POOL_DRAG',{timeline:true,miniCalendar:true,monthCalendar:true,upcomingTab:true,cancelWrites:0,pointerDrag:true});
+      // Quick capture relative date prefix preview + submit (Beijing today is 2026-10-01 while viewing 2026-10-02 -> 后天 = 2026-10-03)
+      await js(()=>document.querySelector('.dw-quick-input').focus());
+      await type('后天 14:30 评审接口文档');
+      await wait('document.querySelector(".dw-quick-preview")?.textContent.includes("10月3日") && document.querySelector(".dw-quick-preview")?.textContent.includes("14:30")');
+      await js(()=>document.querySelector('.dw-quick-form').requestSubmit());
+      await wait('audit.snap.tasks.some(t=>t.title==="评审接口文档" && t.date==="2026-10-03" && t.startMin===870 && t.mode==="timeline")');
+      log('QUICK_RELATIVE_DATE',{independentOfSelectedDate:true,livePreview:true,timeline:true});
       await rpc('Emulation.setFocusEmulationEnabled',{enabled:true});
       await rpc('Page.navigate',{url:`http://127.0.0.1:${port}/?window=floating&capsule`});
       const capInput = '.dw-fl-cap-quick input';
@@ -1881,7 +2093,7 @@ async function run() {
         schedule: { date: '2026-10-01', startMin: 750, duration: 30 },
       });
       // Return subtask to flex list and verify single-click quick schedule still works
-      await click('.dw-events-layer .dw-event-block .dw-return-pool-btn');
+      await click('.dw-events-layer .dw-event-block button[aria-label^="退回全天/多日任务"]');
       await wait('document.querySelector(".dw-subtask-arrange") && document.querySelector(".dw-progress-val")?.textContent?.trim() === "暂无安排"');
       await click('.dw-subtask-arrange');
       await wait('document.querySelector(".dw-progress-val")?.textContent?.trim() === "0/1"');
@@ -1932,6 +2144,88 @@ async function run() {
       await wait('![...document.querySelectorAll(".dw-canvas-header .dw-step-group button")].some(b => b.textContent.trim() === "回到今天")');
       assert.equal(await evaluate('document.querySelector(".dw-month-day-progress")?.textContent?.trim()'), '0/1', 'month left panel must not include scheduled subtasks');
       log('DAY_HEADER_AND_SUBTASK_PROGRESS',{leftProgress:true,scheduledSubtaskCounted:true,emptyCleared:true,todayBtnHiddenOnToday:true,stableAt1280And960:true,monthUnchanged:true});
+
+      await switchWindow('?postpone=dark');
+      const action = 'button[aria-label="推迟一天"]';
+      const timeline = '.dw-event-block:not([aria-label^="子任务："])';
+      const child = '.dw-event-block[aria-label^="子任务：Scheduled child"]';
+      const getFlexButton = title => js((name, s) => [...document.querySelectorAll('.dw-flex-card')]
+        .find(el=>el.querySelector('.dw-flex-card-title')?.textContent===name)?.querySelector(s)?.focus(), title, action);
+      const toast = text => wait(`document.querySelector('.dw-toast')?.textContent.includes(${JSON.stringify(text)})`);
+      const undo = () => pointerByText('.dw-toast-undo', '撤销Ctrl+Z');
+      const changeDay = label => click(`.dw-canvas-header .dw-step-group button[aria-label="${label}"]`);
+      const last = cmd => js(c=>audit.calls.findLast(x=>x.cmd===c)?.args,cmd);
+      const has = sel => `document.querySelector(${JSON.stringify(sel)})`;
+      await wait(`location.search === '?postpone=dark' && ${has(`${timeline} ${action}`)} && ${has(`${child} ${action}`)}`);
+      assert.equal(await evaluate('document.documentElement.dataset.theme'), 'dark');
+      assert.equal(await count(`.dw-event-block[aria-label^="子任务：Completed child"] ${action}`), 0);
+      assert.equal(await count(`.dw-pool-list ${action}`), 0);
+      assert.equal(await count(`.dw-flex-card ${action}`), 2, 'only unfinished single-day flex cards offer postpone');
+
+      await fault('update_task',true);
+      await pointerByText(`${timeline} ${action}`, '');
+      await toast('推迟任务失败');
+      assert.equal(await count(`${timeline} ${action}`), 1);
+      assert.equal(await count('.dw-toast-undo'), 0);
+      await fault('update_task',false);
+      await defer('update_task');
+      await pointerByText(`${timeline} ${action}`, '');
+      await click(`${timeline} ${action}`);
+      assert.equal(await writes('update_task'), 2, 'two activations during the same pending save must only write once');
+      await release('update_task');
+      await wait(`!${has(timeline)}`);
+      const timed = await last('update_task');
+      assert.equal(timed.taskId, 'audit-task');
+      assert.deepEqual([timed.input.mode,timed.input.date,timed.input.startMin,timed.input.duration], ['timeline','2026-10-02',607,61]);
+      await changeDay('后一天');
+      await wait(has(`${timeline} ${action}`));
+      await pointerByText(`${timeline} ${action}`, '');
+      await toast('10月3日');
+      assert.equal((await last('update_task')).input.date, '2026-10-03', 'the same task can be postponed again from its new date');
+      await undo();
+      await wait(has(timeline));
+      assert.equal((await last('update_task')).input.date, '2026-10-02');
+      await changeDay('前一天');
+
+      await getFlexButton('All-day task');
+      assert.equal(await evaluate('document.activeElement?.getAttribute("aria-label")'), '推迟一天');
+      await press('Enter');
+      await toast('已将「All-day task」推迟');
+      const allDay = await last('update_task');
+      assert.equal(allDay.taskId, 'all-day');
+      assert.deepEqual([allDay.input.mode,allDay.input.date,allDay.input.dateStart,allDay.input.dateEnd], ['flex','2026-10-02','2026-10-02','2026-10-02']);
+      assert.equal(await count('.dw-drawer-right'), 0, 'keyboard should not open the parent card');
+      await undo();
+      await toast('已撤销推迟安排');
+      await getFlexButton('Single-day parent');
+      await press('Enter');
+      await toast('请先调整或取消子任务');
+      assert.equal(await writes('update_task'), 6, 'a parent with scheduled children must not be written');
+
+      const parent = await evaluate('audit.snap.tasks.find(t=>t.id==="parent")');
+      await pointerByText(`${child} ${action}`, '');
+      await toast('已将「Scheduled child」推迟');
+      assert.deepEqual(await last('set_subtask_schedule'), {taskId:'parent',subtaskId:'move',schedule:{date:'2026-10-02',startMin:720,duration:30}});
+      const movedParent = structuredClone(parent);
+      movedParent.subtasks[0].schedule.date = '2026-10-02';
+      assert.deepEqual(await evaluate('audit.snap.tasks.find(t=>t.id==="parent")'), movedParent);
+      await undo();
+      await toast('已撤销时间安排变更');
+      assert.deepEqual(await evaluate('audit.snap.tasks.find(t=>t.id==="parent")'), parent);
+      await pointerByText(`${child} ${action}`, '');
+      await wait(`!${has(child)}`);
+      await changeDay('后一天');
+      await wait(has(`${child} ${action}`));
+      await pointerByText(`${child} ${action}`, '');
+      await toast('次日超出父任务的日期范围');
+      assert.equal(await writes('set_subtask_schedule'), 3, 'out-of-range postpone must not write');
+      assert.equal(await writes('update_task'), 6, 'a child postpone must not update a parent task');
+      await byText('.dw-view-switch button', '月');
+      await wait(has(`.dw-woven-list .dw-woven-item:not(.dw-woven-flex-item) ${action}`));
+      await pointerByText(`.dw-woven-list .dw-woven-item:not(.dw-woven-flex-item) ${action}`, '');
+      await toast('10月3日');
+      assert.equal((await last('update_task')).input.date, '2026-10-03');
+      log('POSTPONE_SINGLE_DAY',{timeline:true,repeatPostpone:true,allDay:true,monthSidebar:true,childOnly:true,undo:true,protectedRange:true,failedSave:true,noDuplicate:true,keyboard:true});
     }
     if(mode==='navigation') {
       await rpc('Emulation.setDeviceMetricsOverride',{width:960,height:640,deviceScaleFactor:1,mobile:false});

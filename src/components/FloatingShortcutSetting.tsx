@@ -572,6 +572,7 @@ export function FloatingShortcutSetting({
                 <input
                   ref={recorder}
                   type="text"
+                  data-shortcut-recorder="true"
                   className="dw-shortcut-capture-input"
                   aria-label="录入快捷键"
                   aria-describedby={statusId}

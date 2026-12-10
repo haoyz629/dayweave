@@ -606,7 +606,18 @@ export function InspectorDrawer({
                           </svg>
                         </span>
                       )}
-                      {completion && <span className="dw-subtask-completion">{completion}</span>}
+                      {completion && (
+                         <span
+                           className="dw-subtask-scheduled-icon dw-subtask-completion-icon"
+                           aria-label={`完成于 ${completion.replace(/^✓\s*/, "")}`}
+                           {...tip(`完成于 ${completion.replace(/^✓\s*/, "")}`, { side: "top" })}
+                         >
+                           <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                             <circle cx="8" cy="8" r="5.75" />
+                             <path d="M5.6 8.2l1.8 1.8 3.2-3.6" />
+                           </svg>
+                         </span>
+                       )}
                     </div>}
                     {editing && (
                       <input

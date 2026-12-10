@@ -54,6 +54,7 @@ import { useSaveAttempt } from "../utils/useSaveAttempt";
 import type { SettingsSection, SettingsViewSnapshot } from "../utils/workspaceViewState";
 import { FluentSelect } from "./FluentSelect";
 import { FloatingShortcutSetting } from "./FloatingShortcutSetting";
+import { NewTaskShortcutSetting } from "./NewTaskShortcutSetting";
 import { ThemeModeIcon } from "./ThemeModeIcon";
 
 interface SettingsNavItem {
@@ -659,6 +660,12 @@ export function SettingsView({
       timeline: [
         { label: "拖动步进", value: `${settings.snapStep} 分钟` },
         { label: "默认耗时", value: durationLabel },
+        {
+          label: "新建快捷键",
+          value: settings.newTaskShortcut || "未启用",
+          mono: Boolean(settings.newTaskShortcut),
+          tone: settings.newTaskShortcut ? undefined : "muted",
+        },
       ],
       floating: [
         {
@@ -1182,6 +1189,13 @@ export function SettingsView({
                       <div className="sw-thumb" />
                     </button>
                   </div>
+
+                  <NewTaskShortcutSetting
+                    shortcut={settings.newTaskShortcut}
+                    floatingShortcut={floatingState.shortcut}
+                    disabled={savingSettings}
+                    onSave={(next) => onUpdateSetting("newTaskShortcut", next)}
+                  />
                 </div>
               </section>
 

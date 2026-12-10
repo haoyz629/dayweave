@@ -1,13 +1,17 @@
-import { type Dispatch, FormEvent, type SetStateAction, useEffect, useRef, useState } from "react";
+import { type Dispatch, FormEvent, type SetStateAction, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Logo } from "../logo";
 import { isDesktopRuntime } from "../tauri";
 import { TAG_COLOR_CSS } from "../types/dayweave";
 import type { AppModule, CalendarView, Tag } from "../types/dayweave";
-import { fmtMinutes } from "../utils/dateUtils";
+import { fmtMinutes, formatDateShortCn, weekdayIndexSun0 } from "../utils/dateUtils";
+import { parseQuickCapture, replaceQuickDatePrefix, type RelativeDateToken } from "../utils/quickCapture";
 import { snapMinutes } from "../utils/timelineLayout";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
 import { tip } from "./TooltipHost";
+
+const WEEKDAY_SHORT_PREFIX = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
+const DATE_PREFIX_TOKENS: readonly RelativeDateToken[] = ["今天", "明天", "后天"];
 
 interface TitleBarProps {
   activeModule: AppModule;
@@ -16,8 +20,12 @@ interface TitleBarProps {
   canGoForward: boolean;
   onStepHistory: (step: -1 | 1) => void;
   tags: Tag[];
+  todayDate: string;
+  selectedDate: string;
   nowMinutes: number;
+  defaultDuration: number;
   snapStep: number;
+  newTaskShortcut: string;
   onSwitchCalendarView: (view: CalendarView) => void;
   onQuickCapture: (rawText: string) => Promise<boolean>;
   quickText: string;
@@ -33,8 +41,12 @@ export function TitleBar({
   canGoForward,
   onStepHistory,
   tags,
+  todayDate,
+  selectedDate,
   nowMinutes,
+  defaultDuration,
   snapStep,
+  newTaskShortcut,
   onSwitchCalendarView,
   onQuickCapture,
   quickText,
@@ -44,10 +56,17 @@ export function TitleBar({
 }: TitleBarProps) {
   const { pending, saving, save } = useSaveAttempt();
   const [hintsOpen, setHintsOpen] = useState(false);
+  const [previewDismissed, setPreviewDismissed] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const quickWrapRef = useRef<HTMLDivElement>(null);
   const suggestedTime = fmtMinutes(Math.min(24 * 60 - snapStep, snapMinutes(nowMinutes, snapStep)));
+  const quickPreview = useMemo(() => {
+    const clean = quickText.trim();
+    if (!clean) return null;
+    return parseQuickCapture(clean, tags, defaultDuration, snapStep, { todayDate, defaultDate: selectedDate });
+  }, [quickText, tags, defaultDuration, snapStep, todayDate, selectedDate]);
+  const showDatePreview = Boolean(quickPreview?.datePrefix && quickPreview.targetDate && !hintsOpen && !previewDismissed);
 
   useEffect(() => {
     if (!isDesktopRuntime()) return;
@@ -75,25 +94,28 @@ export function TitleBar({
   }, []);
 
   useEffect(() => {
-    if (!hintsOpen) return;
+    if (!hintsOpen && !showDatePreview) return;
     const onPointerDown = (e: PointerEvent) => {
       if (quickWrapRef.current && !quickWrapRef.current.contains(e.target as Node)) {
         setHintsOpen(false);
+        setPreviewDismissed(true);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing) {
         e.preventDefault();
-        setHintsOpen(false);
+        e.stopPropagation();
+        if (hintsOpen) setHintsOpen(false);
+        else setPreviewDismissed(true);
       }
     };
     document.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [hintsOpen]);
+  }, [hintsOpen, showDatePreview]);
 
   async function runWindowAction(action: "minimize" | "toggleMaximize" | "close" | "startDragging") {
     if (!isDesktopRuntime()) return;
@@ -110,10 +132,19 @@ export function TitleBar({
 
   function appendToken(token: string) {
     if (pending.current) return;
+    setPreviewDismissed(false);
     setQuickText((prev) => {
       const cleaned = prev.endsWith("/") ? prev.slice(0, -1).trimEnd() : prev.trim();
       return `${cleaned ? `${cleaned} ` : ""}${token}`;
     });
+    window.setTimeout(() => inputRef.current?.focus(), 10);
+  }
+
+  function applyDateToken(token: RelativeDateToken) {
+    if (pending.current) return;
+    setPreviewDismissed(false);
+    setHintsOpen(false);
+    setQuickText((prev) => replaceQuickDatePrefix(prev, token));
     window.setTimeout(() => inputRef.current?.focus(), 10);
   }
 
@@ -123,6 +154,7 @@ export function TitleBar({
     if (!raw || !(await save(() => onQuickCapture(raw)))) return;
     setQuickText("");
     setHintsOpen(false);
+    setPreviewDismissed(false);
   }
 
   return (
@@ -189,13 +221,19 @@ export function TitleBar({
             onChange={(e) => {
               const next = e.target.value;
               setQuickText(next);
+              setPreviewDismissed(false);
               if (next.endsWith("#") || next.endsWith("/")) {
                 setHintsOpen(true);
               } else if (!next.trim() && hintsOpen) {
                 setHintsOpen(false);
               }
             }}
-            placeholder="快速新建，输入 # 加标签或 / 看快捷指令（回车创建）"
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+                e.preventDefault();
+              }
+            }}
+            placeholder="快速新建，支持 明天 / 14:30 / #标签（/ 看指令，回车创建）"
             className="dw-quick-input"
             aria-label="快速新建输入框"
           />
@@ -218,15 +256,50 @@ export function TitleBar({
               type="button"
               onClick={() => {
                 setHintsOpen(false);
+                setPreviewDismissed(true);
                 onOpenCreateModal();
               }}
               className="dw-quick-detail-btn"
-              {...tip("打开详细新建弹窗", { shortcut: "Ctrl+N", side: "bottom" })}
+              {...tip("打开详细新建弹窗", newTaskShortcut ? { shortcut: newTaskShortcut, side: "bottom" } : { side: "bottom" })}
             >
               <span>详细</span>
             </button>
           </div>
         </form>
+
+        {showDatePreview && quickPreview && quickPreview.targetDate && (
+          <div className="dw-quick-preview" role="status" aria-live="polite">
+            <span className="dw-quick-preview-date">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="17" rx="2.5" />
+                <path d="M8 2.5v3M16 2.5v3M3 9.5h18" />
+              </svg>
+              <span>
+                {quickPreview.datePrefix} · {formatDateShortCn(quickPreview.targetDate)}{" "}
+                {WEEKDAY_SHORT_PREFIX[weekdayIndexSun0(quickPreview.targetDate)]}
+              </span>
+            </span>
+            <span className="dw-quick-preview-slot font-mono tabular-nums">
+              {quickPreview.mode === "timeline"
+                ? `${fmtMinutes(quickPreview.startMin)}–${fmtMinutes(Math.min(24 * 60, quickPreview.startMin + quickPreview.duration))}`
+                : "全天"}
+            </span>
+            {quickPreview.priority && (
+              <span className={`dw-prio-badge is-${quickPreview.priority.toLowerCase()}`}>{quickPreview.priority}</span>
+            )}
+            {quickPreview.tagId && (() => {
+              const matchedTag = tags.find((tg) => tg.id === quickPreview.tagId);
+              if (!matchedTag) return null;
+              return (
+                <span className="dw-quick-preview-tag">
+                  <span className="dw-hint-chip-dot" style={{ background: TAG_COLOR_CSS[matchedTag.color] ?? TAG_COLOR_CSS.blue }} />
+                  #{matchedTag.name}
+                </span>
+              );
+            })()}
+            <span className="dw-quick-preview-enter">回车创建</span>
+          </div>
+        )}
 
         {hintsOpen && (
           <div className="dw-quick-hints" role="region" aria-label="快捷输入提示">
@@ -251,6 +324,14 @@ export function TitleBar({
               <button type="button" onClick={() => appendToken("#全天 ")} className="dw-hint-chip">
                 #全天
               </button>
+            </div>
+            <div className="dw-quick-hint-row">
+              <span className="dw-quick-hint-label">日期前缀</span>
+              {DATE_PREFIX_TOKENS.map((token) => (
+                <button key={token} type="button" onClick={() => applyDateToken(token)} className="dw-hint-chip">
+                  {token}
+                </button>
+              ))}
             </div>
             {tags.length > 0 && (
               <div className="dw-quick-hint-row">

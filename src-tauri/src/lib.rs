@@ -24,8 +24,8 @@ use database::{
     Database, DraftDto, DraftInput, PostponeRecurringOccurrenceInput, PostponeRecurringResultDto,
     RecurringOccurrenceDto, RecurringOccurrenceStateInput, RecurringRuleDto, RecurringRuleInput,
     RescheduleRecurringOccurrenceInput, RescheduleRecurringResultDto, SubtaskSchedule, TagDto,
-    TaskBlockNotificationDto, TaskDto, TaskInput, UndoPostponeRecurringOccurrenceInput,
-    WorkspaceSnapshotDto,
+    TaskBlockNotificationDto, TaskDto, TaskInput, TaskScheduleChange,
+    UndoPostponeRecurringOccurrenceInput, WorkspaceSnapshotDto,
 };
 use floating_window::FloatingStateDto;
 use tauri::{
@@ -167,6 +167,15 @@ fn update_task(
     input: TaskInput,
 ) -> Result<TaskDto, String> {
     with_database_emit(&app, &state, |db| db.update_task(&task_id, input))
+}
+
+#[tauri::command]
+fn update_task_schedules(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    changes: Vec<TaskScheduleChange>,
+) -> Result<Vec<TaskDto>, String> {
+    with_database_emit(&app, &state, |db| db.update_task_schedules(changes))
 }
 
 #[tauri::command]
@@ -1304,6 +1313,7 @@ pub fn run() {
             delete_tag,
             create_task,
             update_task,
+            update_task_schedules,
             set_subtask_done,
             set_subtask_schedule,
             soft_delete_task,

@@ -536,6 +536,24 @@ export async function createTask(input: TaskInput, fromDraftId: string | null = 
   return task;
 }
 
+export async function updateTaskSchedules(changes: import("./utils/overdueRollover").TaskScheduleChange[]): Promise<Task[]> {
+  if (isDesktopRuntime()) return invokeDesktop<Task[]>("update_task_schedules", { changes });
+  const store = readDevStore();
+  const saved = changes.map(({ taskId, expectedUpdatedAt, schedule }) => {
+    const task = store.tasks.find((item) => item.id === taskId && !item.deletedAt);
+    if (!task || task.updatedAt !== expectedUpdatedAt) throw new Error("任务已变更，请刷新后重试");
+    if (task.subtasks.some(({ schedule: child }) => child &&
+      (schedule.mode !== "flex" || child.date < schedule.dateStart || child.date > schedule.dateEnd))) {
+      throw new Error("请先调整或取消子任务的时间安排");
+    }
+    return { ...task, ...schedule, updatedAt: new Date().toISOString() };
+  });
+  const byId = new Map(saved.map((task) => [task.id, task]));
+  store.tasks = store.tasks.map((task) => byId.get(task.id) ?? task);
+  writeDevStore(store);
+  return saved;
+}
+
 export async function updateTask(taskId: string, input: TaskInput): Promise<Task> {
   if (isDesktopRuntime()) return invokeDesktop<Task>("update_task", { taskId, input });
   const s = readDevStore();

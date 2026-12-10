@@ -23,6 +23,7 @@ import type { WorkbenchLeftPanelSnapshot } from "../utils/workspaceViewState";
 import { FluentSelect } from "./FluentSelect";
 import { taskTip, tip } from "./TooltipHost";
 import { AllTaskSubtasks } from "./AllTaskSubtasks";
+import { PostponeDayButton, PostponeTomorrowIcon } from "./PostponeDayButton";
 
 interface WorkbenchLeftPanelProps {
   calendarView: CalendarView;
@@ -33,6 +34,7 @@ interface WorkbenchLeftPanelProps {
   tasks: Task[];
   occurrences: RecurringOccurrence[];
   selectedTaskId: string | null;
+  justWovenTaskId?: string | null;
   initialSnapshot?: WorkbenchLeftPanelSnapshot;
   restoreSnapshot?: { token: number; snapshot: WorkbenchLeftPanelSnapshot } | null;
   snapshotGetterRef?: MutableRefObject<(() => WorkbenchLeftPanelSnapshot) | null>;
@@ -48,6 +50,7 @@ interface WorkbenchLeftPanelProps {
   onLocateSubtaskSchedule: (task: Task, subtask: Subtask) => void;
   onReorderSubtasks: (task: Task, subtasks: Task["subtasks"]) => Promise<void>;
   onPostponeOccurrence: (occ: RecurringOccurrence) => void;
+  onPostponeTask: (task: Task) => void;
   onSkipOccurrence: (occ: RecurringOccurrence) => void;
   onReturnToPool: (task: Task) => void;
   onQuickWeaveTask: (task: Task, targetDate?: string) => void;
@@ -76,12 +79,6 @@ const ReturnIcon = () => (
 const RemoveIcon = () => (
   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
     <path strokeLinecap="round" d="M6 6l12 12M18 6L6 18" />
-  </svg>
-);
-
-const PostponeTomorrowIcon = () => (
-  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-    <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h11M12 7l5 5-5 5M20 6v12" />
   </svg>
 );
 
@@ -140,6 +137,7 @@ export function WorkbenchLeftPanel({
   tasks,
   occurrences,
   selectedTaskId,
+  justWovenTaskId,
   initialSnapshot,
   restoreSnapshot = null,
   snapshotGetterRef,
@@ -155,6 +153,7 @@ export function WorkbenchLeftPanel({
   onLocateSubtaskSchedule,
   onReorderSubtasks,
   onPostponeOccurrence,
+  onPostponeTask,
   onSkipOccurrence,
   onReturnToPool,
   onQuickWeaveTask,
@@ -547,6 +546,7 @@ export function WorkbenchLeftPanel({
                   const compactSpanProgress = spanBadge ? spanBadge.replace(/^第\s*|\s+/g, "") : null;
                   const tg = getTag(t.tagId);
                   const noteText = t.note.trim();
+                  const canPostpone = !t.done && t.dateStart === t.dateEnd;
                   return (
                     <div
                       key={t.id}
@@ -559,7 +559,7 @@ export function WorkbenchLeftPanel({
                           onOpenInspector(t.id);
                         }
                       }}
-                      className={`dw-woven-item dw-woven-flex-item ev-${getTaskColor(t.tagId)}${t.done ? " is-done" : ""}${
+                      className={`dw-woven-item dw-woven-flex-item${canPostpone ? " has-hover-action" : ""} ev-${getTaskColor(t.tagId)}${t.done ? " is-done" : ""}${
                         selectedTaskId === t.id ? " is-selected" : ""
                       }`}
                     >
@@ -605,6 +605,9 @@ export function WorkbenchLeftPanel({
                         onReorderSubtasks={onReorderSubtasks}
                         onCollapse={keepCollapsedCardVisible}
                       />
+                      {canPostpone && (
+                        <PostponeDayButton date={t.dateStart} className="dw-woven-hover-action" onPostpone={() => onPostponeTask(t)} />
+                      )}
                     </div>
                   );
                 })}
@@ -728,7 +731,7 @@ export function WorkbenchLeftPanel({
                             onOpenInspector(ev.id);
                           }
                         }}
-                        className={`dw-woven-item${!ev.done ? " has-hover-action" : ""} ev-${getTaskColor(ev.tagId)}${ev.done ? " is-done" : ""}${
+                        className={`dw-woven-item${!ev.done ? " has-dual-hover-action" : ""} ev-${getTaskColor(ev.tagId)}${ev.done ? " is-done" : ""}${
                           selectedTaskId === ev.id ? " is-selected" : ""
                         }`}
                       >
@@ -775,18 +778,21 @@ export function WorkbenchLeftPanel({
                           </div>
                         </div>
                         {!ev.done && (
-                          <button
-                            type="button"
-                            className="dw-return-pool-btn dw-woven-hover-action"
-                            aria-label="移回待安排"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onReturnToPool(ev);
-                            }}
-                            {...tip("移回待安排", { side: "left" })}
-                          >
-                            <ReturnIcon />
-                          </button>
+                          <div className="dw-hover-action-group dw-woven-hover-action is-dual">
+                            <PostponeDayButton date={ev.date} onPostpone={() => onPostponeTask(ev)} />
+                            <button
+                              type="button"
+                              className="dw-return-pool-btn"
+                              aria-label="移回待安排"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onReturnToPool(ev);
+                              }}
+                              {...tip("移回待安排", { side: "left" })}
+                            >
+                              <ReturnIcon />
+                            </button>
+                          </div>
                         )}
                       </div>
                     );
@@ -954,6 +960,7 @@ export function WorkbenchLeftPanel({
                     const spanBadge = calcDayProgressLabel(t.dateStart, t.dateEnd, selectedDate);
                     const rangeLabel = formatCompactRange(t.dateStart, t.dateEnd);
                     const tagName = tagMap.get(t.tagId)?.name;
+                    const canPostpone = !t.done && t.dateStart === t.dateEnd;
                     const subSummary =
                       t.subtasks.length > 0
                         ? `${t.subtasks.filter((s) => s.done).length}/${t.subtasks.length}`
@@ -970,7 +977,7 @@ export function WorkbenchLeftPanel({
                             onOpenInspector(t.id);
                           }
                         }}
-                        className={`dw-flex-card${selectedTaskId === t.id ? " is-selected" : ""}`}
+                        className={`dw-flex-card${canPostpone ? " has-hover-action" : ""}${selectedTaskId === t.id ? " is-selected" : ""}${justWovenTaskId === t.id ? " is-overdue-carried" : ""}`}
                         style={{ "--dw-flex-accent": getTaskDotHex(t.tagId) } as CSSProperties}
                         {...taskTip(
                           {
@@ -1007,6 +1014,9 @@ export function WorkbenchLeftPanel({
                           onSubtaskPointerDown={onSubtaskPointerDown} shouldSuppressSubtaskClick={shouldSuppressSubtaskClick}
                           onToggleSubtaskDone={onToggleSubtaskDone} onReorderSubtasks={onReorderSubtasks}
                           onExpand={locateExpandedFlexTask} onCollapse={keepCollapsedCardVisible} />
+                        {canPostpone && (
+                          <PostponeDayButton date={t.dateStart} className="dw-flex-hover-action dw-flex-postpone" onPostpone={() => onPostponeTask(t)} />
+                        )}
                       </div>
                     );
                   })}

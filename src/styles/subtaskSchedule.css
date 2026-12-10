@@ -17,6 +17,11 @@
   line-height: 1.4;
 }
 .dw-subtask-completion { color: var(--w-success-text); white-space: nowrap; }
+.dw-subtask-scheduled-icon.dw-subtask-completion-icon {
+  background: transparent;
+  color: var(--w-success-text);
+  cursor: default;
+}
 .dw-subtask-scheduled-icon,
 .dw-subtask-arrange {
   display: inline-flex;

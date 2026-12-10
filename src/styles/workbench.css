@@ -647,6 +647,10 @@
   height: 22px;
   z-index: 3;
 }
+.dw-flex-hover-action.dw-flex-postpone {
+  top: 6px;
+  transform: none;
+}
 
 .dw-meta-inline {
   font-size: 11.5px;

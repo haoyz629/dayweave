@@ -42,7 +42,7 @@
 
 ## 下载与安装
 
-支持 **Windows 10／11（64 位）**。到 [GitHub Releases](https://github.com/haoyz629/dayweave/releases/latest) 的 **Assets** 下载 `.exe` 安装包。已发布版本支持哪些功能，以对应的发布说明为准；本页介绍的是仓库当前源码。
+支持 **Windows 10／11（64 位）**。到 [GitHub Releases](https://github.com/haoyz629/dayweave/releases/latest) 下载 `.exe` 安装包。已发布版本支持哪些功能，以对应的发布说明为准；
 
 ## 本地 MCP
 

@@ -1,5 +1,5 @@
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering},
     Mutex,
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -177,6 +177,7 @@ pub struct FloatingRuntime {
     wake_cursor_guard: Mutex<WakeCursorGuard>,
     display_recovery_gen: AtomicU64,
     main_is_dark: AtomicBool,
+    previous_foreground_hwnd: AtomicIsize,
 }
 
 impl FloatingRuntime {
@@ -202,6 +203,7 @@ impl FloatingRuntime {
             wake_cursor_guard: Mutex::new(WakeCursorGuard::Inactive),
             display_recovery_gen: AtomicU64::new(0),
             main_is_dark: AtomicBool::new(false),
+            previous_foreground_hwnd: AtomicIsize::new(0),
         }
     }
 }
@@ -1621,7 +1623,10 @@ pub fn set_visible(app: &AppHandle, visible: bool) -> Result<FloatingStateDto, S
         if let Some(runtime) = app.try_state::<FloatingRuntime>() {
             runtime.dock_collapsed.store(false, Ordering::SeqCst);
             runtime.dock_hold.store(false, Ordering::SeqCst);
+            runtime.capsule_quick_open.store(false, Ordering::SeqCst);
+            runtime.previous_foreground_hwnd.store(0, Ordering::SeqCst);
         }
+        restore_desktop_layer_after_quick(&win);
         let _ = win.hide();
     }
     write_setting(app, KEY_VISIBLE, if visible { "true" } else { "false" })?;
@@ -1660,9 +1665,11 @@ pub fn set_view(app: &AppHandle, view: &str) -> Result<FloatingStateDto, String>
 
 pub fn set_capsule_quick_open(app: &AppHandle, open: bool) -> Result<(), String> {
     let runtime = app.state::<FloatingRuntime>();
-    runtime.capsule_quick_open.store(open, Ordering::Relaxed);
+    let was_open = runtime.capsule_quick_open.swap(open, Ordering::SeqCst);
     let state = read_state(app);
-    if state.view == "capsule" {
+    if state.view == "capsule"
+        && (open || (was_open && !runtime.dock_collapsed.load(Ordering::SeqCst)))
+    {
         if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
             resize_preserving_anchor(app, &win, "capsule", open);
         }
@@ -1864,16 +1871,47 @@ pub fn reset_position(app: &AppHandle) -> Result<FloatingStateDto, String> {
     Ok(state)
 }
 
-pub fn trigger_quick_capture(app: &AppHandle) {
-    let state = read_state(app);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickCaptureHotkeyAction {
+    OpenQuickCapture,
+    CollapseDock,
+    HideWindow,
+}
+
+pub fn resolve_quick_capture_hotkey_action(
+    visible: bool,
+    auto_hide_dock: bool,
+    dock_collapsed: bool,
+) -> QuickCaptureHotkeyAction {
+    if !visible {
+        return QuickCaptureHotkeyAction::OpenQuickCapture;
+    }
+    if auto_hide_dock {
+        if dock_collapsed {
+            QuickCaptureHotkeyAction::OpenQuickCapture
+        } else {
+            QuickCaptureHotkeyAction::CollapseDock
+        }
+    } else {
+        QuickCaptureHotkeyAction::HideWindow
+    }
+}
+
+fn open_quick_capture(app: &AppHandle, state: &FloatingStateDto) {
     let Ok(win) = ensure_floating_window(app) else {
         return;
     };
     let runtime = app.state::<FloatingRuntime>();
+    let prev_fg = capture_previous_foreground(&win);
+    if prev_fg != 0 {
+        runtime
+            .previous_foreground_hwnd
+            .store(prev_fg, Ordering::SeqCst);
+    }
     clear_wake_expand_suppression(app);
-    let was_collapsed = runtime.dock_collapsed.load(Ordering::Relaxed);
+    let was_collapsed = runtime.dock_collapsed.load(Ordering::SeqCst);
     if state.view == "capsule" {
-        runtime.capsule_quick_open.store(true, Ordering::Relaxed);
+        runtime.capsule_quick_open.store(true, Ordering::SeqCst);
         resize_preserving_anchor(app, &win, "capsule", true);
     } else if state.view == "month-board" {
         let _ = write_setting(app, KEY_VIEW, "today");
@@ -1894,6 +1932,52 @@ pub fn trigger_quick_capture(app: &AppHandle) {
     let _ = win.set_focus();
     emit_floating_state(app);
     let _ = app.emit_to(FLOATING_LABEL, "floating-quick-capture", ());
+}
+
+fn retract_docked_floating(app: &AppHandle, win: &WebviewWindow, state: &FloatingStateDto) {
+    let runtime = app.state::<FloatingRuntime>();
+    let prev_fg = runtime.previous_foreground_hwnd.swap(0, Ordering::SeqCst);
+    runtime.dock_hold.store(false, Ordering::SeqCst);
+    runtime.dock_grace_until_ms.store(0, Ordering::SeqCst);
+    let was_cap_open = runtime.capsule_quick_open.swap(false, Ordering::SeqCst);
+    if state.view == "capsule" && was_cap_open {
+        resize_preserving_anchor(app, win, "capsule", false);
+        runtime.dock_grace_until_ms.store(0, Ordering::SeqCst);
+    }
+    let _ = app.emit_to(FLOATING_LABEL, "floating-quick-capture-dismiss", ());
+    arm_wake_expand_suppression(app);
+    trigger_dock_collapse(app, true, DOCK_ANIM_DURATION_MS);
+    if state.layer == "desktop" {
+        restore_desktop_layer_after_quick(win);
+    }
+    release_floating_focus(win, prev_fg);
+}
+
+pub fn trigger_quick_capture(app: &AppHandle) {
+    let state = read_state(app);
+    let existing_win = app.get_webview_window(FLOATING_LABEL);
+    let visible = existing_win
+        .as_ref()
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    let auto_hide_dock = should_auto_hide_dock(state.edge_snap, &state.docked_edge, &state.layer);
+    let runtime = app.state::<FloatingRuntime>();
+    let dock_collapsed = runtime.dock_collapsed.load(Ordering::SeqCst);
+
+    match resolve_quick_capture_hotkey_action(visible, auto_hide_dock, dock_collapsed) {
+        QuickCaptureHotkeyAction::CollapseDock => {
+            if let Some(win) = existing_win {
+                retract_docked_floating(app, &win, &state);
+            }
+        }
+        QuickCaptureHotkeyAction::HideWindow => {
+            let _ = app.emit_to(FLOATING_LABEL, "floating-quick-capture-dismiss", ());
+            let _ = set_visible(app, false);
+        }
+        QuickCaptureHotkeyAction::OpenQuickCapture => {
+            open_quick_capture(app, &state);
+        }
+    }
 }
 
 pub fn open_main_with_focus(
@@ -2534,14 +2618,16 @@ mod win_impl {
         RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallWindowProcW, FindWindowW, GetCursorPos, GetMessageW, GetWindow, GetWindowLongPtrW,
-        GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, PeekMessageW, PostQuitMessage,
-        PostThreadMessageW, SetWindowLongPtrW, SetWindowPos, DEVICE_NOTIFY_WINDOW_HANDLE,
-        GWL_EXSTYLE, GWLP_HWNDPARENT, GWLP_WNDPROC, GW_OWNER, HWND_BOTTOM, HWND_NOTOPMOST,
-        HWND_TOPMOST, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE,
-        PM_NOREMOVE, PM_REMOVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, WINDOWPOS, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY,
-        WM_NCDESTROY, WM_POWERBROADCAST, WM_QUIT, WM_USER, WM_WINDOWPOSCHANGING,
+        CallWindowProcW, FindWindowW, GetCursorPos, GetForegroundWindow, GetMessageW,
+        GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+        IsChild, IsIconic, IsWindow, IsWindowVisible, PeekMessageW, PostQuitMessage,
+        PostThreadMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+        DEVICE_NOTIFY_WINDOW_HANDLE, GWL_EXSTYLE, GWLP_HWNDPARENT, GWLP_WNDPROC, GW_OWNER,
+        HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, MSG, PBT_APMRESUMEAUTOMATIC,
+        PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE, PM_NOREMOVE, PM_REMOVE, SWP_ASYNCWINDOWPOS,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS, WM_APP,
+        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_NCDESTROY, WM_POWERBROADCAST, WM_QUIT,
+        WM_USER, WM_WINDOWPOSCHANGING,
     };
 
     use super::{
@@ -2983,6 +3069,47 @@ mod win_impl {
                 );
             }
         });
+    }
+
+    pub fn is_window_foreground(win: &WebviewWindow) -> bool {
+        let Ok(raw_hwnd) = win.hwnd() else {
+            return false;
+        };
+        let hwnd = raw_hwnd.0 as HWND;
+        let fg = unsafe { GetForegroundWindow() };
+        !fg.is_null() && (fg == hwnd || unsafe { IsChild(hwnd, fg) } != 0)
+    }
+
+    pub fn capture_previous_foreground(win: &WebviewWindow) -> isize {
+        let Ok(raw_hwnd) = win.hwnd() else {
+            return 0;
+        };
+        let hwnd = raw_hwnd.0 as HWND;
+        let fg = unsafe { GetForegroundWindow() };
+        if !fg.is_null() && fg != hwnd && unsafe { IsChild(hwnd, fg) } == 0 {
+            fg as isize
+        } else {
+            0
+        }
+    }
+
+    pub fn release_floating_focus(win: &WebviewWindow, prev_fg_raw: isize) {
+        if !is_window_foreground(win) {
+            return;
+        }
+        unsafe {
+            if prev_fg_raw != 0 {
+                let prev = prev_fg_raw as HWND;
+                if IsWindow(prev) != 0 && IsWindowVisible(prev) != 0 && IsIconic(prev) == 0 {
+                    let _ = SetForegroundWindow(prev);
+                    return;
+                }
+            }
+            let shell = GetShellWindow();
+            if !shell.is_null() {
+                let _ = SetForegroundWindow(shell);
+            }
+        }
     }
 
     pub fn get_cursor_pos() -> Option<(i32, i32)> {
@@ -3663,6 +3790,11 @@ mod win_impl {
     pub fn verify_and_restore_topmost(_win: &WebviewWindow) -> bool { false }
     pub fn lift_for_quick_capture(_win: &WebviewWindow, _layer: &str) {}
     pub fn restore_desktop_layer_after_quick(_win: &WebviewWindow) {}
+    pub fn capture_previous_foreground(_win: &WebviewWindow) -> isize {
+        0
+    }
+    pub fn release_floating_focus(_win: &WebviewWindow, _prev_fg_raw: isize) {}
+
     pub fn get_cursor_pos() -> Option<(i32, i32)> {
         None
     }
@@ -3701,11 +3833,12 @@ mod win_impl {
 
 use win_impl::{
     apply_layer_to_window, apply_main_window_chrome, apply_native_backdrop, can_snap_outer_edges,
-    clamp_to_monitor_work_area, force_window_repaint, get_cursor_pos, get_window_rect,
-    install_floating_window_hooks, is_point_on_any_monitor, lift_for_quick_capture,
-    monitor_rect_and_work, monitor_work_rect, move_window_direct, move_window_hwnd_async,
-    read_system_prefers_dark, restore_desktop_layer_after_quick, set_window_rect_direct,
-    set_window_rect_sync, verify_and_restore_topmost, window_hwnd_raw,
+    capture_previous_foreground, clamp_to_monitor_work_area, force_window_repaint, get_cursor_pos,
+    get_window_rect, install_floating_window_hooks, is_point_on_any_monitor,
+    lift_for_quick_capture, monitor_rect_and_work, monitor_work_rect, move_window_direct,
+    move_window_hwnd_async, read_system_prefers_dark, release_floating_focus,
+    restore_desktop_layer_after_quick, set_window_rect_direct, set_window_rect_sync,
+    verify_and_restore_topmost, window_hwnd_raw,
 };
 
 pub fn ensure_topmost_if_needed(app: &AppHandle) -> bool {
@@ -3716,6 +3849,9 @@ pub fn ensure_topmost_if_needed(app: &AppHandle) -> bool {
 }
 
 pub fn restore_desktop_layer_on_blur(app: &AppHandle) {
+    if let Some(rt) = app.try_state::<FloatingRuntime>() {
+        rt.previous_foreground_hwnd.store(0, Ordering::SeqCst);
+    }
     let state = read_state(app);
     if state.layer == "desktop" {
         if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
@@ -3921,6 +4057,75 @@ mod tests {
         assert!(!should_auto_hide_dock(false, "top", "desktop"));
         assert!(!should_auto_hide_dock(true, "none", "top"));
         assert!(!should_auto_hide_dock(true, "none", "desktop"));
+    }
+
+    #[test]
+    fn quick_capture_hotkey_toggles_dock_or_window_visibility() {
+        // Hidden floating window always opens quick capture regardless of dock state.
+        assert_eq!(
+            resolve_quick_capture_hotkey_action(false, false, false),
+            QuickCaptureHotkeyAction::OpenQuickCapture
+        );
+        assert_eq!(
+            resolve_quick_capture_hotkey_action(false, true, false),
+            QuickCaptureHotkeyAction::OpenQuickCapture
+        );
+        assert_eq!(
+            resolve_quick_capture_hotkey_action(false, true, true),
+            QuickCaptureHotkeyAction::OpenQuickCapture
+        );
+
+        // Edge-docked floating window expands when collapsed and retracts when expanded.
+        assert_eq!(
+            resolve_quick_capture_hotkey_action(
+                true,
+                should_auto_hide_dock(true, "right", "top"),
+                true,
+            ),
+            QuickCaptureHotkeyAction::OpenQuickCapture
+        );
+        assert_eq!(
+            resolve_quick_capture_hotkey_action(
+                true,
+                should_auto_hide_dock(true, "right", "top"),
+                false,
+            ),
+            QuickCaptureHotkeyAction::CollapseDock
+        );
+        assert_eq!(
+            resolve_quick_capture_hotkey_action(
+                true,
+                should_auto_hide_dock(true, "left", "desktop"),
+                false,
+            ),
+            QuickCaptureHotkeyAction::CollapseDock
+        );
+
+        // Free-floating (not docked to an edge) toggles visibility directly.
+        assert_eq!(
+            resolve_quick_capture_hotkey_action(
+                true,
+                should_auto_hide_dock(true, "none", "top"),
+                false,
+            ),
+            QuickCaptureHotkeyAction::HideWindow
+        );
+        assert_eq!(
+            resolve_quick_capture_hotkey_action(
+                true,
+                should_auto_hide_dock(false, "right", "top"),
+                false,
+            ),
+            QuickCaptureHotkeyAction::HideWindow
+        );
+        assert_eq!(
+            resolve_quick_capture_hotkey_action(
+                true,
+                should_auto_hide_dock(false, "none", "desktop"),
+                true,
+            ),
+            QuickCaptureHotkeyAction::HideWindow
+        );
     }
 
     #[test]

@@ -1251,6 +1251,13 @@ export async function onFloatingQuickCapture(handler: () => void): Promise<() =>
   return () => {};
 }
 
+export async function onFloatingQuickCaptureDismiss(handler: () => void): Promise<() => void> {
+  if (isDesktopRuntime()) {
+    return listen("floating-quick-capture-dismiss", () => handler());
+  }
+  return () => {};
+}
+
 export async function onFloatingSurfaceRefresh(handler: () => void): Promise<() => void> {
   if (isDesktopRuntime()) {
     return listen("floating-surface-refresh", () => handler());

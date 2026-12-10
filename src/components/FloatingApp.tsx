@@ -22,6 +22,7 @@ import {
   isDesktopRuntime,
   listRecurringOccurrencesRange,
   onFloatingQuickCapture,
+  onFloatingQuickCaptureDismiss,
   onFloatingStateUpdated,
   onFloatingSurfaceRefresh,
   onMainThemeSynced,
@@ -294,6 +295,19 @@ export function FloatingApp() {
     return resizeCapsuleQuick(false);
   }, [cancelQuickFocus, resizeCapsuleQuick]);
 
+  const dismissQuickCaptureUi = useCallback(() => {
+    cancelQuickFocus();
+    setPopoverOpen(false);
+    setCtxMenu(null);
+    setInputFocused(false);
+    quickInputRef.current?.blur();
+    capInputRef.current?.blur();
+    if (capsuleQuickOpenRef.current) {
+      capsuleQuickOpenRef.current = false;
+      setCapsuleQuickOpen(false);
+    }
+  }, [cancelQuickFocus]);
+
   // Build 42-day grid covering monthAnchor; keep today / out-of-grid selectedDate as
   // separate single-day queries so browsing far months never exceeds the 93-day backend cap.
   const monthCells = useMemo(() => buildMonthGrid(monthAnchor), [monthAnchor]);
@@ -355,6 +369,7 @@ export function FloatingApp() {
     let stopFlState: (() => void) | undefined;
     let stopMainTheme: (() => void) | undefined;
     let stopQuick: (() => void) | undefined;
+    let stopQuickDismiss: (() => void) | undefined;
     let stopSurfaceRefresh: (() => void) | undefined;
     let disposed = false;
 
@@ -406,6 +421,14 @@ export function FloatingApp() {
       else stopQuick = fn;
     });
 
+    void onFloatingQuickCaptureDismiss(() => {
+      if (disposed) return;
+      dismissQuickCaptureUi();
+    }).then((fn) => {
+      if (disposed) fn();
+      else stopQuickDismiss = fn;
+    });
+
     void onFloatingSurfaceRefresh(() => {
       if (disposed) return;
       nudgeSurfacePaint();
@@ -427,9 +450,10 @@ export function FloatingApp() {
       stopMainTheme?.();
       stopFlState?.();
       stopQuick?.();
+      stopQuickDismiss?.();
       stopSurfaceRefresh?.();
     };
-  }, [refreshData, cancelQuickFocus, closeCapsuleQuick, scheduleQuickFocus, nudgeSurfacePaint]);
+  }, [refreshData, cancelQuickFocus, closeCapsuleQuick, dismissQuickCaptureUi, scheduleQuickFocus, nudgeSurfacePaint]);
 
   // Close appearance popover on outside pointerdown, Escape key, or when the floating window loses focus
   useEffect(() => {
@@ -525,12 +549,13 @@ export function FloatingApp() {
     const wasCollapsed = prevDockCollapsedRef.current;
     prevDockCollapsedRef.current = flState.dockCollapsed;
     if (flState.dockCollapsed) {
-      if (popoverOpen) setPopoverOpen(false);
-      if (ctxMenu) setCtxMenu(null);
+      if (!wasCollapsed || popoverOpen || ctxMenu || inputFocused || capsuleQuickOpen) {
+        dismissQuickCaptureUi();
+      }
     } else if (wasCollapsed) {
       nudgeSurfacePaint();
     }
-  }, [flState.dockCollapsed, popoverOpen, ctxMenu, nudgeSurfacePaint]);
+  }, [flState.dockCollapsed, popoverOpen, ctxMenu, inputFocused, capsuleQuickOpen, dismissQuickCaptureUi, nudgeSurfacePaint]);
 
   const tagMap = useMemo(() => {
     const m = new Map<string, Tag>();
@@ -2472,7 +2497,15 @@ export function FloatingApp() {
                   </button>
                 ) : (
                   flState.shortcut && (
-                    <span className="dw-fl-quick-kbd" {...tip(`全局呼出与快录快捷键：${flState.shortcut}`, { side: "top" })}>
+                    <span
+                      className="dw-fl-quick-kbd"
+                      {...tip(
+                        flState.edgeSnap && flState.dockedEdge !== "none"
+                          ? `全局快捷键：${flState.shortcut}（再按收回边缘）`
+                          : `全局快捷键：${flState.shortcut}（再按隐藏浮窗）`,
+                        { side: "top" },
+                      )}
+                    >
                       {flState.shortcut}
                     </span>
                   )

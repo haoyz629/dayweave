@@ -1377,7 +1377,7 @@ async function run() {
         await rpc('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});
         await rpc('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1});
       };
-      await wait('document.querySelector(".dw-fl-capsule") && [...audit.events.values()].includes("floating-quick-capture")');
+      await wait('document.querySelector(".dw-fl-capsule") && [...audit.events.values()].includes("floating-quick-capture") && [...audit.events.values()].includes("floating-quick-capture-dismiss")');
       const hotkey = async () => {
         await js(()=>audit.emit('floating-quick-capture'));
         await wait(`${focused} && ${lastHold} === true`);
@@ -1386,6 +1386,16 @@ async function run() {
       const closes = () => evaluate(`audit.calls.filter(x=>x.cmd===${JSON.stringify(resize)} && x.args.open===false).length`);
       await hotkey();
       await type('Retained quick draft');
+      await js(()=>audit.emit('floating-quick-capture-dismiss'));
+      await closed();
+      assert.equal(await closes(),0,'backend hotkey dismiss must not issue redundant capsule shrink IPC');
+      await js(()=>{audit.emit('floating-quick-capture');audit.emit('floating-quick-capture-dismiss');});
+      await closed();
+      await pause(70);
+      assert.equal(await evaluate(focused),false,'late focus must not resurrect hotkey-dismissed quick capture');
+      assert.equal(await closes(),0,'rapid hotkey open+dismiss must not issue redundant capsule shrink IPC');
+      await hotkey();
+      assert.equal(await evaluate('document.activeElement.value'),'Retained quick draft');
       await press('Tab');
       await wait(`document.activeElement.matches(${JSON.stringify(submit)}) && ${lastHold} === true`);
       await js(()=>{window.dispatchEvent(new Event('blur'));window.dispatchEvent(new Event('blur'));});
@@ -1426,7 +1436,13 @@ async function run() {
       await closed();
       assert.deepEqual(await evaluate('audit.calls.filter(x=>x.cmd==="create_task").map(x=>x.args.input.title)'),['Capsule click task','Capsule enter task']);
       assert.equal(await closes(),7);
-      log('CAPSULE_QUICK_DISMISSAL',{autoFocus:true,windowBlur:true,outsideClick:true,focusRace:true,draft:true,tab:true,escape:true,hide:true,clickSubmit:true,enterSubmit:true});
+      await js(()=>audit.emit('floating-state-updated',{view:'today',lastExpandedView:'today',visible:true,layer:'top',theme:'light',opacity:16,hoverClarify:true,locked:false,edgeSnap:true,dockedEdge:'left',dockCollapsed:false,shortcut:'Alt+Shift+Space',launchOnStart:true}));
+      await wait('document.querySelector(".dw-fl-quick-input")');
+      await js(()=>audit.emit('floating-quick-capture'));
+      await wait(`document.activeElement.matches('.dw-fl-quick-input') && ${lastHold} === true`);
+      await js(()=>audit.emit('floating-state-updated',{view:'today',lastExpandedView:'today',visible:true,layer:'top',theme:'light',opacity:16,hoverClarify:true,locked:false,edgeSnap:true,dockedEdge:'left',dockCollapsed:true,shortcut:'Alt+Shift+Space',launchOnStart:true}));
+      await wait(`!document.activeElement.matches('.dw-fl-quick-input') && ${lastHold} === false`);
+      log('CAPSULE_QUICK_DISMISSAL',{autoFocus:true,hotkeyDismiss:true,dockCollapseBlur:true,windowBlur:true,outsideClick:true,focusRace:true,draft:true,tab:true,escape:true,hide:true,clickSubmit:true,enterSubmit:true});
     }
     if (mode === 'subtasks') {
       const openDrawer = async () => {

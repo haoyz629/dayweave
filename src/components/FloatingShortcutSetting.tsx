@@ -424,7 +424,7 @@ export function FloatingShortcutSetting({
         <div className="dw-shortcut-meta">
           <div className="dw-settings-row-title">{SHORTCUT_LABEL}</div>
           <div className="dw-settings-row-sub">
-            任意应用下按下即可唤出浮窗并聚焦快录（胶囊态自动展开临时快录）
+            任意应用下按下即可唤出浮窗并聚焦快录；贴边时控制展开/收回，未贴边时控制显示/隐藏
           </div>
         </div>
 

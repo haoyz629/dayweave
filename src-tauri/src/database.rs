@@ -237,7 +237,7 @@ pub struct RecurringOccurrenceDto {
     pub skipped: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct RecurringOccurrenceRecord {
     occurrence: RecurringOccurrenceDto,
     override_start_min: Option<i64>,
@@ -302,6 +302,31 @@ pub struct RescheduleRecurringResultDto {
     pub scope: String,
     pub recurring_rules: Vec<RecurringRuleDto>,
     pub occurrence: RecurringOccurrenceDto,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostponeRecurringOccurrenceInput {
+    pub rule_id: String,
+    pub occurrence_date: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoPostponeRecurringOccurrenceInput {
+    pub rule_id: String,
+    pub occurrence_date: String,
+    pub task_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostponeRecurringResultDto {
+    pub status: String,
+    pub target_date: String,
+    pub message: Option<String>,
+    pub occurrence: Option<RecurringOccurrenceDto>,
+    pub created_task: Option<TaskDto>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1684,6 +1709,159 @@ impl Database {
             _ => Err(AppError::Schema("调整范围仅支持 single 或 this_and_future".into())),
         }
     }
+
+    pub fn postpone_recurring_occurrence(
+        &mut self,
+        input: PostponeRecurringOccurrenceInput,
+    ) -> AppResult<PostponeRecurringResultDto> {
+        let source_date = validate_date(&input.occurrence_date, "发生日期")?;
+        let target_date_naive = source_date
+            .succ_opt()
+            .ok_or_else(|| AppError::Schema("目标日期溢出".into()))?;
+        let target_date = target_date_naive.format("%Y-%m-%d").to_string();
+
+        let rule = self
+            .list_recurring_rules()?
+            .into_iter()
+            .find(|r| r.id == input.rule_id && r.active)
+            .ok_or_else(|| AppError::NotFound("原重复规则已暂停或归档，无法推迟".into()))?;
+
+        let existing: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT record_json FROM recurring_occurrences WHERE rule_id = ?1 AND occurrence_date = ?2",
+                params![input.rule_id, input.occurrence_date],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        let mut record = if let Some(json) = existing {
+            serde_json::from_str::<RecurringOccurrenceRecord>(&json)?
+        } else {
+            if !self.rule_occurs_on(&rule, source_date) {
+                return Err(AppError::NotFound("指定日期没有可推迟的重复事项".into()));
+            }
+            RecurringOccurrenceRecord {
+                occurrence: RecurringOccurrenceDto::from_rule(&rule, &input.occurrence_date),
+                override_start_min: None,
+                override_duration: None,
+            }
+        };
+
+        if record.occurrence.done {
+            return Err(AppError::Domain("已完成的重复事项无需推迟".into()));
+        }
+        if record.occurrence.skipped {
+            return Err(AppError::Domain("该重复事项已从当日移除".into()));
+        }
+
+        let target_existing: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT record_json FROM recurring_occurrences WHERE rule_id = ?1 AND occurrence_date = ?2",
+                params![input.rule_id, &target_date],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let has_target_occurrence = if let Some(json) = target_existing {
+            !serde_json::from_str::<RecurringOccurrenceRecord>(&json)?.occurrence.skipped
+        } else {
+            self.rule_occurs_on(&rule, target_date_naive)
+        };
+        if has_target_occurrence {
+            return Ok(PostponeRecurringResultDto {
+                status: "blocked_duplicate".into(),
+                target_date,
+                message: Some(format!(
+                    "{}月{}日已有同一重复事项，无需推迟",
+                    target_date_naive.month(),
+                    target_date_naive.day()
+                )),
+                occurrence: None,
+                created_task: None,
+            });
+        }
+
+        let resolved = record.clone().resolve();
+        record.occurrence.skipped = true;
+        let is_timeline = resolved.mode == "timeline";
+        let task_input = TaskInput {
+            title: resolved.title.clone(),
+            note: resolved.note.clone(),
+            mode: if is_timeline { "timeline".into() } else { "flex".into() },
+            tag_id: resolved.tag_id.clone(),
+            priority: resolved.priority.clone(),
+            done: false,
+            date: target_date.clone(),
+            start_min: resolved.start_min.unwrap_or(9 * 60 + 30),
+            duration: resolved.duration,
+            date_start: target_date.clone(),
+            date_end: target_date.clone(),
+            subtasks: Vec::new(),
+            changed_subtask_done_ids: None,
+            clear_conflicting_subtask_schedules: false,
+        };
+        let now = now_rfc3339();
+        let record_json = serde_json::to_string(&record)?;
+
+        let tx = self.connection.transaction()?;
+        tx.execute(
+            "INSERT INTO recurring_occurrences (id, rule_id, occurrence_date, record_json)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(rule_id, occurrence_date) DO UPDATE SET record_json = excluded.record_json",
+            params![record.occurrence.id, input.rule_id, input.occurrence_date, record_json],
+        )?;
+        let created_task = Self::insert_task_in_tx(&tx, task_input, None, &now)?;
+        tx.commit()?;
+
+        Ok(PostponeRecurringResultDto {
+            status: "postponed".into(),
+            target_date,
+            message: None,
+            occurrence: Some(record.resolve()),
+            created_task: Some(created_task),
+        })
+    }
+
+    pub fn undo_postpone_recurring_occurrence(
+        &mut self,
+        input: UndoPostponeRecurringOccurrenceInput,
+    ) -> AppResult<RecurringOccurrenceDto> {
+        let _ = validate_date(&input.occurrence_date, "发生日期")?;
+        let rule_is_active = self
+            .list_recurring_rules()?
+            .into_iter()
+            .any(|r| r.id == input.rule_id && r.active);
+
+        let tx = self.connection.transaction()?;
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT record_json FROM recurring_occurrences WHERE rule_id = ?1 AND occurrence_date = ?2",
+                params![input.rule_id, input.occurrence_date],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let json = existing.ok_or_else(|| AppError::NotFound("找不到可撤销的重复事项记录".into()))?;
+        let mut record = serde_json::from_str::<RecurringOccurrenceRecord>(&json)?;
+        record.occurrence.skipped = false;
+
+        let has_overrides = record.override_start_min.is_some() || record.override_duration.is_some();
+        if !record.occurrence.done && !record.occurrence.skipped && (!has_overrides || !rule_is_active) {
+            tx.execute(
+                "DELETE FROM recurring_occurrences WHERE rule_id = ?1 AND occurrence_date = ?2",
+                params![input.rule_id, input.occurrence_date],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE recurring_occurrences SET record_json = ?3 WHERE rule_id = ?1 AND occurrence_date = ?2",
+                params![input.rule_id, input.occurrence_date, serde_json::to_string(&record)?],
+            )?;
+        }
+
+        tx.execute("DELETE FROM tasks WHERE id = ?1", [&input.task_id])?;
+        tx.commit()?;
+        Ok(record.resolve())
+    }
 }
 
 fn last_day_of_month(year: i32, month: u32) -> u32 {
@@ -2356,6 +2534,198 @@ mod tests {
         assert_eq!(year_occs.len(), 12);
         assert!(db
             .list_recurring_occurrences_range("2026-01-01", "2027-03-01")
+            .is_err());
+    }
+
+    #[test]
+    fn postpone_recurring_occurrence_skips_source_creates_next_day_task_and_supports_undo() {
+        let mut db = Database::in_memory().unwrap();
+        let rule = db
+            .create_recurring_rule(RecurringRuleInput {
+                title: "每周复盘".into(),
+                note: "整理本周关键事项".into(),
+                tag_id: "tag-work".into(),
+                priority: "P1".into(),
+                frequency: "weekly".into(),
+                weekdays: vec![3], // Wednesday
+                month_day: None,
+                mode: "timeline".into(),
+                start_min: Some(10 * 60),
+                duration: 45,
+                starts_on: "2026-11-01".into(),
+                ends_on: None,
+                active: true,
+            })
+            .unwrap();
+
+        // First override single occurrence time to verify postponed task keeps effective start/duration
+        db.reschedule_recurring_occurrence(RescheduleRecurringOccurrenceInput {
+            rule_id: rule.id.clone(),
+            occurrence_date: "2026-11-25".into(),
+            start_min: 14 * 60 + 30,
+            duration: 90,
+            scope: "single".into(),
+        })
+        .unwrap();
+
+        let postponed = db
+            .postpone_recurring_occurrence(PostponeRecurringOccurrenceInput {
+                rule_id: rule.id.clone(),
+                occurrence_date: "2026-11-25".into(),
+            })
+            .unwrap();
+        assert_eq!(postponed.status, "postponed");
+        assert_eq!(postponed.target_date, "2026-11-26");
+        let created = postponed.created_task.expect("created task");
+        assert_eq!(created.title, "每周复盘");
+        assert_eq!(created.note, "整理本周关键事项");
+        assert_eq!(created.tag_id, "tag-work");
+        assert_eq!(created.priority, "P1");
+        assert_eq!(created.mode, "timeline");
+        assert_eq!(created.date, "2026-11-26");
+        assert_eq!(created.start_min, 14 * 60 + 30);
+        assert_eq!(created.duration, 90);
+        assert!(!created.done);
+
+        // Source occurrence is hidden on 2026-11-25, next week 2026-12-02 still exists
+        let occs = db
+            .list_recurring_occurrences_range("2026-11-25", "2026-12-02")
+            .unwrap();
+        assert_eq!(occs.len(), 1);
+        assert_eq!(occs[0].occurrence_date, "2026-12-02");
+
+        // Undo restores source occurrence with its original single-day override and removes created task without trash
+        let restored = db
+            .undo_postpone_recurring_occurrence(UndoPostponeRecurringOccurrenceInput {
+                rule_id: rule.id.clone(),
+                occurrence_date: "2026-11-25".into(),
+                task_id: created.id.clone(),
+            })
+            .unwrap();
+        assert!(!restored.skipped);
+        assert_eq!(restored.start_min, Some(14 * 60 + 30));
+        assert_eq!(restored.duration, 90);
+
+        let snap = db.get_workspace_snapshot().unwrap();
+        assert!(snap.tasks.is_empty());
+        assert!(snap.trash.is_empty());
+        let occs_after_undo = db
+            .list_recurring_occurrences_range("2026-11-25", "2026-11-26")
+            .unwrap();
+        assert_eq!(occs_after_undo.len(), 1);
+        assert_eq!(occs_after_undo[0].occurrence_date, "2026-11-25");
+        assert_eq!(occs_after_undo[0].start_min, Some(14 * 60 + 30));
+    }
+
+    #[test]
+    fn postpone_recurring_occurrence_blocks_when_next_day_already_has_same_rule() {
+        let mut db = Database::in_memory().unwrap();
+        let daily_rule = db
+            .create_recurring_rule(RecurringRuleInput {
+                title: "每日站会".into(),
+                note: "".into(),
+                tag_id: "".into(),
+                priority: "".into(),
+                frequency: "daily".into(),
+                weekdays: vec![],
+                month_day: None,
+                mode: "timeline".into(),
+                start_min: Some(9 * 60 + 30),
+                duration: 30,
+                starts_on: "2026-11-25".into(),
+                ends_on: None,
+                active: true,
+            })
+            .unwrap();
+
+        let blocked = db
+            .postpone_recurring_occurrence(PostponeRecurringOccurrenceInput {
+                rule_id: daily_rule.id.clone(),
+                occurrence_date: "2026-11-25".into(),
+            })
+            .unwrap();
+        assert_eq!(blocked.status, "blocked_duplicate");
+        assert_eq!(blocked.target_date, "2026-11-26");
+        assert!(blocked.created_task.is_none());
+        assert!(db.get_workspace_snapshot().unwrap().tasks.is_empty());
+        assert_eq!(
+            db.list_recurring_occurrences_range("2026-11-25", "2026-11-26")
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // If tomorrow's occurrence was explicitly skipped, postponing today is allowed
+        db.set_recurring_occurrence_state(RecurringOccurrenceStateInput {
+            rule_id: daily_rule.id.clone(),
+            occurrence_date: "2026-11-26".into(),
+            done: None,
+            skipped: Some(true),
+            override_start_min: None,
+            override_duration: None,
+        })
+        .unwrap();
+
+        let allowed = db
+            .postpone_recurring_occurrence(PostponeRecurringOccurrenceInput {
+                rule_id: daily_rule.id.clone(),
+                occurrence_date: "2026-11-25".into(),
+            })
+            .unwrap();
+        assert_eq!(allowed.status, "postponed");
+        let created = allowed.created_task.expect("created task when tomorrow skipped");
+        assert_eq!(created.date, "2026-11-26");
+        assert_eq!(created.start_min, 9 * 60 + 30);
+    }
+
+    #[test]
+    fn postpone_recurring_occurrence_handles_flex_and_rejects_done() {
+        let mut db = Database::in_memory().unwrap();
+        let flex_rule = db
+            .create_recurring_rule(RecurringRuleInput {
+                title: "每月交房租".into(),
+                note: "转账备注".into(),
+                tag_id: "".into(),
+                priority: "P2".into(),
+                frequency: "monthly".into(),
+                weekdays: vec![],
+                month_day: Some(10),
+                mode: "flex".into(),
+                start_min: None,
+                duration: 60,
+                starts_on: "2026-11-01".into(),
+                ends_on: None,
+                active: true,
+            })
+            .unwrap();
+
+        let postponed = db
+            .postpone_recurring_occurrence(PostponeRecurringOccurrenceInput {
+                rule_id: flex_rule.id.clone(),
+                occurrence_date: "2026-11-10".into(),
+            })
+            .unwrap();
+        assert_eq!(postponed.status, "postponed");
+        let created = postponed.created_task.expect("flex created task");
+        assert_eq!(created.mode, "flex");
+        assert_eq!(created.date_start, "2026-11-11");
+        assert_eq!(created.date_end, "2026-11-11");
+
+        // Mark next month done and ensure postpone is rejected
+        db.set_recurring_occurrence_state(RecurringOccurrenceStateInput {
+            rule_id: flex_rule.id.clone(),
+            occurrence_date: "2026-12-10".into(),
+            done: Some(true),
+            skipped: None,
+            override_start_min: None,
+            override_duration: None,
+        })
+        .unwrap();
+        assert!(db
+            .postpone_recurring_occurrence(PostponeRecurringOccurrenceInput {
+                rule_id: flex_rule.id,
+                occurrence_date: "2026-12-10".into(),
+            })
             .is_err());
     }
 }

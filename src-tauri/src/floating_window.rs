@@ -1,5 +1,5 @@
 use std::sync::{
-    atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicU8, Ordering},
     Mutex,
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -164,6 +164,9 @@ pub struct FloatingRuntime {
     pos_save_gen: AtomicU64,
     drag_session: Mutex<Option<DragSession>>,
     resize_session: Mutex<Option<ResizeSession>>,
+    drag_active: AtomicBool,
+    resize_active: AtomicBool,
+    active_dock_edge: AtomicU8,
     view_anchor: Mutex<Option<ViewResizeAnchor>>,
     dock_collapsed: AtomicBool,
     dock_hold: AtomicBool,
@@ -190,6 +193,9 @@ impl FloatingRuntime {
             pos_save_gen: AtomicU64::new(0),
             drag_session: Mutex::new(None),
             resize_session: Mutex::new(None),
+            drag_active: AtomicBool::new(false),
+            resize_active: AtomicBool::new(false),
+            active_dock_edge: AtomicU8::new(0),
             view_anchor: Mutex::new(None),
             dock_collapsed: AtomicBool::new(false),
             dock_hold: AtomicBool::new(false),
@@ -298,6 +304,206 @@ pub fn collapsed_dock_reposition_target(
     } else {
         None
     }
+}
+
+fn encode_dock_edge(edge_snap: bool, docked_edge: &str) -> u8 {
+    if !edge_snap {
+        return 0;
+    }
+    match normalize_docked_edge(docked_edge) {
+        "left" => 1,
+        "right" => 2,
+        "top" => 3,
+        _ => 0,
+    }
+}
+
+fn decode_dock_edge(code: u8) -> &'static str {
+    match code {
+        1 => "left",
+        2 => "right",
+        3 => "top",
+        _ => "none",
+    }
+}
+
+fn sync_active_dock_edge(app: &AppHandle, edge_snap: bool, docked_edge: &str) {
+    if let Some(rt) = app.try_state::<FloatingRuntime>() {
+        rt.active_dock_edge
+            .store(encode_dock_edge(edge_snap, docked_edge), Ordering::SeqCst);
+    }
+}
+
+#[cfg(any(windows, test))]
+fn active_collapsed_guard_edge(app: &AppHandle) -> Option<&'static str> {
+    let rt = app.try_state::<FloatingRuntime>()?;
+    if !rt.dock_collapsed.load(Ordering::SeqCst)
+        || rt.dock_animating.load(Ordering::SeqCst)
+        || rt.drag_active.load(Ordering::SeqCst)
+        || rt.resize_active.load(Ordering::SeqCst)
+    {
+        return None;
+    }
+    let edge = decode_dock_edge(rt.active_dock_edge.load(Ordering::SeqCst));
+    if edge == "none" {
+        None
+    } else {
+        Some(edge)
+    }
+}
+
+fn rect_distance_sq_to_point(rect: (i32, i32, i32, i32), px: i32, py: i32) -> i64 {
+    let (l, t, r, b) = rect;
+    let dx = if px < l {
+        i64::from(l - px)
+    } else if px >= r {
+        i64::from(px - r + 1)
+    } else {
+        0
+    };
+    let dy = if py < t {
+        i64::from(t - py)
+    } else if py >= b {
+        i64::from(py - b + 1)
+    } else {
+        0
+    };
+    dx * dx + dy * dy
+}
+
+fn interval_distance_to_point(start: i32, end: i32, p: i32) -> i32 {
+    if p < start {
+        start - p
+    } else if p > end {
+        p - end
+    } else {
+        0
+    }
+}
+
+/// Select the monitor work rect for a docked edge, walking past any inner monitor seam so
+/// collapsing to `left`/`right`/`top` always targets an outer desktop edge rather than stranding
+/// the collapsed surface across a neighboring display.
+pub fn select_outer_dock_work_rect(
+    edge: &str,
+    win_rect: (i32, i32, i32, i32),
+    monitors: &[((i32, i32, i32, i32), (i32, i32, i32, i32))],
+) -> Option<(i32, i32, i32, i32)> {
+    if monitors.is_empty() {
+        return None;
+    }
+    let (left, top, right, bottom) = win_rect;
+    let w = (right - left).max(1);
+    let h = (bottom - top).max(1);
+    let normalized = normalize_docked_edge(edge);
+    let (probe_x, probe_y) = match normalized {
+        "left" => (right - 2, top + (h / 2).max(16)),
+        "right" => (left + 2, top + (h / 2).max(16)),
+        "top" => (left + w / 2, bottom - 2),
+        _ => (left + w / 2, top + (h / 2).max(16)),
+    };
+
+    let mut cur_idx = 0usize;
+    let mut best_dist = i64::MAX;
+    for (idx, (mon_rect, _)) in monitors.iter().enumerate() {
+        let d = rect_distance_sq_to_point(*mon_rect, probe_x, probe_y);
+        if d < best_dist {
+            best_dist = d;
+            cur_idx = idx;
+            if d == 0 {
+                break;
+            }
+        }
+    }
+
+    if normalized == "none" {
+        return Some(monitors[cur_idx].1);
+    }
+
+    let mut visited = vec![false; monitors.len()];
+    visited[cur_idx] = true;
+    for _ in 0..monitors.len() {
+        let (ml, mt, mr, mb) = monitors[cur_idx].0;
+        let mut next: Option<(usize, i32)> = None;
+        for (idx, ((cl, ct, cr, cb), _)) in monitors.iter().enumerate() {
+            if visited[idx] {
+                continue;
+            }
+            let (is_neighbor, align_dist) = match normalized {
+                "right" => (
+                    *cl >= mr - 4 && *cl <= mr + 16 && *cr > mr && *ct < mb && *cb > mt,
+                    interval_distance_to_point(*ct, *cb, probe_y),
+                ),
+                "left" => (
+                    *cr <= ml + 4 && *cr >= ml - 16 && *cl < ml && *ct < mb && *cb > mt,
+                    interval_distance_to_point(*ct, *cb, probe_y),
+                ),
+                "top" => (
+                    *cb <= mt + 4 && *cb >= mt - 16 && *ct < mt && *cl < mr && *cr > ml,
+                    interval_distance_to_point(*cl, *cr, probe_x),
+                ),
+                _ => (false, i32::MAX),
+            };
+            if is_neighbor && next.map(|(_, d)| align_dist < d).unwrap_or(true) {
+                next = Some((idx, align_dist));
+            }
+        }
+        let Some((next_idx, _)) = next else {
+            break;
+        };
+        visited[next_idx] = true;
+        cur_idx = next_idx;
+    }
+
+    Some(monitors[cur_idx].1)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CollapsedPosDecision {
+    pub x: i32,
+    pub y: i32,
+    pub clear_nomove: bool,
+}
+
+/// Evaluate a synchronous `WM_WINDOWPOSCHANGING` update while the floating window is locked in
+/// its collapsed docked state. Returns corrected `(x, y)` whenever Windows or DPI scaling tries
+/// to move or expand the collapsed surface back onto the visible work area.
+pub fn enforce_collapsed_window_pos(
+    edge: &str,
+    cur_rect: (i32, i32, i32, i32),
+    pos_x: i32,
+    pos_y: i32,
+    pos_cx: i32,
+    pos_cy: i32,
+    nomove: bool,
+    nosize: bool,
+    monitors: &[((i32, i32, i32, i32), (i32, i32, i32, i32))],
+    peek_px: i32,
+) -> Option<CollapsedPosDecision> {
+    let normalized = normalize_docked_edge(edge);
+    if normalized == "none" {
+        return None;
+    }
+    let cur_w = cur_rect.2 - cur_rect.0;
+    let cur_h = cur_rect.3 - cur_rect.1;
+    let eff_w = if nosize { cur_w } else { pos_cx };
+    let eff_h = if nosize { cur_h } else { pos_cy };
+    if eff_w <= 0 || eff_h <= 0 {
+        return None;
+    }
+    let eff_x = if nomove { cur_rect.0 } else { pos_x };
+    let eff_y = if nomove { cur_rect.1 } else { pos_y };
+    if eff_x < -10000 || eff_y < -10000 {
+        return None;
+    }
+    let proposed_rect = (eff_x, eff_y, eff_x + eff_w, eff_y + eff_h);
+    let work_rect = select_outer_dock_work_rect(normalized, proposed_rect, monitors)?;
+    let (tx, ty) = collapsed_dock_reposition_target(normalized, proposed_rect, work_rect, peek_px)?;
+    Some(CollapsedPosDecision {
+        x: tx,
+        y: ty,
+        clear_nomove: nomove,
+    })
 }
 
 fn cancel_dock_animation(app: &AppHandle) -> u64 {
@@ -943,6 +1149,7 @@ pub fn read_state(app: &AppHandle) -> FloatingStateDto {
     if !edge_snap {
         docked_edge = "none".to_string();
     }
+    sync_active_dock_edge(app, edge_snap, &docked_edge);
 
     if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
         if let Ok(is_vis) = win.is_visible() {
@@ -1041,11 +1248,16 @@ pub fn emit_floating_state(app: &AppHandle) {
 }
 
 fn monitor_work_rect_for_window(win: &WebviewWindow, docked_edge: &str) -> Option<(i32, i32, i32, i32)> {
-    let (left, top, right, bottom) = get_window_rect(win).or_else(|| {
+    let rect = get_window_rect(win).or_else(|| {
         let pos = win.outer_position().ok()?;
         let size = win.outer_size().ok()?;
         Some((pos.x, pos.y, pos.x + size.width as i32, pos.y + size.height as i32))
     })?;
+    let monitors = enum_monitors();
+    if let Some(work_rect) = select_outer_dock_work_rect(docked_edge, rect, &monitors) {
+        return Some(work_rect);
+    }
+    let (left, top, right, bottom) = rect;
     let w = (right - left).max(1);
     let h = (bottom - top).max(1);
     let (probe_x, probe_y) = match normalize_docked_edge(docked_edge) {
@@ -1138,13 +1350,13 @@ fn handle_display_power_off(app: &AppHandle, source: &'static str) {
 }
 
 #[cfg(windows)]
-fn schedule_display_recovery(app: &AppHandle, reason: &'static str, require_prior_off: bool) {
+fn schedule_display_recovery(app: &AppHandle, reason: &'static str, require_prior_off: bool) -> bool {
     let Some(rt) = app.try_state::<FloatingRuntime>() else {
-        return;
+        return false;
     };
     let was_off = rt.display_off.swap(false, Ordering::SeqCst);
     if require_prior_off && !was_off {
-        return;
+        return false;
     }
     arm_wake_expand_suppression(app);
     let my_gen = rt.display_recovery_gen.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1165,6 +1377,7 @@ fn schedule_display_recovery(app: &AppHandle, reason: &'static str, require_prio
             recover_floating_surface_and_dock(&app_clone, reason);
         }
     });
+    true
 }
 
 fn animate_window_pos_to(
@@ -1179,6 +1392,13 @@ fn animate_window_pos_to(
         return;
     };
     let my_gen = cancel_dock_animation(app);
+    // Mark animating BEFORE toggling dock_collapsed so neither dock_watch_tick nor the
+    // synchronous WM_WINDOWPOSCHANGING collapsed guard snaps the in-flight transition.
+    runtime.dock_animating.store(true, Ordering::SeqCst);
+    let mut anim_guard = Some(DockAnimGuard {
+        app: app.clone(),
+        my_gen,
+    });
     if !next_collapsed {
         clear_wake_expand_suppression(app);
     }
@@ -1211,13 +1431,10 @@ fn animate_window_pos_to(
         return;
     };
 
-    runtime.dock_animating.store(true, Ordering::SeqCst);
+    let guard = anim_guard.take();
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = DockAnimGuard {
-            app: app_clone.clone(),
-            my_gen,
-        };
+        let _guard = guard;
         let steps = (duration_ms / DOCK_ANIM_FRAME_MS).max(1);
         for step in 1..=steps {
             std::thread::sleep(Duration::from_millis(DOCK_ANIM_FRAME_MS));
@@ -1235,8 +1452,10 @@ fn animate_window_pos_to(
         }
         if let Some(rt) = app_clone.try_state::<FloatingRuntime>() {
             if rt.dock_anim_gen.load(Ordering::SeqCst) == my_gen {
-                move_window_hwnd_async(hwnd_raw, target_x, target_y);
-                if !next_collapsed {
+                if next_collapsed {
+                    move_window_hwnd_sync(hwnd_raw, target_x, target_y);
+                } else {
+                    move_window_hwnd_async(hwnd_raw, target_x, target_y);
                     set_dock_grace(&app_clone, 360);
                     if let Some(w) = app_clone.get_webview_window(FLOATING_LABEL) {
                         refresh_floating_window_surface(&app_clone, &w);
@@ -1706,6 +1925,7 @@ pub fn set_edge_snap(app: &AppHandle, enabled: bool) -> Result<FloatingStateDto,
     write_setting(app, KEY_EDGE_SNAP, if enabled { "true" } else { "false" })?;
     clear_view_anchor(app);
     if !enabled {
+        sync_active_dock_edge(app, false, "none");
         let was_collapsed = app
             .try_state::<FloatingRuntime>()
             .map(|rt| rt.dock_collapsed.load(Ordering::Relaxed))
@@ -1781,6 +2001,7 @@ pub fn undock(app: &AppHandle) -> Result<FloatingStateDto, String> {
         .unwrap_or_default();
     let normalized = normalize_docked_edge(&prev_edge);
     clear_view_anchor(app);
+    sync_active_dock_edge(app, false, "none");
     let _ = write_setting(app, KEY_DOCKED_EDGE, "");
     if let Some(rt) = app.try_state::<FloatingRuntime>() {
         rt.dock_hold.store(false, Ordering::SeqCst);
@@ -1854,6 +2075,7 @@ pub fn set_launch_on_start(app: &AppHandle, enabled: bool) -> Result<FloatingSta
 pub fn reset_position(app: &AppHandle) -> Result<FloatingStateDto, String> {
     cancel_dock_animation(app);
     clear_view_anchor(app);
+    sync_active_dock_edge(app, false, "none");
     let _ = write_setting(app, KEY_DOCKED_EDGE, "");
     if let Some(rt) = app.try_state::<FloatingRuntime>() {
         rt.dock_collapsed.store(false, Ordering::SeqCst);
@@ -2064,6 +2286,7 @@ pub fn begin_drag(app: &AppHandle) -> Result<(), String> {
             scale,
             edge_snap: state.edge_snap,
         });
+        runtime.drag_active.store(true, Ordering::SeqCst);
     }
     Ok(())
 }
@@ -2104,6 +2327,7 @@ pub fn end_drag(app: &AppHandle) -> Result<(), String> {
         .lock()
         .ok()
         .and_then(|mut g| g.take());
+    runtime.drag_active.store(false, Ordering::SeqCst);
     let Some(session) = session else {
         return Ok(());
     };
@@ -2130,12 +2354,14 @@ pub fn end_drag(app: &AppHandle) -> Result<(), String> {
                     docked_expanded_pos(snap_edge, pos.x, pos.y, w, h, work_rect)
                         .unwrap_or((work_rect.0, work_rect.1));
                 let _ = write_setting(app, KEY_DOCKED_EDGE, snap_edge);
+                sync_active_dock_edge(app, true, snap_edge);
                 save_window_position(app, target_x, target_y);
                 set_dock_grace(app, 700);
                 ensure_dock_watcher(app);
                 animate_window_pos_to(app, &win, target_x, target_y, false, 120);
             } else {
                 let _ = write_setting(app, KEY_DOCKED_EDGE, "");
+                sync_active_dock_edge(app, false, "none");
                 runtime.dock_collapsed.store(false, Ordering::SeqCst);
                 let clamped = clamp_to_monitor_work_area(pos.x, pos.y, w, h);
                 if clamped.0 != pos.x || clamped.1 != pos.y {
@@ -2197,6 +2423,7 @@ pub fn begin_resize(app: &AppHandle, edge: &str) -> Result<(), String> {
             work_right,
             work_bottom,
         });
+        runtime.resize_active.store(true, Ordering::SeqCst);
     }
     Ok(())
 }
@@ -2254,6 +2481,7 @@ pub fn update_resize(app: &AppHandle) -> Result<(), String> {
 pub fn end_resize(app: &AppHandle) -> Result<(), String> {
     let runtime = app.state::<FloatingRuntime>();
     let session = runtime.resize_session.lock().ok().and_then(|mut g| g.take());
+    runtime.resize_active.store(false, Ordering::SeqCst);
     let Some(session) = session else {
         return Ok(());
     };
@@ -2297,6 +2525,7 @@ pub fn end_resize(app: &AppHandle) -> Result<(), String> {
                 } else {
                     if state.docked_edge != "none" {
                         let _ = write_setting(app, KEY_DOCKED_EDGE, "");
+                        sync_active_dock_edge(app, false, "none");
                         emit_floating_state(app);
                     }
                     save_window_position(app, pos.x, pos.y);
@@ -2449,6 +2678,7 @@ fn position_window_safely(
             }
         } else {
             let _ = write_setting(app, KEY_DOCKED_EDGE, "");
+            sync_active_dock_edge(app, false, "none");
             clear_view_anchor(app);
             default_top_right_position(win, w_phys, h_phys)
         }
@@ -2585,7 +2815,7 @@ mod win_impl {
     use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
     use std::sync::{
-        atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering},
         mpsc, Arc, Mutex,
     };
     use std::thread;
@@ -2602,8 +2832,9 @@ mod win_impl {
         DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     };
     use windows_sys::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromPoint, RedrawWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-        MONITOR_DEFAULTTONULL, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
+        EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, RedrawWindow, HDC, HMONITOR,
+        MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, RDW_ALLCHILDREN, RDW_FRAME,
+        RDW_INVALIDATE, RDW_UPDATENOW,
     };
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
     use windows_sys::Win32::System::Power::{
@@ -2624,25 +2855,34 @@ mod win_impl {
         PostThreadMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
         DEVICE_NOTIFY_WINDOW_HANDLE, GWL_EXSTYLE, GWLP_HWNDPARENT, GWLP_WNDPROC, GW_OWNER,
         HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, MSG, PBT_APMRESUMEAUTOMATIC,
-        PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE, PM_NOREMOVE, PM_REMOVE, SWP_ASYNCWINDOWPOS,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS, WM_APP,
-        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_NCDESTROY, WM_POWERBROADCAST, WM_QUIT,
-        WM_USER, WM_WINDOWPOSCHANGING,
+        PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE, PM_NOREMOVE, PM_REMOVE, SPI_SETWORKAREA,
+        SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SWP_SHOWWINDOW, WINDOWPOS, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY,
+        WM_NCDESTROY, WM_POWERBROADCAST, WM_QUIT, WM_SETTINGCHANGE, WM_USER,
+        WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
     };
 
     use super::{
-        acrylic_tint_and_alpha, dock_debug_log, handle_display_power_off, has_topmost_ex_style,
-        normalize_resolved_theme, schedule_display_recovery, trigger_quick_capture, ParsedShortcut,
+        acrylic_tint_and_alpha, active_collapsed_guard_edge, collapsed_dock_reposition_target,
+        dock_debug_log, dock_peek_px, enforce_collapsed_window_pos, handle_display_power_off,
+        has_topmost_ex_style, normalize_resolved_theme, schedule_display_recovery,
+        select_outer_dock_work_rect, trigger_quick_capture, ParsedShortcut,
     };
 
     const BINDING_IDS: [i32; 2] = [0x4457, 0x4458];
     const PROBE_ID: i32 = 0x4459;
     const WM_APP_HOTKEY_REQUEST: u32 = WM_APP + 7;
+    const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+    const WTS_SESSION_UNLOCK: u32 = 0x8;
+    const NOTIFY_FOR_THIS_SESSION: u32 = 0;
 
     static SUBCLASSED_HWND: AtomicIsize = AtomicIsize::new(0);
     static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
     static POWER_NOTIFY_CONSOLE: AtomicIsize = AtomicIsize::new(0);
     static POWER_NOTIFY_MONITOR: AtomicIsize = AtomicIsize::new(0);
+    static SESSION_NOTIFY_REGISTERED: AtomicBool = AtomicBool::new(false);
+    static PENDING_DPI: AtomicU32 = AtomicU32::new(0);
+    static REENTRANT_REALIGN: AtomicBool = AtomicBool::new(false);
     static SUBCLASSED_APP: Mutex<Option<AppHandle>> = Mutex::new(None);
     static DESKTOP_LAYER_ACTIVE: AtomicBool = AtomicBool::new(false);
     static TEMP_FRONT_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -2675,7 +2915,7 @@ mod win_impl {
         Some((source, value))
     }
 
-    unsafe fn unregister_power_notifications() {
+    unsafe fn unregister_power_notifications(hwnd: HWND) {
         let console = POWER_NOTIFY_CONSOLE.swap(0, Ordering::SeqCst);
         if console != 0 {
             let _ = UnregisterPowerSettingNotification(console as HPOWERNOTIFY);
@@ -2683,6 +2923,140 @@ mod win_impl {
         let monitor = POWER_NOTIFY_MONITOR.swap(0, Ordering::SeqCst);
         if monitor != 0 {
             let _ = UnregisterPowerSettingNotification(monitor as HPOWERNOTIFY);
+        }
+        if SESSION_NOTIFY_REGISTERED.swap(false, Ordering::SeqCst) && !hwnd.is_null() {
+            unregister_session_notification(hwnd);
+        }
+    }
+
+    unsafe fn register_session_notification(hwnd: HWND) -> bool {
+        type WtsRegisterFn = unsafe extern "system" fn(HWND, u32) -> i32;
+        let module = LoadLibraryA(b"wtsapi32.dll\0".as_ptr());
+        if module.is_null() {
+            return false;
+        }
+        let Some(proc_fn) = GetProcAddress(module, b"WTSRegisterSessionNotification\0".as_ptr())
+        else {
+            return false;
+        };
+        let register_fn: WtsRegisterFn = std::mem::transmute(proc_fn);
+        register_fn(hwnd, NOTIFY_FOR_THIS_SESSION) != 0
+    }
+
+    unsafe fn unregister_session_notification(hwnd: HWND) {
+        type WtsUnregisterFn = unsafe extern "system" fn(HWND) -> i32;
+        let module = LoadLibraryA(b"wtsapi32.dll\0".as_ptr());
+        if module.is_null() {
+            return;
+        }
+        let Some(proc_fn) = GetProcAddress(module, b"WTSUnRegisterSessionNotification\0".as_ptr())
+        else {
+            return;
+        };
+        let unregister_fn: WtsUnregisterFn = std::mem::transmute(proc_fn);
+        let _ = unregister_fn(hwnd);
+    }
+
+    unsafe fn get_window_dpi_scale(hwnd: HWND, dpi_override: Option<u32>) -> f64 {
+        if let Some(dpi) = dpi_override.filter(|&d| d >= 96) {
+            return (f64::from(dpi) / 96.0).max(1.0);
+        }
+        let pending = PENDING_DPI.load(Ordering::Relaxed);
+        if pending >= 96 {
+            return (f64::from(pending) / 96.0).max(1.0);
+        }
+        type GetDpiForWindowFn = unsafe extern "system" fn(HWND) -> u32;
+        let module = LoadLibraryA(b"user32.dll\0".as_ptr());
+        if !module.is_null() {
+            if let Some(proc_fn) = GetProcAddress(module, b"GetDpiForWindow\0".as_ptr()) {
+                let get_dpi: GetDpiForWindowFn = std::mem::transmute(proc_fn);
+                let dpi = get_dpi(hwnd);
+                if dpi >= 96 {
+                    return (f64::from(dpi) / 96.0).max(1.0);
+                }
+            }
+        }
+        1.0
+    }
+
+    unsafe fn get_hwnd_rect(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetWindowRect(hwnd, &mut rc) != 0 {
+            Some((rc.left, rc.top, rc.right, rc.bottom))
+        } else {
+            None
+        }
+    }
+
+    struct RealignReentryGuard;
+
+    impl Drop for RealignReentryGuard {
+        fn drop(&mut self) {
+            REENTRANT_REALIGN.store(false, Ordering::SeqCst);
+        }
+    }
+
+    unsafe fn realign_collapsed_window_sync(
+        hwnd: HWND,
+        app: &AppHandle,
+        reason: &'static str,
+        dpi_override: Option<u32>,
+    ) {
+        if IsWindowVisible(hwnd) == 0 {
+            return;
+        }
+        let Some(edge) = active_collapsed_guard_edge(app) else {
+            return;
+        };
+        if REENTRANT_REALIGN.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let _reentry = RealignReentryGuard;
+        let Some(cur_rect) = get_hwnd_rect(hwnd) else {
+            return;
+        };
+        if cur_rect.0 < -10000 || cur_rect.1 < -10000 {
+            return;
+        }
+        let monitors = enum_monitors();
+        let Some(work_rect) = select_outer_dock_work_rect(edge, cur_rect, &monitors) else {
+            return;
+        };
+        let scale = get_window_dpi_scale(hwnd, dpi_override);
+        let peek_px = dock_peek_px(scale);
+        if let Some((tx, ty)) = collapsed_dock_reposition_target(edge, cur_rect, work_rect, peek_px)
+        {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                tx,
+                ty,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            dock_debug_log(
+                app,
+                &format!(
+                    "sync-realign reason={reason} edge={edge} win={cur_rect:?} work={work_rect:?} target=({tx},{ty})"
+                ),
+            );
+        }
+    }
+
+    unsafe fn call_orig_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        let orig = ORIG_WNDPROC.load(Ordering::Relaxed);
+        if orig != 0 {
+            let proc_fn: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
+                std::mem::transmute(orig);
+            CallWindowProcW(Some(proc_fn), hwnd, msg, wparam, lparam)
+        } else {
+            0
         }
     }
 
@@ -2693,13 +3067,50 @@ mod win_impl {
         lparam: LPARAM,
     ) -> LRESULT {
         match msg {
-            WM_WINDOWPOSCHANGING
+            WM_WINDOWPOSCHANGING if lparam != 0 => {
+                let pos = &mut *(lparam as *mut WINDOWPOS);
                 if DESKTOP_LAYER_ACTIVE.load(Ordering::Relaxed)
                     && !TEMP_FRONT_ACTIVE.load(Ordering::Relaxed)
-                    && lparam != 0 =>
-            {
-                let pos = &mut *(lparam as *mut WINDOWPOS);
-                pos.hwndInsertAfter = HWND_BOTTOM;
+                {
+                    pos.hwndInsertAfter = HWND_BOTTOM;
+                }
+                if (pos.flags & SWP_HIDEWINDOW) == 0
+                    && (IsWindowVisible(hwnd) != 0 || (pos.flags & SWP_SHOWWINDOW) != 0)
+                {
+                    if let Some(app) = current_subclassed_app() {
+                        if let Some(edge) = active_collapsed_guard_edge(&app) {
+                            if let Some(cur_rect) = get_hwnd_rect(hwnd) {
+                                let monitors = enum_monitors();
+                                let peek_px = dock_peek_px(get_window_dpi_scale(hwnd, None));
+                                if let Some(decision) = enforce_collapsed_window_pos(
+                                    edge,
+                                    cur_rect,
+                                    pos.x,
+                                    pos.y,
+                                    pos.cx,
+                                    pos.cy,
+                                    (pos.flags & SWP_NOMOVE) != 0,
+                                    (pos.flags & SWP_NOSIZE) != 0,
+                                    &monitors,
+                                    peek_px,
+                                ) {
+                                    if decision.clear_nomove {
+                                        pos.flags &= !SWP_NOMOVE;
+                                    }
+                                    pos.x = decision.x;
+                                    pos.y = decision.y;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            WM_WINDOWPOSCHANGED => {
+                let result = call_orig_wndproc(hwnd, msg, wparam, lparam);
+                if let Some(app) = current_subclassed_app() {
+                    realign_collapsed_window_sync(hwnd, &app, "windowpos-changed", None);
+                }
+                return result;
             }
             WM_POWERBROADCAST => {
                 if let Some(app) = current_subclassed_app() {
@@ -2708,27 +3119,47 @@ mod win_impl {
                         if let Some((source, value)) = parse_display_power_setting(lparam) {
                             if value == 0 {
                                 handle_display_power_off(&app, source);
-                            } else {
-                                schedule_display_recovery(&app, source, true);
+                            } else if schedule_display_recovery(&app, source, true) {
+                                realign_collapsed_window_sync(hwnd, &app, source, None);
                             }
                         }
                     } else if event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMESUSPEND {
+                        realign_collapsed_window_sync(hwnd, &app, "power-resume", None);
                         schedule_display_recovery(&app, "power-resume", false);
                     }
                 }
             }
+            WM_WTSSESSION_CHANGE if wparam as u32 == WTS_SESSION_UNLOCK => {
+                if let Some(app) = current_subclassed_app() {
+                    realign_collapsed_window_sync(hwnd, &app, "session-unlock", None);
+                    schedule_display_recovery(&app, "session-unlock", false);
+                }
+            }
+            WM_SETTINGCHANGE if wparam as u32 == SPI_SETWORKAREA => {
+                if let Some(app) = current_subclassed_app() {
+                    realign_collapsed_window_sync(hwnd, &app, "workarea-changed", None);
+                }
+            }
             WM_DISPLAYCHANGE => {
                 if let Some(app) = current_subclassed_app() {
+                    realign_collapsed_window_sync(hwnd, &app, "display-change", None);
                     schedule_display_recovery(&app, "display-change", false);
                 }
             }
             WM_DPICHANGED => {
+                let new_dpi = (wparam & 0xFFFF) as u32;
+                let prev_dpi = PENDING_DPI.swap(new_dpi, Ordering::SeqCst);
+                let result = call_orig_wndproc(hwnd, msg, wparam, lparam);
+                PENDING_DPI.store(prev_dpi, Ordering::SeqCst);
                 if let Some(app) = current_subclassed_app() {
+                    let dpi_opt = if new_dpi >= 96 { Some(new_dpi) } else { None };
+                    realign_collapsed_window_sync(hwnd, &app, "dpi-changed", dpi_opt);
                     schedule_display_recovery(&app, "dpi-changed", false);
                 }
+                return result;
             }
             WM_NCDESTROY => {
-                unregister_power_notifications();
+                unregister_power_notifications(hwnd);
                 SUBCLASSED_HWND.store(0, Ordering::SeqCst);
                 let orig = ORIG_WNDPROC.swap(0, Ordering::SeqCst);
                 if orig != 0 {
@@ -2740,14 +3171,7 @@ mod win_impl {
             }
             _ => {}
         }
-        let orig = ORIG_WNDPROC.load(Ordering::Relaxed);
-        if orig != 0 {
-            let proc_fn: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
-                std::mem::transmute(orig);
-            CallWindowProcW(Some(proc_fn), hwnd, msg, wparam, lparam)
-        } else {
-            0
-        }
+        call_orig_wndproc(hwnd, msg, wparam, lparam)
     }
 
     fn ensure_subclass(hwnd: HWND, app: &AppHandle) {
@@ -2755,11 +3179,12 @@ mod win_impl {
             *guard = Some(app.clone());
         }
         let hwnd_val = hwnd as isize;
-        if SUBCLASSED_HWND.load(Ordering::Relaxed) == hwnd_val {
+        let prev_hwnd = SUBCLASSED_HWND.load(Ordering::Relaxed);
+        if prev_hwnd == hwnd_val {
             return;
         }
         unsafe {
-            unregister_power_notifications();
+            unregister_power_notifications(prev_hwnd as HWND);
             let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, floating_wndproc as *const () as isize);
             if prev != 0 {
                 ORIG_WNDPROC.store(prev, Ordering::SeqCst);
@@ -2779,6 +3204,9 @@ mod win_impl {
                 );
                 if monitor != 0 {
                     POWER_NOTIFY_MONITOR.store(monitor, Ordering::SeqCst);
+                }
+                if register_session_notification(hwnd) {
+                    SESSION_NOTIFY_REGISTERED.store(true, Ordering::SeqCst);
                 }
             }
         }
@@ -3193,6 +3621,65 @@ mod win_impl {
                 SWP_ASYNCWINDOWPOS | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
+    }
+
+    pub fn move_window_hwnd_sync(hwnd_raw: isize, x: i32, y: i32) {
+        if hwnd_raw == 0 {
+            return;
+        }
+        let hwnd = hwnd_raw as HWND;
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    unsafe extern "system" fn enum_monitors_proc(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        lparam: LPARAM,
+    ) -> i32 {
+        let list = &mut *(lparam as *mut Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))>);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(hmon, &mut info) != 0 {
+            list.push((
+                (
+                    info.rcMonitor.left,
+                    info.rcMonitor.top,
+                    info.rcMonitor.right,
+                    info.rcMonitor.bottom,
+                ),
+                (
+                    info.rcWork.left,
+                    info.rcWork.top,
+                    info.rcWork.right,
+                    info.rcWork.bottom,
+                ),
+            ));
+        }
+        1
+    }
+
+    pub fn enum_monitors() -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
+        let mut list: Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> = Vec::new();
+        unsafe {
+            let _ = EnumDisplayMonitors(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                Some(enum_monitors_proc),
+                (&mut list as *mut Vec<_>) as LPARAM,
+            );
+        }
+        list
     }
 
     pub fn move_window_direct(win: &WebviewWindow, x: i32, y: i32) {
@@ -3812,6 +4299,10 @@ mod win_impl {
         None
     }
     pub fn move_window_hwnd_async(_hwnd_raw: isize, _x: i32, _y: i32) {}
+    pub fn move_window_hwnd_sync(_hwnd_raw: isize, _x: i32, _y: i32) {}
+    pub fn enum_monitors() -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
+        vec![((0, 0, 1920, 1080), (0, 0, 1920, 1080))]
+    }
     pub fn move_window_direct(_win: &WebviewWindow, _x: i32, _y: i32) {}
     pub fn set_window_rect_direct(_win: &WebviewWindow, _x: i32, _y: i32, _w: i32, _h: i32) {}
     pub fn set_window_rect_sync(_win: &WebviewWindow, _x: i32, _y: i32, _w: i32, _h: i32) -> bool {
@@ -3833,12 +4324,12 @@ mod win_impl {
 
 use win_impl::{
     apply_layer_to_window, apply_main_window_chrome, apply_native_backdrop, can_snap_outer_edges,
-    capture_previous_foreground, clamp_to_monitor_work_area, force_window_repaint, get_cursor_pos,
-    get_window_rect, install_floating_window_hooks, is_point_on_any_monitor,
+    capture_previous_foreground, clamp_to_monitor_work_area, enum_monitors, force_window_repaint,
+    get_cursor_pos, get_window_rect, install_floating_window_hooks, is_point_on_any_monitor,
     lift_for_quick_capture, monitor_rect_and_work, monitor_work_rect, move_window_direct,
-    move_window_hwnd_async, read_system_prefers_dark, release_floating_focus,
-    restore_desktop_layer_after_quick, set_window_rect_direct, set_window_rect_sync,
-    verify_and_restore_topmost, window_hwnd_raw,
+    move_window_hwnd_async, move_window_hwnd_sync, read_system_prefers_dark,
+    release_floating_focus, restore_desktop_layer_after_quick, set_window_rect_direct,
+    set_window_rect_sync, verify_and_restore_topmost, window_hwnd_raw,
 };
 
 pub fn ensure_topmost_if_needed(app: &AppHandle) -> bool {
@@ -4193,6 +4684,103 @@ mod tests {
             Some((400, -470))
         );
         assert_eq!(collapsed_dock_reposition_target("none", (0, 120, 332, 600), work, 10), None);
+    }
+
+    #[test]
+    fn outer_dock_monitor_resolution_walks_past_inner_seams() {
+        // Dual monitors matching a HiDPI laptop on the left + 1080p primary on the right.
+        let left_mon = ((-2240, 0, 0, 1400), (-2240, 0, 0, 1400));
+        let right_mon = ((0, 0, 1920, 1080), (0, 0, 1920, 1032));
+        let dual = [left_mon, right_mon];
+
+        // Even when Windows drops a right-docked collapsed window onto the left monitor or
+        // right across the inner seam (-15..483), resolution must target the outer right edge.
+        assert_eq!(
+            select_outer_dock_work_rect("right", (-498, 34, 0, 1324), &dual),
+            Some(right_mon.1)
+        );
+        assert_eq!(
+            select_outer_dock_work_rect("right", (-15, 4, 483, 1294), &dual),
+            Some(right_mon.1)
+        );
+        assert_eq!(
+            select_outer_dock_work_rect("right", (2225, 34, 2723, 1324), &dual),
+            Some(right_mon.1)
+        );
+
+        // Left-docked must walk past the seam to the leftmost monitor.
+        assert_eq!(
+            select_outer_dock_work_rect("left", (0, 120, 332, 600), &dual),
+            Some(left_mon.1)
+        );
+
+        // Top-docked has no monitor above either display, so each stays on its own display.
+        assert_eq!(
+            select_outer_dock_work_rect("top", (400, 0, 732, 480), &dual),
+            Some(right_mon.1)
+        );
+        assert_eq!(
+            select_outer_dock_work_rect("top", (-1200, 0, -868, 480), &dual),
+            Some(left_mon.1)
+        );
+
+        // Three monitors in a row: right-docked walks all the way to the rightmost screen.
+        let far_right = ((1920, 0, 3840, 1080), (1920, 0, 3840, 1040));
+        let triple = [left_mon, right_mon, far_right];
+        assert_eq!(
+            select_outer_dock_work_rect("right", (-400, 100, -68, 580), &triple),
+            Some(far_right.1)
+        );
+    }
+
+    #[test]
+    fn synchronous_collapsed_windowpos_guard_blocks_clamping_and_dpi_drift() {
+        let single = [((0, 0, 1920, 1080), (0, 0, 1920, 1032))];
+        let hidpi_single = [((0, 0, 2240, 1400), (0, 0, 2240, 1328))];
+        let dual = [
+            ((-2240, 0, 0, 1400), (-2240, 0, 0, 1400)),
+            ((0, 0, 1920, 1080), (0, 0, 1920, 1032)),
+        ];
+
+        // Properly collapsed Z-order-only SetWindowPos is a no-op.
+        assert_eq!(
+            enforce_collapsed_window_pos("right", (1910, 34, 2242, 894), 0, 0, 0, 0, true, true, &single, 10),
+            None
+        );
+
+        // Windows clamping a collapsed right-docked window back onto screen is rewritten in-place.
+        assert_eq!(
+            enforce_collapsed_window_pos("right", (1910, 34, 2242, 894), 1588, 34, 332, 860, false, false, &single, 10),
+            Some(CollapsedPosDecision { x: 1910, y: 34, clear_nomove: false })
+        );
+
+        // WM_DPICHANGED suggested on-screen rect (1742, 38, 498x1290) on 150% display snaps directly off-screen.
+        assert_eq!(
+            enforce_collapsed_window_pos("right", (1910, 34, 2242, 894), 1742, 38, 498, 1290, false, false, &hidpi_single, 15),
+            Some(CollapsedPosDecision { x: 2225, y: 34, clear_nomove: false })
+        );
+
+        // Resize-only (SWP_NOMOVE set) DPI growth on left edge clears SWP_NOMOVE so extra width stays off-screen.
+        assert_eq!(
+            enforce_collapsed_window_pos("left", (-322, 34, 10, 894), 0, 0, 498, 1290, true, false, &hidpi_single, 15),
+            Some(CollapsedPosDecision { x: -483, y: 34, clear_nomove: true })
+        );
+
+        // Dual-monitor inner-seam clamp on left monitor redirects straight to outer right monitor.
+        assert_eq!(
+            enforce_collapsed_window_pos("right", (-498, 34, 0, 1324), -498, 34, 498, 1290, false, false, &dual, 10),
+            Some(CollapsedPosDecision { x: 1910, y: 4, clear_nomove: false })
+        );
+
+        // Minimized sentinel and zero-size rects are ignored safely.
+        assert_eq!(
+            enforce_collapsed_window_pos("right", (-32000, -32000, -31668, -31140), -32000, -32000, 332, 860, false, false, &single, 10),
+            None
+        );
+        assert_eq!(
+            enforce_collapsed_window_pos("right", (1910, 34, 1910, 34), 1588, 34, 0, 0, false, false, &single, 10),
+            None
+        );
     }
 
     #[test]

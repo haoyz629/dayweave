@@ -57,6 +57,7 @@ interface DayTimelineProps {
   onToggleSubtaskDone: (task: Task, subtaskId: string) => void;
   onReorderSubtasks: (task: Task, subtasks: Task["subtasks"]) => Promise<void>;
   onToggleOccurrenceDone: (occ: RecurringOccurrence) => void;
+  onPostponeOccurrence: (occ: RecurringOccurrence) => void;
   onSkipOccurrence: (occ: RecurringOccurrence) => void;
   onReturnToPool: (task: Task) => void;
   onMoveOrResizeTask: (task: Task, nextStartMin: number, nextDuration: number) => void;
@@ -110,6 +111,12 @@ const ReturnIcon = () => (
 const RemoveIcon = () => (
   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
     <path strokeLinecap="round" d="M6 6l12 12M18 6L6 18" />
+  </svg>
+);
+
+const PostponeTomorrowIcon = () => (
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+    <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h11M12 7l5 5-5 5M20 6v12" />
   </svg>
 );
 
@@ -178,6 +185,7 @@ export function DayTimeline({
   onToggleSubtaskDone,
   onReorderSubtasks,
   onToggleOccurrenceDone,
+  onPostponeOccurrence,
   onSkipOccurrence,
   onReturnToPool,
   onMoveOrResizeTask,
@@ -1659,19 +1667,55 @@ export function DayTimeline({
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      className="dw-return-pool-btn dw-event-hover-action"
-                      aria-label="移除当日重复安排"
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSkipOccurrence(occ);
-                      }}
-                      {...tip("移除当日重复安排", { side: "top" })}
-                    >
-                      <RemoveIcon />
-                    </button>
+                    {!occ.done ? (
+                      <div className="dw-hover-action-group dw-event-hover-action is-dual">
+                        <button
+                          type="button"
+                          className="dw-return-pool-btn"
+                          aria-label="推迟到明天"
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onPostponeOccurrence(occ);
+                          }}
+                          {...tip(
+                            occ.occurrenceDate === todayDate
+                              ? `推迟到明天（${formatDateShortCn(shiftDate(occ.occurrenceDate, 1))}）`
+                              : `推迟一天（${formatDateShortCn(shiftDate(occ.occurrenceDate, 1))}）`,
+                            { side: "top" },
+                          )}
+                        >
+                          <PostponeTomorrowIcon />
+                        </button>
+                        <button
+                          type="button"
+                          className="dw-return-pool-btn"
+                          aria-label="移除当日重复安排"
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSkipOccurrence(occ);
+                          }}
+                          {...tip("移除当日重复安排", { side: "top" })}
+                        >
+                          <RemoveIcon />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="dw-return-pool-btn dw-event-hover-action"
+                        aria-label="移除当日重复安排"
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSkipOccurrence(occ);
+                        }}
+                        {...tip("移除当日重复安排", { side: "top" })}
+                      >
+                        <RemoveIcon />
+                      </button>
+                    )}
 
                     {isDragging && (
                       <div className={`dw-resize-tip tabular-nums${hudAbove ? " is-above" : ""}`}>

@@ -1,6 +1,18 @@
-import { FormEvent, type KeyboardEvent, type MutableRefObject, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  FormEvent,
+  type KeyboardEvent,
+  type MutableRefObject,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { CopySeparator } from "../copy-separator";
 import { HolidayCalendarSettings } from "../holiday-calendar-status";
+import { useHolidayCalendar } from "../holiday-calendar-sync";
 import { Logo } from "../logo";
 import {
   getAutostartEnabled,
@@ -22,6 +34,7 @@ import type {
   FloatingState,
   FloatingTheme,
   FloatingView,
+  McpStatus,
   ResolvedTheme,
   Tag,
   TagColor,
@@ -31,6 +44,12 @@ import type {
 import type { useAppUpdate } from "../app-update";
 import { AppUpdateSettings } from "./AppUpdateSettings";
 import { McpSettingsCard } from "./McpSettingsCard";
+import {
+  computeActiveSettingsSection,
+  computeSectionTargetScrollTop,
+  resolveSettingsSection,
+  type SectionLayoutMetric,
+} from "../utils/settingsScrollSpy";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
 import type { SettingsSection, SettingsViewSnapshot } from "../utils/workspaceViewState";
 import { FluentSelect } from "./FluentSelect";
@@ -40,77 +59,157 @@ import { ThemeModeIcon } from "./ThemeModeIcon";
 interface SettingsNavItem {
   id: SettingsSection;
   label: string;
+  previewTitle: string;
   icon: ReactNode;
 }
 
-const SETTINGS_SECTIONS: readonly SettingsNavItem[] = [
+interface SettingsNavGroup {
+  id: string;
+  label: string;
+  items: readonly SettingsNavItem[];
+}
+
+const SECTION_ALIGN_OFFSET = 16;
+
+const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
   {
-    id: "appearance",
-    label: "外观与日历",
-    icon: (
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="4" />
-        <path d="M12 2.5v2M12 19.5v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2.5 12h2M19.5 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
-      </svg>
-    ),
+    id: "interface",
+    label: "界面与日历",
+    items: [
+      {
+        id: "appearance",
+        label: "外观与显示",
+        previewTitle: "外观与显示",
+        icon: (
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2.5v2M12 19.5v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2.5 12h2M19.5 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+          </svg>
+        ),
+      },
+      {
+        id: "holidays",
+        label: "法定节假日",
+        previewTitle: "法定节假日数据",
+        icon: (
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="17" rx="2.5" />
+            <path d="M8 2.5v3M16 2.5v3M3 9.5h18" />
+            <path d="M8.5 14h2.5M13.5 14h2M8.5 17.5h4" />
+          </svg>
+        ),
+      },
+    ],
   },
   {
     id: "schedule",
-    label: "日程与标签",
-    icon: (
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2.5 12.5V3h9.5l8.59 8.59a2 2 0 0 1 0 2.82z" />
-        <circle cx="7.5" cy="7.5" r="1.25" fill="currentColor" stroke="none" />
-      </svg>
-    ),
+    label: "日程与桌面",
+    items: [
+      {
+        id: "tags",
+        label: "任务标签",
+        previewTitle: "任务标签",
+        icon: (
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2.5 12.5V3h9.5l8.59 8.59a2 2 0 0 1 0 2.82z" />
+            <circle cx="7.5" cy="7.5" r="1.2" fill="currentColor" stroke="none" />
+          </svg>
+        ),
+      },
+      {
+        id: "timeline",
+        label: "时间轴操作",
+        previewTitle: "时间轴操作",
+        icon: (
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 7v5l3.5 2" />
+          </svg>
+        ),
+      },
+      {
+        id: "floating",
+        label: "桌面浮窗",
+        previewTitle: "桌面浮窗与月历",
+        icon: (
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2.5" />
+            <rect x="12" y="11" width="6" height="6" rx="1.2" />
+          </svg>
+        ),
+      },
+    ],
   },
   {
-    id: "floating",
-    label: "桌面浮窗",
-    icon: (
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect x="3" y="4" width="18" height="16" rx="2.5" />
-        <rect x="12" y="11" width="6" height="6" rx="1.2" />
-      </svg>
-    ),
-  },
-  {
-    id: "notifications",
-    label: "提醒与系统",
-    icon: (
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-        <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-      </svg>
-    ),
-  },
-  {
-    id: "mcp",
-    label: "本地 MCP",
-    icon: (
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M12 22v-5" />
-        <path d="M9 8V3" />
-        <path d="M15 8V3" />
-        <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z" />
-      </svg>
-    ),
-  },
-  {
-    id: "about",
-    label: "关于与更新",
-    icon: (
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="9" />
-        <path d="M12 16v-4" />
-        <circle cx="12" cy="8.2" r="0.95" fill="currentColor" stroke="none" />
-      </svg>
-    ),
+    id: "system",
+    label: "系统与服务",
+    items: [
+      {
+        id: "notifications",
+        label: "提醒通知",
+        previewTitle: "提醒通知",
+        icon: (
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+            <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+          </svg>
+        ),
+      },
+      {
+        id: "system",
+        label: "系统与启动",
+        previewTitle: "系统与启动",
+        icon: (
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="12" rx="2" />
+            <path d="M8 20h8M12 16v4" />
+          </svg>
+        ),
+      },
+      {
+        id: "mcp",
+        label: "本地 MCP",
+        previewTitle: "本地 MCP 服务",
+        icon: (
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 22v-5" />
+            <path d="M9 8V3" />
+            <path d="M15 8V3" />
+            <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z" />
+          </svg>
+        ),
+      },
+      {
+        id: "about",
+        label: "关于与更新",
+        previewTitle: "关于与更新",
+        icon: (
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 16v-4" />
+            <circle cx="12" cy="8.2" r="0.95" fill="currentColor" stroke="none" />
+          </svg>
+        ),
+      },
+    ],
   },
 ];
 
-function resolveSettingsSection(section?: SettingsSection): SettingsSection {
-  return SETTINGS_SECTIONS.some((item) => item.id === section) ? section! : "appearance";
+const SETTINGS_SECTIONS: readonly SettingsNavItem[] = SETTINGS_NAV_GROUPS.flatMap((group) => group.items);
+
+const SECTION_GROUP_ID: Readonly<Record<SettingsSection, string>> = Object.fromEntries(
+  SETTINGS_NAV_GROUPS.flatMap((group) => group.items.map((item) => [item.id, group.id])),
+) as Record<SettingsSection, string>;
+
+const FLOATING_VIEW_LABELS: Readonly<Record<FloatingView, string>> = {
+  today: "今日轻单",
+  "month-compact": "紧凑月历",
+  "month-board": "桌面大月历",
+  capsule: "悬浮胶囊",
+};
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
 }
 
 interface SettingsViewProps {
@@ -148,13 +247,59 @@ export function SettingsView({
   onDeleteTag,
   onNotify,
 }: SettingsViewProps) {
+  const holidaySnapshot = useHolidayCalendar();
   const scrollBodyRef = useRef<HTMLDivElement>(null);
+  const navListRef = useRef<HTMLDivElement>(null);
   const navButtonRefs = useRef<Partial<Record<SettingsSection, HTMLButtonElement | null>>>({});
+  const sectionRefs = useRef<Partial<Record<SettingsSection, HTMLElement | null>>>({});
+  const minimapRef = useRef<HTMLDivElement>(null);
+  const dotButtonRefs = useRef<Partial<Record<SettingsSection, HTMLButtonElement | null>>>({});
+
   const [activeSection, setActiveSection] = useState<SettingsSection>(() =>
     resolveSettingsSection(initialSnapshot?.section),
   );
   const activeSectionRef = useRef<SettingsSection>(activeSection);
   activeSectionRef.current = activeSection;
+
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const collapsedGroupsRef = useRef<Record<string, boolean>>(collapsedGroups);
+  collapsedGroupsRef.current = collapsedGroups;
+
+  const [mcpStatus, setMcpStatus] = useState<McpStatus | null>(null);
+
+  const [indicator, setIndicator] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    height: number;
+    visible: boolean;
+    animated: boolean;
+  }>({
+    top: 0,
+    left: 0,
+    width: 0,
+    height: 34,
+    visible: false,
+    animated: false,
+  });
+  const indicatorMountedRef = useRef(false);
+  const indicatorRafRef = useRef<number>(0);
+
+  const [hoveredDot, setHoveredDot] = useState<SettingsSection | null>(null);
+  const [previewCenterY, setPreviewCenterY] = useState<number>(0);
+  const hoverLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const [pulsedSection, setPulsedSection] = useState<SettingsSection | null>(null);
+  const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const scrollLockRef = useRef<{
+    targetId: SettingsSection;
+    targetTop: number;
+    timer: ReturnType<typeof setTimeout>;
+  } | null>(null);
+  const clampedPinnedRef = useRef<{ id: SettingsSection; scrollTop: number } | null>(null);
+  const scrollRafRef = useRef<number>(0);
+
   const [newTagName, setNewTagName] = useState("");
   const [newTagColor, setNewTagColor] = useState<TagColor>("blue");
   const [autostart, setAutostart] = useState(false);
@@ -163,6 +308,68 @@ export function SettingsView({
   const [deleteTagFailed, setDeleteTagFailed] = useState(false);
   const createTagAttempt = useSaveAttempt();
   const deleteTagAttempt = useSaveAttempt();
+
+  const clearScrollLock = useCallback(() => {
+    if (scrollLockRef.current) {
+      clearTimeout(scrollLockRef.current.timer);
+      scrollLockRef.current = null;
+    }
+  }, []);
+
+  const syncIndicator = useCallback((section: SettingsSection, allowAnimate: boolean) => {
+    const listEl = navListRef.current;
+    const btn = navButtonRefs.current[section];
+    const groupId = SECTION_GROUP_ID[section];
+    const isHidden = Boolean(collapsedGroupsRef.current[groupId]);
+
+    if (!listEl || !btn || isHidden) {
+      setIndicator((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+      return;
+    }
+
+    const listRect = listEl.getBoundingClientRect();
+    const btnRect = btn.getBoundingClientRect();
+    const top = Math.round(btnRect.top - listRect.top);
+    const left = Math.round(btnRect.left - listRect.left);
+    const width = Math.round(btnRect.width);
+    const height = Math.round(btnRect.height);
+
+    setIndicator((prev) => {
+      if (
+        prev.visible &&
+        prev.top === top &&
+        prev.left === left &&
+        prev.width === width &&
+        prev.height === height &&
+        prev.animated === allowAnimate
+      ) {
+        return prev;
+      }
+      return { top, left, width, height, visible: true, animated: allowAnimate };
+    });
+  }, []);
+
+  useLayoutEffect(() => {
+    const shouldAnimate = indicatorMountedRef.current && !prefersReducedMotion();
+    syncIndicator(activeSection, shouldAnimate);
+    if (!indicatorMountedRef.current) {
+      if (indicatorRafRef.current) cancelAnimationFrame(indicatorRafRef.current);
+      indicatorRafRef.current = requestAnimationFrame(() => {
+        indicatorMountedRef.current = true;
+        setIndicator((prev) => (prev.visible ? { ...prev, animated: !prefersReducedMotion() } : prev));
+      });
+    }
+  }, [activeSection, collapsedGroups, syncIndicator]);
+
+  useEffect(() => {
+    const listEl = navListRef.current;
+    if (!listEl || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      syncIndicator(activeSectionRef.current, false);
+    });
+    observer.observe(listEl);
+    return () => observer.disconnect();
+  }, [syncIndicator]);
 
   useEffect(() => {
     if (!snapshotGetterRef) return;
@@ -175,42 +382,360 @@ export function SettingsView({
     };
   }, [snapshotGetterRef]);
 
-  function selectSection(section: SettingsSection) {
-    if (section === activeSection) return;
-    setActiveSection(section);
-    if (scrollBodyRef.current) {
-      scrollBodyRef.current.scrollTop = 0;
+  const pulseSection = useCallback((section: SettingsSection) => {
+    if (prefersReducedMotion()) return;
+    if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
+    setPulsedSection(section);
+    pulseTimerRef.current = setTimeout(() => {
+      pulseTimerRef.current = null;
+      setPulsedSection(null);
+    }, 720);
+  }, []);
+
+  const jumpToSection = useCallback(
+    (section: SettingsSection, options?: { instant?: boolean; pulse?: boolean }) => {
+      const container = scrollBodyRef.current;
+      const targetEl = sectionRefs.current[section];
+      const instant = options?.instant ?? false;
+      const shouldPulse = options?.pulse ?? !instant;
+
+      activeSectionRef.current = section;
+      setActiveSection(section);
+      if (shouldPulse) pulseSection(section);
+
+      const groupId = SECTION_GROUP_ID[section];
+      if (!collapsedGroupsRef.current[groupId]) {
+        navButtonRefs.current[section]?.scrollIntoView({
+          block: "nearest",
+          behavior: instant || prefersReducedMotion() ? "auto" : "smooth",
+        });
+      }
+
+      if (!container || !targetEl) return;
+
+      const containerRect = container.getBoundingClientRect();
+      const sectionRect = targetEl.getBoundingClientRect();
+      const { targetTop, clamped } = computeSectionTargetScrollTop({
+        containerScrollTop: container.scrollTop,
+        containerTop: containerRect.top,
+        sectionTop: sectionRect.top,
+        alignOffset: SECTION_ALIGN_OFFSET,
+        scrollHeight: container.scrollHeight,
+        clientHeight: container.clientHeight,
+      });
+
+      clearScrollLock();
+      clampedPinnedRef.current = clamped ? { id: section, scrollTop: targetTop } : null;
+
+      if (Math.abs(container.scrollTop - targetTop) <= 1) return;
+
+      if (instant || prefersReducedMotion()) {
+        container.scrollTop = targetTop;
+        return;
+      }
+
+      const timer = setTimeout(() => {
+        scrollLockRef.current = null;
+      }, 750);
+      scrollLockRef.current = { targetId: section, targetTop, timer };
+      container.scrollTo({ top: targetTop, behavior: "smooth" });
+    },
+    [clearScrollLock, pulseSection],
+  );
+
+  // Restore scroll & active section snapshot immediately before paint
+  useLayoutEffect(() => {
+    const container = scrollBodyRef.current;
+    if (!container || !initialSnapshot) return;
+    const restoredSection = resolveSettingsSection(initialSnapshot.section);
+    if (initialSnapshot.scrollTop > 0) {
+      container.scrollTop = initialSnapshot.scrollTop;
+      clampedPinnedRef.current = { id: restoredSection, scrollTop: initialSnapshot.scrollTop };
+      activeSectionRef.current = restoredSection;
+      setActiveSection(restoredSection);
+    } else if (restoredSection !== "appearance") {
+      jumpToSection(restoredSection, { instant: true, pulse: false });
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Scroll-spy & manual scroll interrupt listeners
+  useEffect(() => {
+    const container = scrollBodyRef.current;
+    if (!container) return;
+
+    const updateActiveFromScroll = () => {
+      const scrollTop = container.scrollTop;
+
+      if (clampedPinnedRef.current) {
+        if (Math.abs(scrollTop - clampedPinnedRef.current.scrollTop) <= 8) {
+          return;
+        }
+        clampedPinnedRef.current = null;
+      }
+
+      const containerRect = container.getBoundingClientRect();
+      const metrics: SectionLayoutMetric[] = [];
+      for (const item of SETTINGS_SECTIONS) {
+        const el = sectionRefs.current[item.id];
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        metrics.push({
+          id: item.id,
+          top: scrollTop + (rect.top - containerRect.top),
+          bottom: scrollTop + (rect.bottom - containerRect.top),
+        });
+      }
+
+      const next = computeActiveSettingsSection({
+        sections: metrics,
+        scrollTop,
+        clientHeight: container.clientHeight,
+        scrollHeight: container.scrollHeight,
+        alignOffset: SECTION_ALIGN_OFFSET,
+      });
+
+      if (next !== activeSectionRef.current) {
+        activeSectionRef.current = next;
+        setActiveSection(next);
+        const nextGroup = SECTION_GROUP_ID[next];
+        if (!collapsedGroupsRef.current[nextGroup]) {
+          navButtonRefs.current[next]?.scrollIntoView({
+            block: "nearest",
+            behavior: prefersReducedMotion() ? "auto" : "smooth",
+          });
+        }
+      }
+    };
+
+    const handleScroll = () => {
+      if (scrollLockRef.current) {
+        if (Math.abs(container.scrollTop - scrollLockRef.current.targetTop) <= 2) {
+          clearScrollLock();
+        }
+        return;
+      }
+      if (scrollRafRef.current) return;
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = 0;
+        updateActiveFromScroll();
+      });
+    };
+
+    const handleManualInterrupt = () => {
+      if (scrollLockRef.current) clearScrollLock();
+    };
+
+    const handleScrollEnd = () => {
+      if (scrollLockRef.current) clearScrollLock();
+    };
+
+    container.addEventListener("scroll", handleScroll, { passive: true });
+    container.addEventListener("wheel", handleManualInterrupt, { passive: true });
+    container.addEventListener("pointerdown", handleManualInterrupt, { passive: true });
+    container.addEventListener("touchstart", handleManualInterrupt, { passive: true });
+    container.addEventListener("scrollend", handleScrollEnd);
+
+    return () => {
+      container.removeEventListener("scroll", handleScroll);
+      container.removeEventListener("wheel", handleManualInterrupt);
+      container.removeEventListener("pointerdown", handleManualInterrupt);
+      container.removeEventListener("touchstart", handleManualInterrupt);
+      container.removeEventListener("scrollend", handleScrollEnd);
+    };
+  }, [clearScrollLock]);
+
+  useEffect(() => {
+    return () => {
+      clearScrollLock();
+      if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
+      if (hoverLeaveTimerRef.current) clearTimeout(hoverLeaveTimerRef.current);
+      if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
+      if (indicatorRafRef.current) cancelAnimationFrame(indicatorRafRef.current);
+    };
+  }, [clearScrollLock]);
+
+  function toggleGroup(groupId: string) {
+    setCollapsedGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
   }
 
   function handleNavKeyDown(e: KeyboardEvent<HTMLDivElement>) {
-    const idx = SETTINGS_SECTIONS.findIndex((item) => item.id === activeSection);
+    const visibleItems = SETTINGS_SECTIONS.filter(
+      (item) => !collapsedGroups[SECTION_GROUP_ID[item.id]],
+    );
+    if (visibleItems.length === 0) return;
+    const focusedSection = (document.activeElement as HTMLElement | null)?.dataset.settingsSection as
+      | SettingsSection
+      | undefined;
+    const currentId = focusedSection && visibleItems.some((i) => i.id === focusedSection)
+      ? focusedSection
+      : activeSection;
+    const idx = visibleItems.findIndex((item) => item.id === currentId);
     if (idx < 0) return;
+
     let nextIdx: number | null = null;
     if (e.key === "ArrowDown") {
-      nextIdx = (idx + 1) % SETTINGS_SECTIONS.length;
+      nextIdx = (idx + 1) % visibleItems.length;
     } else if (e.key === "ArrowUp") {
-      nextIdx = (idx - 1 + SETTINGS_SECTIONS.length) % SETTINGS_SECTIONS.length;
+      nextIdx = (idx - 1 + visibleItems.length) % visibleItems.length;
     } else if (e.key === "Home") {
       nextIdx = 0;
     } else if (e.key === "End") {
-      nextIdx = SETTINGS_SECTIONS.length - 1;
+      nextIdx = visibleItems.length - 1;
     }
     if (nextIdx === null) return;
     e.preventDefault();
-    const nextSection = SETTINGS_SECTIONS[nextIdx].id;
-    selectSection(nextSection);
+    const nextSection = visibleItems[nextIdx].id;
+    jumpToSection(nextSection);
     navButtonRefs.current[nextSection]?.focus();
   }
+
+  const showDotPreview = useCallback((section: SettingsSection) => {
+    if (hoverLeaveTimerRef.current) {
+      clearTimeout(hoverLeaveTimerRef.current);
+      hoverLeaveTimerRef.current = null;
+    }
+    setHoveredDot(section);
+    const minimapEl = minimapRef.current;
+    const dotEl = dotButtonRefs.current[section];
+    if (minimapEl && dotEl) {
+      const mRect = minimapEl.getBoundingClientRect();
+      const dRect = dotEl.getBoundingClientRect();
+      setPreviewCenterY(Math.round(dRect.top - mRect.top + dRect.height / 2));
+    }
+  }, []);
+
+  const scheduleHideDotPreview = useCallback(() => {
+    if (hoverLeaveTimerRef.current) clearTimeout(hoverLeaveTimerRef.current);
+    hoverLeaveTimerRef.current = setTimeout(() => {
+      hoverLeaveTimerRef.current = null;
+      setHoveredDot(null);
+    }, 90);
+  }, []);
 
   const hasUpdateAttention =
     appUpdate.value?.phase === "available" || appUpdate.value?.phase === "ready";
 
-  useLayoutEffect(() => {
-    if (!initialSnapshot || initialSnapshot.scrollTop <= 0 || !scrollBodyRef.current) return;
-    scrollBodyRef.current.scrollTop = initialSnapshot.scrollTop;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const sectionPreviewRows = useMemo<
+    Record<
+      SettingsSection,
+      readonly { label: string; value: string; mono?: boolean; tone?: "success" | "error" | "accent" | "muted" }[]
+    >
+  >(() => {
+    const themeLabel =
+      settings.themeMode === "system"
+        ? `跟随系统 · ${resolvedTheme === "dark" ? "暗色" : "浅色"}`
+        : settings.themeMode === "dark"
+          ? "暗色"
+          : "浅色";
+    const holidayYears = holidaySnapshot.years.map((y) => y.year).join("、");
+    const tagListText =
+      tags.length > 0
+        ? tags
+            .slice(0, 3)
+            .map((t) => `#${t.name}`)
+            .join(" ")
+        : "暂无标签";
+    const durationLabel = settings.defaultDuration === 0 ? "全天" : `${settings.defaultDuration} 分钟`;
+    const versionText = appUpdate.info?.version
+      ? appUpdate.info.version.startsWith("v")
+        ? appUpdate.info.version
+        : `v${appUpdate.info.version}`
+      : "—";
+
+    return {
+      appearance: [
+        { label: "主应用外观", value: themeLabel },
+        { label: "农历节气", value: settings.showLunar ? "已开启" : "已关闭", tone: settings.showLunar ? undefined : "muted" },
+      ],
+      holidays: [
+        { label: "覆盖年份", value: holidayYears || "暂未加载", tone: holidayYears ? undefined : "muted" },
+        { label: "数据状态", value: "离线可用", tone: "success" },
+      ],
+      tags: [
+        { label: "标签数量", value: `${tags.length} 个` },
+        { label: "已建标签", value: tagListText, tone: tags.length > 0 ? undefined : "muted" },
+      ],
+      timeline: [
+        { label: "拖动步进", value: `${settings.snapStep} 分钟` },
+        { label: "默认耗时", value: durationLabel },
+      ],
+      floating: [
+        {
+          label: "浮窗状态",
+          value: floatingState.visible ? `已开启 · ${FLOATING_VIEW_LABELS[floatingState.view]}` : "已隐藏",
+          tone: floatingState.visible ? undefined : "muted",
+        },
+        {
+          label: "快捷呼出",
+          value: floatingState.visible && floatingState.shortcut ? floatingState.shortcut : "未启用",
+          mono: Boolean(floatingState.visible && floatingState.shortcut),
+          tone: floatingState.visible && floatingState.shortcut ? undefined : "muted",
+        },
+      ],
+      notifications: [
+        { label: "桌面通知", value: settings.reminderEnabled ? "已开启" : "已关闭", tone: settings.reminderEnabled ? undefined : "muted" },
+        {
+          label: "提前提醒",
+          value: settings.reminderEnabled ? `提前 ${settings.taskLeadMinutes} 分钟` : "已暂停",
+          tone: settings.reminderEnabled ? undefined : "muted",
+        },
+      ],
+      system: [
+        { label: "开机启动", value: autostart ? "已开启" : "未开启", tone: autostart ? undefined : "muted" },
+        { label: "关闭窗口", value: settings.closeToTray ? "最小化到托盘" : "直接退出" },
+      ],
+      mcp: [
+        {
+          label: "服务状态",
+          value: !mcpStatus
+            ? "读取中…"
+            : !mcpStatus.enabled
+              ? "未开启"
+              : mcpStatus.running
+                ? "运行中"
+                : "启动失败",
+          tone: !mcpStatus || !mcpStatus.enabled ? "muted" : mcpStatus.running ? "success" : "error",
+        },
+        {
+          label: "监听地址",
+          value: mcpStatus?.enabled ? `127.0.0.1:${mcpStatus.port}` : "按需启用",
+          mono: Boolean(mcpStatus?.enabled),
+          tone: mcpStatus?.enabled ? undefined : "muted",
+        },
+      ],
+      about: [
+        { label: "当前版本", value: versionText, mono: true },
+        {
+          label: "更新状态",
+          value: hasUpdateAttention ? "有新版本" : settings.autoCheckAppUpdates ? "自动检查" : "手动检查",
+          tone: hasUpdateAttention ? "accent" : undefined,
+        },
+      ],
+    };
+  }, [
+    appUpdate.info?.version,
+    autostart,
+    floatingState.shortcut,
+    floatingState.view,
+    floatingState.visible,
+    hasUpdateAttention,
+    holidaySnapshot.years,
+    mcpStatus,
+    resolvedTheme,
+    settings.autoCheckAppUpdates,
+    settings.closeToTray,
+    settings.defaultDuration,
+    settings.reminderEnabled,
+    settings.showLunar,
+    settings.snapStep,
+    settings.taskLeadMinutes,
+    settings.themeMode,
+    tags,
+  ]);
+
+  const hoveredItem = hoveredDot ? SETTINGS_SECTIONS.find((s) => s.id === hoveredDot) ?? null : null;
+  const hoveredIndex = hoveredDot ? SETTINGS_SECTIONS.findIndex((s) => s.id === hoveredDot) : -1;
 
   useEffect(() => {
     void getAutostartEnabled()
@@ -257,6 +782,12 @@ export function SettingsView({
     }
   }
 
+  const mcpDotTone: "running" | "error" | null = !mcpStatus || !mcpStatus.enabled
+    ? null
+    : mcpStatus.running
+      ? "running"
+      : "error";
+
   return (
     <main className="dw-module dw-settings-module" aria-label="偏好设置">
       <div className="dw-module-header">
@@ -267,57 +798,127 @@ export function SettingsView({
       </div>
 
       <div className="dw-settings-layout">
-        <nav className="dw-settings-nav win-scroll" aria-label="设置分类">
+        <nav className="dw-settings-nav win-scroll" aria-label="设置目录">
           <div
+            ref={navListRef}
             className="dw-settings-nav-list"
-            role="tablist"
-            aria-orientation="vertical"
-            aria-label="设置分类"
             onKeyDown={handleNavKeyDown}
           >
-            {SETTINGS_SECTIONS.map((item) => {
-              const isActive = activeSection === item.id;
-              const showAttentionDot = item.id === "about" && hasUpdateAttention;
+            <div
+              className={`dw-settings-nav-indicator${indicator.visible ? " is-ready" : ""}${indicator.animated ? " is-animated" : ""}`}
+              style={{
+                transform: `translate3d(${indicator.left}px, ${indicator.top}px, 0)`,
+                width: `${indicator.width}px`,
+                height: `${indicator.height}px`,
+              }}
+              aria-hidden="true"
+            />
+
+            {SETTINGS_NAV_GROUPS.map((group) => {
+              const isCollapsed = Boolean(collapsedGroups[group.id]);
+              const containsActive = group.items.some((item) => item.id === activeSection);
               return (
-                <button
-                  key={item.id}
-                  ref={(el) => {
-                    navButtonRefs.current[item.id] = el;
-                  }}
-                  id={`dw-settings-tab-${item.id}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  aria-controls={`dw-settings-panel-${item.id}`}
-                  data-settings-section={item.id}
-                  onClick={() => selectSection(item.id)}
-                  className={`dw-settings-nav-item${isActive ? " is-active" : ""}`}
+                <div
+                  key={group.id}
+                  className={`dw-settings-nav-group${isCollapsed ? " is-collapsed" : ""}`}
                 >
-                  {isActive && <span className="dw-settings-nav-pill" aria-hidden="true" />}
-                  <span className="dw-settings-nav-icon">{item.icon}</span>
-                  <span className="dw-settings-nav-label">{item.label}</span>
-                  {showAttentionDot && (
-                    <span className="dw-settings-nav-dot" aria-label="有可用更新" />
-                  )}
-                </button>
+                  <button
+                    type="button"
+                    className={`dw-settings-nav-group-btn${isCollapsed && containsActive ? " has-active" : ""}`}
+                    aria-expanded={!isCollapsed}
+                    data-settings-group={group.id}
+                    onClick={() => toggleGroup(group.id)}
+                  >
+                    <span className="dw-settings-nav-group-title">{group.label}</span>
+                    {isCollapsed && containsActive && (
+                      <span className="dw-settings-nav-group-active-dot" aria-hidden="true" />
+                    )}
+                    <svg
+                      className="dw-settings-nav-group-chevron"
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M6 9l6 6 6-6" />
+                    </svg>
+                  </button>
+
+                  <div
+                    className="dw-settings-nav-group-body"
+                    onTransitionEnd={() => syncIndicator(activeSectionRef.current, false)}
+                  >
+                    <div className="dw-settings-nav-group-inner">
+                      <div className="dw-settings-nav-group-items">
+                        {group.items.map((item) => {
+                          const isActive = activeSection === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              ref={(el) => {
+                                navButtonRefs.current[item.id] = el;
+                              }}
+                              id={`dw-settings-nav-${item.id}`}
+                              type="button"
+                              tabIndex={isCollapsed ? -1 : undefined}
+                              aria-current={isActive ? "location" : undefined}
+                              aria-controls={`dw-settings-section-${item.id}`}
+                              data-settings-section={item.id}
+                              onClick={() => jumpToSection(item.id)}
+                              className={`dw-settings-nav-item${isActive ? " is-active" : ""}`}
+                            >
+                              <span className="dw-settings-nav-icon">{item.icon}</span>
+                              <span className="dw-settings-nav-label">{item.label}</span>
+                              {item.id === "tags" && (
+                                <span className="dw-settings-nav-meta-count tabular-nums" aria-hidden="true">
+                                  {tags.length}
+                                </span>
+                              )}
+                              {item.id === "mcp" && mcpDotTone && (
+                                <span
+                                  className={`dw-settings-nav-meta-dot is-${mcpDotTone}`}
+                                  aria-label={mcpDotTone === "running" ? "本地 MCP 运行中" : "本地 MCP 启动失败"}
+                                />
+                              )}
+                              {item.id === "about" && hasUpdateAttention && (
+                                <span className="dw-settings-nav-dot" aria-label="有可用更新" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </div>
               );
             })}
           </div>
         </nav>
 
-        <div
-          ref={scrollBodyRef}
-          className="dw-module-body dw-settings-content win-scroll"
-          role="tabpanel"
-          id={`dw-settings-panel-${activeSection}`}
-          aria-labelledby={`dw-settings-tab-${activeSection}`}
-        >
-          <div className="dw-settings-stack" key={activeSection}>
-            {activeSection === "appearance" && (
-              <>
-                {/* 1. Appearance & Calendar Display */}
+        <div className="dw-settings-body-wrap">
+          <div
+            ref={scrollBodyRef}
+            className="dw-module-body dw-settings-content win-scroll"
+            aria-label="设置内容"
+          >
+            <div className="dw-settings-stack">
+              {/* 1. Appearance & Display */}
+              <section
+                ref={(el) => {
+                  sectionRefs.current.appearance = el;
+                }}
+                id="dw-settings-section-appearance"
+                data-settings-section="appearance"
+                aria-labelledby="dw-settings-heading-appearance"
+                className={`dw-settings-section${pulsedSection === "appearance" ? " is-target-pulse" : ""}`}
+              >
                 <div className="dw-settings-card">
-                  <div className="dw-settings-card-title">外观与显示</div>
+                  <div id="dw-settings-heading-appearance" className="dw-settings-card-title">外观与显示</div>
 
                   <div className="dw-settings-row">
                     <div>
@@ -383,21 +984,37 @@ export function SettingsView({
                     </button>
                   </div>
                 </div>
+              </section>
 
-                {/* 2. Official Holiday Calendar */}
+              {/* 2. Official Holiday Calendar */}
+              <section
+                ref={(el) => {
+                  sectionRefs.current.holidays = el;
+                }}
+                id="dw-settings-section-holidays"
+                data-settings-section="holidays"
+                aria-labelledby="dw-settings-heading-holidays"
+                className={`dw-settings-section${pulsedSection === "holidays" ? " is-target-pulse" : ""}`}
+              >
                 <div className="dw-settings-card">
-                  <div className="dw-settings-card-title">法定节假日数据</div>
+                  <div id="dw-settings-heading-holidays" className="dw-settings-card-title">法定节假日数据</div>
                   <HolidayCalendarSettings compact onResult={(msg, err) => onNotify(msg, err)} />
                 </div>
-              </>
-            )}
+              </section>
 
-            {activeSection === "schedule" && (
-              <>
-                {/* 3. Task Tag Management */}
+              {/* 3. Task Tag Management */}
+              <section
+                ref={(el) => {
+                  sectionRefs.current.tags = el;
+                }}
+                id="dw-settings-section-tags"
+                data-settings-section="tags"
+                aria-labelledby="dw-settings-heading-tags"
+                className={`dw-settings-section${pulsedSection === "tags" ? " is-target-pulse" : ""}`}
+              >
                 <div className="dw-settings-card">
                   <div>
-                    <div className="dw-settings-card-title">任务标签</div>
+                    <div id="dw-settings-heading-tags" className="dw-settings-card-title">任务标签</div>
                     <div className="dw-settings-row-sub">
                       每个任务可绑定 1 个标签，时间块与月历卡片颜色自动同步
                     </div>
@@ -477,10 +1094,20 @@ export function SettingsView({
                     </button>
                   </form>
                 </div>
+              </section>
 
-                {/* 4. Timeline Interaction */}
+              {/* 4. Timeline Interaction */}
+              <section
+                ref={(el) => {
+                  sectionRefs.current.timeline = el;
+                }}
+                id="dw-settings-section-timeline"
+                data-settings-section="timeline"
+                aria-labelledby="dw-settings-heading-timeline"
+                className={`dw-settings-section${pulsedSection === "timeline" ? " is-target-pulse" : ""}`}
+              >
                 <div className="dw-settings-card">
-                  <div className="dw-settings-card-title">时间轴操作</div>
+                  <div id="dw-settings-heading-timeline" className="dw-settings-card-title">时间轴操作</div>
 
                   <div className="dw-settings-row">
                     <div>
@@ -556,361 +1183,473 @@ export function SettingsView({
                     </button>
                   </div>
                 </div>
-              </>
-            )}
+              </section>
 
-            {activeSection === "floating" && (
-              /* 5. Desktop Floating Widget & Month Calendar */
-              <div className="dw-settings-card">
-                <div className="dw-settings-card-title">桌面浮窗与月历</div>
+              {/* 5. Desktop Floating Widget & Month Calendar */}
+              <section
+                ref={(el) => {
+                  sectionRefs.current.floating = el;
+                }}
+                id="dw-settings-section-floating"
+                data-settings-section="floating"
+                aria-labelledby="dw-settings-heading-floating"
+                className={`dw-settings-section${pulsedSection === "floating" ? " is-target-pulse" : ""}`}
+              >
+                <div className="dw-settings-card">
+                  <div id="dw-settings-heading-floating" className="dw-settings-card-title">桌面浮窗与月历</div>
 
-                <div className="dw-settings-row">
-                  <div>
-                    <div className="dw-settings-row-title">显示桌面浮窗</div>
-                    <div className="dw-settings-row-sub">
-                      在桌面以轻透玻璃形态常驻今日轻单、桌面月历或悬浮胶囊
+                  <div className="dw-settings-row">
+                    <div>
+                      <div className="dw-settings-row-title">显示桌面浮窗</div>
+                      <div className="dw-settings-row-sub">
+                        在桌面以轻透玻璃形态常驻今日轻单、桌面月历或悬浮胶囊
+                      </div>
                     </div>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    {floatingState.visible && (
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      {floatingState.visible && (
+                        <button
+                          type="button"
+                          className="dw-btn-ghost"
+                          onClick={async () => {
+                            try {
+                              const next = await resetFloatingPosition();
+                              onFloatingStateChange(next);
+                              onNotify("已将桌面浮窗回正到主屏右上安全区");
+                            } catch (err) {
+                              onNotify(`重置位置失败：${String(err)}`, true);
+                            }
+                          }}
+                        >
+                          重置位置
+                        </button>
+                      )}
                       <button
                         type="button"
-                        className="dw-btn-ghost"
+                        role="switch"
+                        aria-checked={floatingState.visible}
                         onClick={async () => {
                           try {
-                            const next = await resetFloatingPosition();
+                            const next = await setFloatingVisible(!floatingState.visible);
                             onFloatingStateChange(next);
-                            onNotify("已将桌面浮窗回正到主屏右上安全区");
+                            onNotify(next.visible ? "已开启桌面浮窗" : "已隐藏桌面浮窗");
                           } catch (err) {
-                            onNotify(`重置位置失败：${String(err)}`, true);
+                            onNotify(`切换桌面浮窗失败：${String(err)}`, true);
                           }
                         }}
+                        className={`sw-track${floatingState.visible ? " on" : ""}`}
                       >
-                        重置位置
+                        <div className="sw-thumb" />
                       </button>
-                    )}
+                    </div>
+                  </div>
+
+                  {floatingState.visible && (
+                    <>
+                      <div className="dw-settings-row">
+                        <div>
+                          <div className="dw-settings-row-title">启动今序时自动显示桌面浮窗</div>
+                          <div className="dw-settings-row-sub">配合开机启动，登录后直接呈现桌面轻单或月历</div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={floatingState.launchOnStart}
+                          onClick={async () => {
+                            try {
+                              const next = await setFloatingLaunchOnStart(!floatingState.launchOnStart);
+                              onFloatingStateChange(next);
+                              onNotify(next.launchOnStart ? "已开启启动时自动显示桌面浮窗" : "已关闭启动时自动显示桌面浮窗");
+                            } catch (err) {
+                              onNotify(`保存设置失败：${String(err)}`, true);
+                            }
+                          }}
+                          className={`sw-track${floatingState.launchOnStart ? " on" : ""}`}
+                        >
+                          <div className="sw-thumb" />
+                        </button>
+                      </div>
+
+                      <div className="dw-settings-row">
+                        <div>
+                          <div className="dw-settings-row-title">浮窗视图形态</div>
+                          <div className="dw-settings-row-sub">也可在浮窗顶部或系统托盘菜单随时切换</div>
+                        </div>
+                        <FluentSelect<FloatingView>
+                          ariaLabel="浮窗视图形态"
+                          style={{ width: 176 }}
+                          value={floatingState.view}
+                          onChange={async (v) => {
+                            try {
+                              const next = await setFloatingView(v);
+                              onFloatingStateChange(next);
+                            } catch (err) {
+                              onNotify(`切换形态失败：${String(err)}`, true);
+                            }
+                          }}
+                          options={[
+                            { value: "today", label: "今日轻单" },
+                            { value: "month-compact", label: "紧凑月历" },
+                            { value: "month-board", label: "桌面大月历" },
+                            { value: "capsule", label: "悬浮胶囊" },
+                          ]}
+                        />
+                      </div>
+
+                      <div className="dw-settings-row">
+                        <div>
+                          <div className="dw-settings-row-title">浮窗外观模式</div>
+                          <div className="dw-settings-row-sub">独立设置桌面浮窗玻璃外观，或自动跟随主应用深浅模式</div>
+                        </div>
+                        <FluentSelect<FloatingTheme>
+                          ariaLabel="浮窗外观模式"
+                          style={{ width: 176 }}
+                          value={floatingState.theme}
+                          onChange={async (v) => {
+                            try {
+                              const next = await setFloatingTheme(v);
+                              onFloatingStateChange(next);
+                              onNotify(
+                                v === "follow_main"
+                                  ? "桌面浮窗已设为跟随主应用外观"
+                                  : v === "dark"
+                                    ? "桌面浮窗已切换为暗色模式"
+                                    : "桌面浮窗已切换为浅色模式",
+                              );
+                            } catch (err) {
+                              onNotify(`切换浮窗外观模式失败：${String(err)}`, true);
+                            }
+                          }}
+                          options={[
+                            { value: "follow_main", label: "跟随主应用" },
+                            { value: "light", label: "浅色模式" },
+                            { value: "dark", label: "暗色模式" },
+                          ]}
+                        />
+                      </div>
+
+                      <div className="dw-settings-row">
+                        <div>
+                          <div className="dw-settings-row-title">显示层级</div>
+                          <div className="dw-settings-row-sub">置顶悬浮压在窗口上方；贴靠桌面留在壁纸层且 Win+D 保留</div>
+                        </div>
+                        <FluentSelect<FloatingLayer>
+                          ariaLabel="显示层级"
+                          style={{ width: 176 }}
+                          value={floatingState.layer}
+                          onChange={async (v) => {
+                            try {
+                              const next = await setFloatingLayer(v);
+                              onFloatingStateChange(next);
+                              onNotify(v === "desktop" ? "浮窗已切换为贴靠桌面层" : "浮窗已切换为置顶悬浮");
+                            } catch (err) {
+                              onNotify(`切换层级失败：${String(err)}`, true);
+                            }
+                          }}
+                          options={[
+                            { value: "top", label: "置顶悬浮" },
+                            { value: "desktop", label: "贴靠桌面" },
+                          ]}
+                        />
+                      </div>
+
+                      <div className="dw-settings-row">
+                        <div>
+                          <div className="dw-settings-row-title">边缘吸附与自动收起</div>
+                          <div className="dw-settings-row-sub">
+                            拖至屏幕左、右或顶部外边缘自动吸附；置顶悬浮与贴靠桌面均支持自动收起为细条，鼠标靠边平滑展开
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={floatingState.edgeSnap}
+                          onClick={async () => {
+                            try {
+                              const next = await setFloatingEdgeSnap(!floatingState.edgeSnap);
+                              onFloatingStateChange(next);
+                              onNotify(next.edgeSnap ? "已开启悬浮框边缘吸附与自动收起" : "已关闭悬浮框边缘吸附与自动收起");
+                            } catch (err) {
+                              onNotify(`保存边缘吸附设置失败：${String(err)}`, true);
+                            }
+                          }}
+                          className={`sw-track${floatingState.edgeSnap ? " on" : ""}`}
+                        >
+                          <div className="sw-thumb" />
+                        </button>
+                      </div>
+
+                      <FloatingShortcutSetting shortcut={floatingState.shortcut} onChange={onFloatingStateChange} onNotify={onNotify} />
+                    </>
+                  )}
+                </div>
+              </section>
+
+              {/* 6. Reminders & Notifications */}
+              <section
+                ref={(el) => {
+                  sectionRefs.current.notifications = el;
+                }}
+                id="dw-settings-section-notifications"
+                data-settings-section="notifications"
+                aria-labelledby="dw-settings-heading-notifications"
+                className={`dw-settings-section${pulsedSection === "notifications" ? " is-target-pulse" : ""}`}
+              >
+                <div className="dw-settings-card">
+                  <div id="dw-settings-heading-notifications" className="dw-settings-card-title">提醒通知</div>
+
+                  <div className="dw-settings-row">
+                    <div>
+                      <div className="dw-settings-row-title">任务桌面通知</div>
+                      <div className="dw-settings-row-sub">
+                        关闭后不再弹出任务开始前、结束前及稍后提醒的 Windows 通知
+                      </div>
+                    </div>
                     <button
                       type="button"
                       role="switch"
-                      aria-checked={floatingState.visible}
-                      onClick={async () => {
-                        try {
-                          const next = await setFloatingVisible(!floatingState.visible);
-                          onFloatingStateChange(next);
-                          onNotify(next.visible ? "已开启桌面浮窗" : "已隐藏桌面浮窗");
-                        } catch (err) {
-                          onNotify(`切换桌面浮窗失败：${String(err)}`, true);
-                        }
-                      }}
-                      className={`sw-track${floatingState.visible ? " on" : ""}`}
+                      aria-checked={settings.reminderEnabled}
+                      disabled={savingSettings}
+                      onClick={() => onUpdateSetting("reminderEnabled", !settings.reminderEnabled)}
+                      className={`sw-track${settings.reminderEnabled ? " on" : ""}`}
+                    >
+                      <div className="sw-thumb" />
+                    </button>
+                  </div>
+
+                  <div className="dw-settings-row" style={settings.reminderEnabled ? undefined : { opacity: 0.56 }}>
+                    <div>
+                      <div className="dw-settings-row-title">日程提前提醒</div>
+                      <div className="dw-settings-row-sub">
+                        {settings.reminderEnabled
+                          ? "已安排时间的普通任务、子任务和重复事项，都会在开始前和结束前触发 Windows 通知"
+                          : "已关闭任务桌面通知，重新开启后将恢复此提前时长"}
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <FluentSelect<number>
+                        ariaLabel="日程提前提醒"
+                        style={{ width: 156 }}
+                        value={settings.taskLeadMinutes}
+                        disabled={savingSettings || !settings.reminderEnabled}
+                        onChange={(v) => onUpdateSetting("taskLeadMinutes", v)}
+                        options={[
+                          { value: 5, label: "提前 5 分钟（推荐）" },
+                          { value: 10, label: "提前 10 分钟" },
+                          { value: 15, label: "提前 15 分钟" },
+                          { value: 30, label: "提前 30 分钟" },
+                          { value: 60, label: "提前 60 分钟" },
+                          ...([5, 10, 15, 30, 60].includes(settings.taskLeadMinutes)
+                            ? []
+                            : [{ value: settings.taskLeadMinutes, label: `提前 ${settings.taskLeadMinutes} 分钟` }]),
+                        ]}
+                      />
+                      <button
+                        type="button"
+                        className="dw-btn-ghost"
+                        disabled={!settings.reminderEnabled}
+                        onClick={() => void handleTestNotification()}
+                      >
+                        测试通知
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* 7. System & Startup */}
+              <section
+                ref={(el) => {
+                  sectionRefs.current.system = el;
+                }}
+                id="dw-settings-section-system"
+                data-settings-section="system"
+                aria-labelledby="dw-settings-heading-system"
+                className={`dw-settings-section${pulsedSection === "system" ? " is-target-pulse" : ""}`}
+              >
+                <div className="dw-settings-card">
+                  <div id="dw-settings-heading-system" className="dw-settings-card-title">系统与启动</div>
+
+                  <div className="dw-settings-row">
+                    <div>
+                      <div className="dw-settings-row-title">开机启动</div>
+                      <div className="dw-settings-row-sub">登录 Windows 后自动在后台运行</div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={autostart}
+                      onClick={() => void handleToggleAutostart()}
+                      className={`sw-track${autostart ? " on" : ""}`}
+                    >
+                      <div className="sw-thumb" />
+                    </button>
+                  </div>
+
+                  <div className="dw-settings-row">
+                    <div>
+                      <div className="dw-settings-row-title">关闭窗口时最小化到托盘</div>
+                      <div className="dw-settings-row-sub">点击右上角关闭后驻留系统托盘以保持定时提醒</div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.closeToTray}
+                      disabled={savingSettings}
+                      onClick={() => onUpdateSetting("closeToTray", !settings.closeToTray)}
+                      className={`sw-track${settings.closeToTray ? " on" : ""}`}
                     >
                       <div className="sw-thumb" />
                     </button>
                   </div>
                 </div>
+              </section>
 
-                {floatingState.visible && (
-                  <>
-                    <div className="dw-settings-row">
-                      <div>
-                        <div className="dw-settings-row-title">启动今序时自动显示桌面浮窗</div>
-                        <div className="dw-settings-row-sub">配合开机启动，登录后直接呈现桌面轻单或月历</div>
+              {/* 8. Local MCP Server */}
+              <section
+                ref={(el) => {
+                  sectionRefs.current.mcp = el;
+                }}
+                id="dw-settings-section-mcp"
+                data-settings-section="mcp"
+                aria-labelledby="dw-settings-heading-mcp"
+                className={`dw-settings-section${pulsedSection === "mcp" ? " is-target-pulse" : ""}`}
+              >
+                <McpSettingsCard
+                  headingId="dw-settings-heading-mcp"
+                  onStatusChange={setMcpStatus}
+                  onNotify={onNotify}
+                />
+              </section>
+
+              {/* 9. About & App Updates */}
+              <section
+                ref={(el) => {
+                  sectionRefs.current.about = el;
+                }}
+                id="dw-settings-section-about"
+                data-settings-section="about"
+                aria-labelledby="dw-settings-heading-about"
+                className={`dw-settings-section${pulsedSection === "about" ? " is-target-pulse" : ""}`}
+              >
+                <div className="dw-settings-card dw-about-card">
+                  <div className="dw-about-hero">
+                    <div className="dw-about-brand">
+                      <div className="dw-about-logo">
+                        <Logo />
                       </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={floatingState.launchOnStart}
-                        onClick={async () => {
-                          try {
-                            const next = await setFloatingLaunchOnStart(!floatingState.launchOnStart);
-                            onFloatingStateChange(next);
-                            onNotify(next.launchOnStart ? "已开启启动时自动显示桌面浮窗" : "已关闭启动时自动显示桌面浮窗");
-                          } catch (err) {
-                            onNotify(`保存设置失败：${String(err)}`, true);
-                          }
-                        }}
-                        className={`sw-track${floatingState.launchOnStart ? " on" : ""}`}
-                      >
-                        <div className="sw-thumb" />
-                      </button>
-                    </div>
-
-                    <div className="dw-settings-row">
-                      <div>
-                        <div className="dw-settings-row-title">浮窗视图形态</div>
-                        <div className="dw-settings-row-sub">也可在浮窗顶部或系统托盘菜单随时切换</div>
-                      </div>
-                      <FluentSelect<FloatingView>
-                        ariaLabel="浮窗视图形态"
-                        style={{ width: 176 }}
-                        value={floatingState.view}
-                        onChange={async (v) => {
-                          try {
-                            const next = await setFloatingView(v);
-                            onFloatingStateChange(next);
-                          } catch (err) {
-                            onNotify(`切换形态失败：${String(err)}`, true);
-                          }
-                        }}
-                        options={[
-                          { value: "today", label: "今日轻单" },
-                          { value: "month-compact", label: "紧凑月历" },
-                          { value: "month-board", label: "桌面大月历" },
-                          { value: "capsule", label: "悬浮胶囊" },
-                        ]}
-                      />
-                    </div>
-
-                    <div className="dw-settings-row">
-                      <div>
-                        <div className="dw-settings-row-title">浮窗外观模式</div>
-                        <div className="dw-settings-row-sub">独立设置桌面浮窗玻璃外观，或自动跟随主应用深浅模式</div>
-                      </div>
-                      <FluentSelect<FloatingTheme>
-                        ariaLabel="浮窗外观模式"
-                        style={{ width: 176 }}
-                        value={floatingState.theme}
-                        onChange={async (v) => {
-                          try {
-                            const next = await setFloatingTheme(v);
-                            onFloatingStateChange(next);
-                            onNotify(
-                              v === "follow_main"
-                                ? "桌面浮窗已设为跟随主应用外观"
-                                : v === "dark"
-                                  ? "桌面浮窗已切换为暗色模式"
-                                  : "桌面浮窗已切换为浅色模式",
-                            );
-                          } catch (err) {
-                            onNotify(`切换浮窗外观模式失败：${String(err)}`, true);
-                          }
-                        }}
-                        options={[
-                          { value: "follow_main", label: "跟随主应用" },
-                          { value: "light", label: "浅色模式" },
-                          { value: "dark", label: "暗色模式" },
-                        ]}
-                      />
-                    </div>
-
-                    <div className="dw-settings-row">
-                      <div>
-                        <div className="dw-settings-row-title">显示层级</div>
-                        <div className="dw-settings-row-sub">置顶悬浮压在窗口上方；贴靠桌面留在壁纸层且 Win+D 保留</div>
-                      </div>
-                      <FluentSelect<FloatingLayer>
-                        ariaLabel="显示层级"
-                        style={{ width: 176 }}
-                        value={floatingState.layer}
-                        onChange={async (v) => {
-                          try {
-                            const next = await setFloatingLayer(v);
-                            onFloatingStateChange(next);
-                            onNotify(v === "desktop" ? "浮窗已切换为贴靠桌面层" : "浮窗已切换为置顶悬浮");
-                          } catch (err) {
-                            onNotify(`切换层级失败：${String(err)}`, true);
-                          }
-                        }}
-                        options={[
-                          { value: "top", label: "置顶悬浮" },
-                          { value: "desktop", label: "贴靠桌面" },
-                        ]}
-                      />
-                    </div>
-
-                    <div className="dw-settings-row">
-                      <div>
-                        <div className="dw-settings-row-title">边缘吸附与自动收起</div>
-                        <div className="dw-settings-row-sub">
-                          拖至屏幕左、右或顶部外边缘自动吸附；置顶悬浮与贴靠桌面均支持自动收起为细条，鼠标靠边平滑展开
+                      <div className="dw-about-identity">
+                        <div className="dw-about-name-row">
+                          <h3 id="dw-settings-heading-about" className="dw-about-name">
+                            今序<CopySeparator /><span lang="en">Dayweave</span>
+                          </h3>
+                          <span className="dw-about-version font-mono tabular-nums">
+                            {appUpdate.info?.version
+                              ? appUpdate.info.version.startsWith("v")
+                                ? appUpdate.info.version
+                                : `v${appUpdate.info.version}`
+                              : "—"}
+                          </span>
+                        </div>
+                        <div className="dw-about-meta">
+                          <span>让今天，井然有序</span>
+                          <CopySeparator />
+                          <span>
+                            本机数据 <code className="dw-about-db font-mono">dayweave.sqlite3</code>
+                          </span>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={floatingState.edgeSnap}
-                        onClick={async () => {
-                          try {
-                            const next = await setFloatingEdgeSnap(!floatingState.edgeSnap);
-                            onFloatingStateChange(next);
-                            onNotify(next.edgeSnap ? "已开启悬浮框边缘吸附与自动收起" : "已关闭悬浮框边缘吸附与自动收起");
-                          } catch (err) {
-                            onNotify(`保存边缘吸附设置失败：${String(err)}`, true);
-                          }
-                        }}
-                        className={`sw-track${floatingState.edgeSnap ? " on" : ""}`}
-                      >
-                        <div className="sw-thumb" />
-                      </button>
                     </div>
 
-                    <FloatingShortcutSetting shortcut={floatingState.shortcut} onChange={onFloatingStateChange} onNotify={onNotify} />
-                  </>
-                )}
-              </div>
-            )}
-
-            {activeSection === "notifications" && (
-              /* 6. Desktop Reminders & System */
-              <div className="dw-settings-card">
-                <div className="dw-settings-card-title">提醒与系统</div>
-
-                <div className="dw-settings-row">
-                  <div>
-                    <div className="dw-settings-row-title">任务桌面通知</div>
-                    <div className="dw-settings-row-sub">
-                      关闭后不再弹出任务开始前、结束前及稍后提醒的 Windows 通知
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={settings.reminderEnabled}
-                    disabled={savingSettings}
-                    onClick={() => onUpdateSetting("reminderEnabled", !settings.reminderEnabled)}
-                    className={`sw-track${settings.reminderEnabled ? " on" : ""}`}
-                  >
-                    <div className="sw-thumb" />
-                  </button>
-                </div>
-
-                <div className="dw-settings-row" style={settings.reminderEnabled ? undefined : { opacity: 0.56 }}>
-                  <div>
-                    <div className="dw-settings-row-title">日程提前提醒</div>
-                    <div className="dw-settings-row-sub">
-                      {settings.reminderEnabled
-                        ? "已安排时间的普通任务、子任务和重复事项，都会在开始前和结束前触发 Windows 通知"
-                        : "已关闭任务桌面通知，重新开启后将恢复此提前时长"}
-                    </div>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <FluentSelect<number>
-                      ariaLabel="日程提前提醒"
-                      style={{ width: 156 }}
-                      value={settings.taskLeadMinutes}
-                      disabled={savingSettings || !settings.reminderEnabled}
-                      onChange={(v) => onUpdateSetting("taskLeadMinutes", v)}
-                      options={[
-                        { value: 5, label: "提前 5 分钟（推荐）" },
-                        { value: 10, label: "提前 10 分钟" },
-                        { value: 15, label: "提前 15 分钟" },
-                        { value: 30, label: "提前 30 分钟" },
-                        { value: 60, label: "提前 60 分钟" },
-                        ...([5, 10, 15, 30, 60].includes(settings.taskLeadMinutes)
-                          ? []
-                          : [{ value: settings.taskLeadMinutes, label: `提前 ${settings.taskLeadMinutes} 分钟` }]),
-                      ]}
-                    />
                     <button
                       type="button"
-                      className="dw-btn-ghost"
-                      disabled={!settings.reminderEnabled}
-                      onClick={() => void handleTestNotification()}
+                      className="dw-btn-ghost dw-about-github-btn"
+                      onClick={() => {
+                        void openProjectHomepage().catch(() => onNotify("无法打开 GitHub 项目主页，请稍后重试", true));
+                      }}
                     >
-                      测试通知
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.05 1.53 1.05.9 1.57 2.36 1.12 2.94.86.09-.67.35-1.12.64-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.3 9.3 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.27 10.27 0 0 0 22 12.26C22 6.58 17.52 2 12 2z" />
+                      </svg>
+                      <span>在 GitHub 查看</span>
+                      <svg className="dw-about-ext" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M7 17L17 7" />
+                        <path d="M9 7h8v8" />
+                      </svg>
                     </button>
                   </div>
-                </div>
 
-                <div className="dw-settings-row">
-                  <div>
-                    <div className="dw-settings-row-title">开机启动</div>
-                    <div className="dw-settings-row-sub">登录 Windows 后自动在后台运行</div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={autostart}
-                    onClick={() => void handleToggleAutostart()}
-                    className={`sw-track${autostart ? " on" : ""}`}
-                  >
-                    <div className="sw-thumb" />
-                  </button>
-                </div>
-
-                <div className="dw-settings-row">
-                  <div>
-                    <div className="dw-settings-row-title">关闭窗口时最小化到托盘</div>
-                    <div className="dw-settings-row-sub">点击右上角关闭后驻留系统托盘以保持定时提醒</div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={settings.closeToTray}
+                  <AppUpdateSettings
+                    update={appUpdate}
+                    autoCheck={settings.autoCheckAppUpdates}
                     disabled={savingSettings}
-                    onClick={() => onUpdateSetting("closeToTray", !settings.closeToTray)}
-                    className={`sw-track${settings.closeToTray ? " on" : ""}`}
-                  >
-                    <div className="sw-thumb" />
-                  </button>
+                    hasUnsavedWork={hasUnsavedWork}
+                    onUpdateSetting={onUpdateSetting}
+                  />
                 </div>
-              </div>
-            )}
-
-            {activeSection === "mcp" && (
-              /* 7. Local MCP Server */
-              <McpSettingsCard onNotify={onNotify} />
-            )}
-
-            {activeSection === "about" && (
-              /* 8. About & App Updates */
-              <div className="dw-settings-card dw-about-card">
-                <div className="dw-about-hero">
-                  <div className="dw-about-brand">
-                    <div className="dw-about-logo">
-                      <Logo />
-                    </div>
-                    <div className="dw-about-identity">
-                      <div className="dw-about-name-row">
-                        <h3 className="dw-about-name">
-                          今序<CopySeparator /><span lang="en">Dayweave</span>
-                        </h3>
-                        <span className="dw-about-version font-mono tabular-nums">
-                          {appUpdate.info?.version
-                            ? appUpdate.info.version.startsWith("v")
-                              ? appUpdate.info.version
-                              : `v${appUpdate.info.version}`
-                            : "—"}
-                        </span>
-                      </div>
-                      <div className="dw-about-meta">
-                        <span>让今天，井然有序</span>
-                        <CopySeparator />
-                        <span>
-                          本机数据 <code className="dw-about-db font-mono">dayweave.sqlite3</code>
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    className="dw-btn-ghost dw-about-github-btn"
-                    onClick={() => {
-                      void openProjectHomepage().catch(() => onNotify("无法打开 GitHub 项目主页，请稍后重试", true));
-                    }}
-                  >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                      <path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.05 1.53 1.05.9 1.57 2.36 1.12 2.94.86.09-.67.35-1.12.64-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.3 9.3 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.27 10.27 0 0 0 22 12.26C22 6.58 17.52 2 12 2z" />
-                    </svg>
-                    <span>在 GitHub 查看</span>
-                    <svg className="dw-about-ext" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M7 17L17 7" />
-                      <path d="M9 7h8v8" />
-                    </svg>
-                  </button>
-                </div>
-
-                <AppUpdateSettings
-                  update={appUpdate}
-                  autoCheck={settings.autoCheckAppUpdates}
-                  disabled={savingSettings}
-                  hasUnsavedWork={hasUnsavedWork}
-                  onUpdateSetting={onUpdateSetting}
-                />
-              </div>
-            )}
+              </section>
+            </div>
           </div>
+
+          {/* Right-edge floating section dots + hover preview card */}
+          <aside
+            ref={minimapRef}
+            className="dw-settings-minimap"
+            aria-label="设置快捷定位节点"
+            onMouseLeave={scheduleHideDotPreview}
+          >
+            <div className="dw-settings-minimap-dots">
+              {SETTINGS_SECTIONS.map((item) => {
+                const isActive = activeSection === item.id;
+                const isHovered = hoveredDot === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    ref={(el) => {
+                      dotButtonRefs.current[item.id] = el;
+                    }}
+                    type="button"
+                    data-settings-dot={item.id}
+                    aria-label={`跳转到${item.label}`}
+                    aria-current={isActive ? "location" : undefined}
+                    onMouseEnter={() => showDotPreview(item.id)}
+                    onFocus={() => showDotPreview(item.id)}
+                    onBlur={scheduleHideDotPreview}
+                    onClick={() => jumpToSection(item.id)}
+                    className={`dw-settings-dot-btn${isActive ? " is-active" : ""}${isHovered ? " is-hovered" : ""}`}
+                  >
+                    <span className="dw-settings-dot" aria-hidden="true" />
+                  </button>
+                );
+              })}
+            </div>
+
+            {hoveredItem && (
+              <div
+                className="dw-settings-minimap-preview"
+                role="tooltip"
+                style={{ top: `${previewCenterY}px` }}
+              >
+                <div className="dw-settings-minimap-preview-head">
+                  <span className="dw-settings-minimap-preview-title">{hoveredItem.previewTitle}</span>
+                  <span className="dw-settings-minimap-preview-index tabular-nums">
+                    {hoveredIndex + 1} / {SETTINGS_SECTIONS.length}
+                  </span>
+                </div>
+                <div className="dw-settings-minimap-preview-rows">
+                  {sectionPreviewRows[hoveredItem.id].map((row) => (
+                    <div key={row.label} className="dw-settings-minimap-preview-row">
+                      <span className="dw-settings-minimap-preview-label">{row.label}</span>
+                      <span
+                        className={`dw-settings-minimap-preview-val${row.mono ? " font-mono" : ""} tabular-nums${row.tone ? ` is-${row.tone}` : ""}`}
+                      >
+                        {row.value}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </aside>
         </div>
       </div>
 

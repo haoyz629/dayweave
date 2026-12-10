@@ -160,7 +160,7 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
    ========================================================================= */
 .dw-fl-head {
   height: 42px;
-  padding: 0 8px 0 12px;
+  padding: 0 7px 0 12px;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
@@ -318,11 +318,17 @@ html.dw-floating-doc[data-theme="dark"] .dw-tooltip-sub {
   justify-self: end;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   flex-shrink: 0;
 }
 .dw-fl-tools .dw-fl-ico {
+  width: 21px;
+  height: 22px;
   opacity: var(--fl-tools-idle-opacity, 0.42);
+}
+.dw-fl-tools .dw-fl-ico svg {
+  width: 13.5px;
+  height: 13.5px;
 }
 .dw-fl-tools .dw-fl-ico.is-active,
 .dw-fl-root:hover .dw-fl-tools .dw-fl-ico,

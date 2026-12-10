@@ -34,6 +34,7 @@ import {
   onMainFocusRequest,
   onReminderActivated,
   onWorkspaceUpdated,
+  postponeRecurringOccurrence,
   purgeTask,
   rescheduleRecurringOccurrence,
   restoreRecurringRule,
@@ -44,6 +45,7 @@ import {
   softDeleteTask,
   syncMainWindowTheme,
   toggleRecurringRule,
+  undoPostponeRecurringOccurrence,
   updateRecurringRule,
   updateTask,
   setSubtaskDone,
@@ -1257,6 +1259,62 @@ export default function App() {
     [recurringRules, showToast],
   );
 
+  const postponingOccIdsRef = useRef<Set<string>>(new Set());
+
+  const handlePostponeOccurrence = useCallback(
+    async (occ: RecurringOccurrence) => {
+      if (occ.done || postponingOccIdsRef.current.has(occ.id)) return;
+      postponingOccIdsRef.current.add(occ.id);
+      try {
+        const res = await postponeRecurringOccurrence({
+          ruleId: occ.ruleId,
+          occurrenceDate: occ.occurrenceDate,
+        });
+        if (res.status === "blocked_duplicate") {
+          showToast(res.message ?? `${formatDateShortCn(res.targetDate)} 已有同一重复事项，无需推迟`);
+          return;
+        }
+        const createdTask = res.createdTask;
+        if (!createdTask) return;
+        setOccurrenceResult((prev) =>
+          !prev?.items
+            ? prev
+            : { ...prev, items: prev.items.filter((o) => o.id !== occ.id) },
+        );
+        setTasks((prev) => [createdTask, ...prev.filter((t) => t.id !== createdTask.id)]);
+        setInsightsOccVersion((v) => v + 1);
+        const timeSuffix =
+          createdTask.mode === "timeline"
+            ? ` ${fmtMinutes(createdTask.startMin)}–${fmtMinutes(createdTask.startMin + createdTask.duration)}`
+            : "（全天）";
+        showToast(
+          `已将「${occ.title}」推迟至 ${formatDateShortCn(res.targetDate)}${timeSuffix}`,
+          false,
+          async () => {
+            try {
+              await undoPostponeRecurringOccurrence({
+                ruleId: occ.ruleId,
+                occurrenceDate: occ.occurrenceDate,
+                taskId: createdTask.id,
+              });
+              setTasks((prev) => prev.filter((t) => t.id !== createdTask.id));
+              setOccurrenceRetry((n) => n + 1);
+              setInsightsOccVersion((v) => v + 1);
+              showToast("已撤销推迟安排");
+            } catch (err) {
+              showToast(`撤销推迟失败：${String(err)}`, true);
+            }
+          },
+        );
+      } catch (error) {
+        showToast(`推迟重复事项失败：${String(error)}`, true);
+      } finally {
+        postponingOccIdsRef.current.delete(occ.id);
+      }
+    },
+    [showToast],
+  );
+
   const handleSkipOccurrence = useCallback(
     async (occ: RecurringOccurrence) => {
       try {
@@ -1581,6 +1639,7 @@ export default function App() {
               onQuickScheduleSubtask={handleQuickScheduleSubtask}
               onLocateSubtaskSchedule={handleLocateSubtaskSchedule}
               onToggleOccurrenceDone={(occ) => void handleToggleOccurrenceDone(occ)}
+              onPostponeOccurrence={(occ) => void handlePostponeOccurrence(occ)}
               onSkipOccurrence={(occ) => void handleSkipOccurrence(occ)}
               onReturnToPool={handleReturnToPool}
               onQuickWeaveTask={handleQuickWeaveTask}
@@ -1649,6 +1708,7 @@ export default function App() {
                     onToggleSubtaskDone={handleToggleSubtaskDone}
                     onReorderSubtasks={handleReorderSubtasks}
                     onToggleOccurrenceDone={(occ) => void handleToggleOccurrenceDone(occ)}
+                    onPostponeOccurrence={(occ) => void handlePostponeOccurrence(occ)}
                     onSkipOccurrence={(occ) => void handleSkipOccurrence(occ)}
                     onReturnToPool={handleReturnToPool}
                     onMoveOrResizeTask={handleMoveOrResizeTask}

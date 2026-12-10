@@ -1,6 +1,7 @@
 (function () {
   try {
     if (window.__DAYWEAVE_FLOATING_WINDOW__ || window.location.search.indexOf("window=floating") !== -1) {
+      document.documentElement.classList.add("dw-floating-doc");
       return;
     }
     var raw = window.localStorage.getItem("dayweave.theme_boot");

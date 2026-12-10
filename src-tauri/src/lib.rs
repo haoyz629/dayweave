@@ -21,9 +21,10 @@ use std::{
 };
 
 use database::{
-    Database, DraftDto, DraftInput, RecurringOccurrenceDto, RecurringOccurrenceStateInput,
-    RecurringRuleDto, RecurringRuleInput, RescheduleRecurringOccurrenceInput,
-    RescheduleRecurringResultDto, SubtaskSchedule, TagDto, TaskBlockNotificationDto, TaskDto, TaskInput,
+    Database, DraftDto, DraftInput, PostponeRecurringOccurrenceInput, PostponeRecurringResultDto,
+    RecurringOccurrenceDto, RecurringOccurrenceStateInput, RecurringRuleDto, RecurringRuleInput,
+    RescheduleRecurringOccurrenceInput, RescheduleRecurringResultDto, SubtaskSchedule, TagDto,
+    TaskBlockNotificationDto, TaskDto, TaskInput, UndoPostponeRecurringOccurrenceInput,
     WorkspaceSnapshotDto,
 };
 use floating_window::FloatingStateDto;
@@ -314,6 +315,28 @@ fn reschedule_recurring_occurrence(
     input: RescheduleRecurringOccurrenceInput,
 ) -> Result<RescheduleRecurringResultDto, String> {
     with_database_emit(&app, &state, |db| db.reschedule_recurring_occurrence(input))
+}
+
+#[tauri::command]
+fn postpone_recurring_occurrence(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: PostponeRecurringOccurrenceInput,
+) -> Result<PostponeRecurringResultDto, String> {
+    let result = with_database(&state, |db| db.postpone_recurring_occurrence(input))?;
+    if result.status == "postponed" {
+        let _ = app.emit("workspace-updated", ());
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+fn undo_postpone_recurring_occurrence(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: UndoPostponeRecurringOccurrenceInput,
+) -> Result<RecurringOccurrenceDto, String> {
+    with_database_emit(&app, &state, |db| db.undo_postpone_recurring_occurrence(input))
 }
 
 // ---- Local MCP Server ----
@@ -1297,6 +1320,8 @@ pub fn run() {
             list_recurring_occurrences_range,
             set_recurring_occurrence_state,
             reschedule_recurring_occurrence,
+            postpone_recurring_occurrence,
+            undo_postpone_recurring_occurrence,
             get_mcp_status,
             set_mcp_enabled,
             set_mcp_port,

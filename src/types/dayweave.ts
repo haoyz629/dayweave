@@ -178,6 +178,25 @@ export interface RescheduleRecurringResult {
   occurrence: RecurringOccurrence;
 }
 
+export interface PostponeRecurringOccurrenceInput {
+  ruleId: string;
+  occurrenceDate: string;
+}
+
+export interface UndoPostponeRecurringOccurrenceInput {
+  ruleId: string;
+  occurrenceDate: string;
+  taskId: string;
+}
+
+export interface PostponeRecurringResult {
+  status: "postponed" | "blocked_duplicate";
+  targetDate: string;
+  message: string | null;
+  occurrence: RecurringOccurrence | null;
+  createdTask: Task | null;
+}
+
 export interface AppSettings {
   themeMode: ThemeMode;
   showLunar: boolean;

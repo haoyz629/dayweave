@@ -80,9 +80,12 @@ export interface ScrollOnlyViewSnapshot {
 
 export type SettingsSection =
   | "appearance"
-  | "schedule"
+  | "holidays"
+  | "tags"
+  | "timeline"
   | "floating"
   | "notifications"
+  | "system"
   | "mcp"
   | "about";
 

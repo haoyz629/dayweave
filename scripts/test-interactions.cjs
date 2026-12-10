@@ -1257,7 +1257,7 @@ async function run() {
       await type('send #workshop');
       await press('Enter');
       await wait('audit.snap.tasks.some(t=>t.title==="send" && t.tagId==="shop" && t.mode==="flex")');
-      await click('.dw-settings-nav-item[data-settings-section="schedule"]');
+      await click('.dw-settings-nav-item[data-settings-section="tags"]');
       await wait('document.querySelector(".dw-tag-mgmt-row")');
       await js(()=>[...document.querySelectorAll('.dw-settings-card span')].find(el=>el.textContent==='#work').parentElement.parentElement.querySelector('button').click());
       await wait('!!document.querySelector("dialog.dw-modal[open]")');
@@ -1534,11 +1534,16 @@ async function run() {
         const titleBtn = document.querySelector('.dw-fl-title-btn');
         const sw = document.querySelector('.dw-fl-view-switch');
         const tools = document.querySelector('.dw-fl-tools');
+        const head = document.querySelector('.dw-fl-head');
+        const openMainBtn = document.querySelector('.dw-fl-tools .dw-fl-ico.is-open-main');
         const lockBtn = document.querySelector('.dw-fl-tools .dw-fl-ico.is-lock');
         return {
           truncated: title.scrollWidth > title.clientWidth,
           gapTitleToSwitch: sw.getBoundingClientRect().left - titleBtn.getBoundingClientRect().right,
           gapSwitchToTools: tools.getBoundingClientRect().left - sw.getBoundingClientRect().right,
+          toolsInsideHead: tools.getBoundingClientRect().right <= head.getBoundingClientRect().right + 0.5,
+          toolOrder: [...tools.querySelectorAll('.dw-fl-ico')].map((b) => b.getAttribute('aria-label')),
+          openMainPresent: Boolean(openMainBtn),
           lockPresent: Boolean(lockBtn),
           lockPressed: lockBtn?.getAttribute('aria-pressed'),
           leftLockBadge: Boolean(document.querySelector('.dw-fl-head-meta .dw-fl-lock-badge')),
@@ -1546,6 +1551,9 @@ async function run() {
       });
       assert.equal(headerMetrics.truncated, false, 'floating header date must not be truncated at 332px');
       assert.ok(headerMetrics.gapTitleToSwitch >= 4 && headerMetrics.gapSwitchToTools >= 4, 'floating header columns must not overlap');
+      assert.equal(headerMetrics.toolsInsideHead, true, 'floating header tools must stay inside 332px header');
+      assert.deepEqual(headerMetrics.toolOrder, ['锁定浮窗位置', '通透度与浮窗偏好', '打开主应用', '收起为精简悬浮条', '隐藏桌面浮窗']);
+      assert.equal(headerMetrics.openMainPresent, true, 'floating header must include quick open-main icon');
       assert.equal(headerMetrics.lockPresent, true, 'floating lock icon must always be visible when unlocked');
       assert.equal(headerMetrics.lockPressed, 'false');
       assert.equal(headerMetrics.leftLockBadge, false, 'lock badge must not crowd the left date slot');
@@ -1562,17 +1570,19 @@ async function run() {
       await press('m',2);
       assert.equal(await writes(openMain),0,'Ctrl+M must not open the main window from the floating window');
       assert.equal(await count('.dw-fl-title-btn[data-dw-tip-kbd]'),0);
-      await click('.dw-fl-title-btn');
+      await click('.dw-fl-tools .dw-fl-ico.is-open-main');
       assert.equal(await writes(openMain),1);
+      await click('.dw-fl-title-btn');
+      assert.equal(await writes(openMain),2);
       await js(() => document.querySelector('.dw-fl-head').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})));
       assert.doesNotMatch(await evaluate('document.querySelector(".dw-fl-ctx-menu").innerText'),/Ctrl\+M/);
       await byText('.dw-fl-ctx-menu [role=menuitem]','打开今序主窗口');
-      assert.equal(await writes(openMain),2);
+      assert.equal(await writes(openMain),3);
       await click('[data-fl-popover-trigger]');
       assert.equal(await count('.dw-fl-popover [role=switch]'),3);
       assert.doesNotMatch(await evaluate('document.querySelector(".dw-fl-popover").innerText'),/Ctrl\+M|移开鼠标自动退回轻透|边缘吸附收起|移开自动收起|固定当前位置/);
       await click('.dw-fl-pop-footer button');
-      assert.equal(await writes(openMain),3);
+      assert.equal(await writes(openMain),4);
       assert.equal(await count('.dw-fl-popover'),0);
       await rpc('Emulation.setDeviceMetricsOverride',{width:960,height:640,deviceScaleFactor:1,mobile:false});
       assert.equal(await js(() => {
@@ -2003,31 +2013,70 @@ async function run() {
       await wait('document.querySelector(".dw-task-row")');
       const trashTarget = await setScroll('.dw-module-body', 240);
 
-      // 8) SettingsView: section switch + scroll + geometry across all sections
+      // 8) SettingsView: continuous 9-node layout + collapsible tree nav + right dot minimap + scroll-spy + keyboard + geometry
       await click('button[aria-label="设置"]');
-      await wait('document.querySelector(".dw-settings-nav") && document.querySelector(".dw-settings-stack")');
-      for (const sec of ['appearance', 'schedule', 'floating', 'notifications', 'mcp', 'about']) {
+      await wait('document.querySelector(".dw-settings-nav") && document.querySelector(".dw-settings-stack") && document.querySelector(".dw-settings-minimap")');
+      const allSections = ['appearance', 'holidays', 'tags', 'timeline', 'floating', 'notifications', 'system', 'mcp', 'about'];
+      assert.equal(
+        await evaluate('document.querySelectorAll(".dw-settings-section").length'),
+        allSections.length,
+        'all 9 settings sections must stay continuously mounted',
+      );
+      assert.equal(
+        await evaluate('document.querySelectorAll(".dw-settings-dot-btn").length'),
+        allSections.length,
+        'right-edge minimap must render 9 section dots',
+      );
+      for (const sec of allSections) {
         await click(`.dw-settings-nav-item[data-settings-section="${sec}"]`);
-        await wait(`document.querySelector('.dw-settings-nav-item[data-settings-section="${sec}"].is-active')`);
+        await wait(`document.querySelector('.dw-settings-nav-item[data-settings-section="${sec}"].is-active') && document.querySelector('.dw-settings-dot-btn[data-settings-dot="${sec}"].is-active')`);
         const geo = await js(() => {
           const content = document.querySelector('.dw-settings-content');
           const nav = document.querySelector('.dw-settings-nav');
+          const indicator = document.querySelector('.dw-settings-nav-indicator.is-ready');
           return {
             navW: nav.getBoundingClientRect().width,
             contentScrollW: content.scrollWidth,
             contentClientW: content.clientWidth,
+            hasIndicator: Boolean(indicator),
           };
         });
-        assert.ok(geo.navW >= 150 && geo.contentScrollW <= geo.contentClientW + 1, `settings section ${sec} overflowed: ${JSON.stringify(geo)}`);
+        assert.ok(geo.navW >= 150 && geo.hasIndicator && geo.contentScrollW <= geo.contentClientW + 1, `settings section ${sec} overflowed: ${JSON.stringify(geo)}`);
       }
-      await click('.dw-settings-nav-item[data-settings-section="schedule"]');
-      await wait('document.querySelector(".dw-settings-nav-item[data-settings-section=\\"schedule\\"].is-active")');
-      await js(() => document.querySelector('.dw-settings-nav-item[data-settings-section="schedule"]')?.focus());
-      await press('ArrowDown');
+      // Collapsible left nav group hides only sidebar items while keeping all 9 right-side sections visible
+      await click('.dw-settings-nav-group-btn[data-settings-group="schedule"]');
+      await wait('document.querySelector(".dw-settings-nav-group-btn[data-settings-group=\\"schedule\\"]")?.getAttribute("aria-expanded") === "false"');
+      assert.equal(await evaluate('document.querySelectorAll(".dw-settings-section").length'), allSections.length, 'collapsing sidebar group must not unmount settings sections');
+      await click('.dw-settings-nav-group-btn[data-settings-group="schedule"]');
+      await wait('document.querySelector(".dw-settings-nav-group-btn[data-settings-group=\\"schedule\\"]")?.getAttribute("aria-expanded") === "true"');
+      // Right-edge dot focus/hover preview card + click jump
+      await js(() => document.querySelector('.dw-settings-dot-btn[data-settings-dot="floating"]')?.focus());
+      await wait('document.querySelector(".dw-settings-minimap-preview-index")?.textContent?.trim() === "5 / 9"');
+      await click('.dw-settings-dot-btn[data-settings-dot="floating"]');
       await wait('document.querySelector(".dw-settings-nav-item[data-settings-section=\\"floating\\"].is-active")');
+      await js(() => document.querySelector('.dw-settings-dot-btn[data-settings-dot="floating"]')?.blur());
+
+      await click('.dw-settings-nav-item[data-settings-section="tags"]');
+      await wait('document.querySelector(".dw-settings-nav-item[data-settings-section=\\"tags\\"].is-active")');
+      await js(() => document.querySelector('.dw-settings-nav-item[data-settings-section="tags"]')?.focus());
+      await press('ArrowDown');
+      await wait('document.querySelector(".dw-settings-nav-item[data-settings-section=\\"timeline\\"].is-active")');
       await press('ArrowUp');
-      await wait('document.querySelector(".dw-settings-nav-item[data-settings-section=\\"schedule\\"].is-active")');
-      const settingsTarget = await setScroll('.dw-module-body', 240);
+      await wait('document.querySelector(".dw-settings-nav-item[data-settings-section=\\"tags\\"].is-active")');
+      // Manual scroll-spy must sync active nav node when scrolling without clicking
+      await js(() => {
+        const el = document.querySelector('.dw-module-body');
+        el.dispatchEvent(new WheelEvent('wheel', { deltaY: 120 }));
+        el.scrollTop = el.scrollHeight;
+      });
+      await wait('document.querySelector(".dw-settings-nav-item[data-settings-section=\\"about\\"].is-active")');
+      const timelineOffset = await js(() => {
+        const c = document.querySelector('.dw-module-body');
+        const sec = document.querySelector('.dw-settings-section[data-settings-section="timeline"]');
+        return Math.round(c.scrollTop + (sec.getBoundingClientRect().top - c.getBoundingClientRect().top) - 16);
+      });
+      const settingsTarget = await setScroll('.dw-module-body', timelineOffset);
+      await wait('document.querySelector(".dw-settings-nav-item[data-settings-section=\\"timeline\\"].is-active")');
 
       // 9) Direct re-entries across all modules via IconRail must restore each page's previous position & filters
       await click('button[aria-label="全部任务管理"]');
@@ -2047,7 +2096,7 @@ async function run() {
 
       await click('button[aria-label="设置"]');
       await wait('document.querySelector(".dw-settings-stack")');
-      assert.ok(await evaluate('Boolean(document.querySelector(\'.dw-settings-nav-item[data-settings-section="schedule"].is-active\'))'), '设置 must restore active section');
+      assert.ok(await evaluate('Boolean(document.querySelector(\'.dw-settings-nav-item[data-settings-section="timeline"].is-active\'))'), '设置 must restore active section');
       assertScrollNear(await getScroll('.dw-module-body'), settingsTarget, '设置 must restore scrollTop');
 
       // 10) Workbench Month view & History Back/Forward across dates in Day view

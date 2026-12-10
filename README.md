@@ -1,8 +1,8 @@
 <div align="center">
   <img src="src-tauri/icons/dayweave.svg" alt="今序图标" width="76" />
   <h1>今序 · Dayweave</h1>
-  <p><strong>面向 Windows 的本地任务与日程工作台</strong><br />离线可用 · 无需账号 · 本地 SQLite · 浅色 / 暗色双主题</p>
-  <p><strong><a href="https://github.com/haoyz629/dayweave/releases">下载 Windows 安装包</a></strong> · <a href="#核心功能">核心功能</a> · <a href="#本地运行">本地运行</a></p>
+  <p><strong>面向 Windows 的本地任务与日程工作台</strong><br />离线可用 · 无需账号 · 本地 SQLite · 本地 MCP · 浅色 / 暗色双主题</p>
+  <p><strong><a href="https://github.com/haoyz629/dayweave/releases">下载 Windows 安装包</a></strong> · <a href="#核心功能">核心功能</a> · <a href="#本地-mcp-服务">本地 MCP</a> · <a href="#本地运行">本地运行</a></p>
   <p>版本 <strong>0.2.12</strong> · Windows 10 / 11（64 位） · <a href="LICENSE">MIT License</a></p>
 </div>
 
@@ -38,6 +38,11 @@
 - 支持 Windows 原生开始前 / 结束前提醒、草稿箱、30 天回收站、短时撤销及应用内签名更新（GitHub / Gitee）。
 
 ![月视图](docs/assets/preview-month-view.png)
+
+### 本地 MCP 服务
+- **本机直连 AI Agent**：内置本地 Streamable HTTP 服务（默认 `http://127.0.0.1:38471/mcp`），支持接入 Claude Code、Codex、Cursor、Antigravity 等本地客户端。
+- **完整任务读写**：支持上下文与标签查询、任务单条 / 批量增删改与回收站恢复、子任务勾选与排期、重复事项状态更新与顺延，写入实时同步至主窗口与桌面浮窗。
+- **默认关闭与本机鉴权**：随应用启停、仅监听 `127.0.0.1` 并强制 Bearer Token 校验，可在「偏好设置 → 本地 MCP」一键开启、修改端口、重置令牌并复制接入配置 JSON。
 
 ## 本地运行
 

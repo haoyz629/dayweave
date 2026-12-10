@@ -11,6 +11,8 @@ import type {
   FloatingTheme,
   FloatingView,
   McpStatus,
+  PostponeRecurringOccurrenceInput,
+  PostponeRecurringResult,
   RecurringOccurrence,
   RecurringOccurrenceStateInput,
   RecurringRule,
@@ -24,6 +26,7 @@ import type {
   TaskInput,
   Subtask,
   SubtaskSchedule,
+  UndoPostponeRecurringOccurrenceInput,
   WorkspaceSnapshot,
 } from "./types/dayweave";
 import { DEFAULT_FLOATING_STATE } from "./types/dayweave";
@@ -882,6 +885,105 @@ export async function rescheduleRecurringOccurrence(
     recurringRules: s.recurringRules,
     occurrence,
   };
+}
+
+export async function postponeRecurringOccurrence(
+  input: PostponeRecurringOccurrenceInput,
+): Promise<PostponeRecurringResult> {
+  if (isDesktopRuntime()) {
+    return invokeDesktop<PostponeRecurringResult>("postpone_recurring_occurrence", { input });
+  }
+  const s = readDevStore();
+  const targetDate = shiftDate(input.occurrenceDate, 1);
+  const rule = s.recurringRules.find((r) => r.id === input.ruleId && r.active);
+  if (!rule) throw new Error("原重复规则已暂停或归档，无法推迟");
+
+  const sourceKey = `ro:${input.ruleId}:${input.occurrenceDate}`;
+  let record = s.occurrenceRecords[sourceKey];
+  if (!record) {
+    if (!devRuleOccursOn(rule, input.occurrenceDate)) {
+      throw new Error("指定日期没有可推迟的重复事项");
+    }
+    record = {
+      occurrence: devOccurrenceFromRule(rule, input.occurrenceDate),
+      overrideStartMin: null,
+      overrideDuration: null,
+    };
+  }
+  if (record.occurrence.done) throw new Error("已完成的重复事项无需推迟");
+  if (record.occurrence.skipped) throw new Error("该重复事项已从当日移除");
+
+  const targetKey = `ro:${input.ruleId}:${targetDate}`;
+  const targetRecord = s.occurrenceRecords[targetKey];
+  const hasTargetOccurrence = targetRecord ? !targetRecord.occurrence.skipped : devRuleOccursOn(rule, targetDate);
+  if (hasTargetOccurrence) {
+    const parts = parseDateParts(targetDate);
+    return {
+      status: "blocked_duplicate",
+      targetDate,
+      message: `${parts.month}月${parts.day}日已有同一重复事项，无需推迟`,
+      occurrence: null,
+      createdTask: null,
+    };
+  }
+
+  const resolved = resolveDevOccurrence(record);
+  const now = new Date().toISOString();
+  record.occurrence.skipped = true;
+  s.occurrenceRecords[sourceKey] = record;
+
+  const isTimeline = resolved.mode === "timeline";
+  const createdTask: Task = {
+    id: `t-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    title: resolved.title,
+    note: resolved.note,
+    mode: isTimeline ? "timeline" : "flex",
+    tagId: resolved.tagId,
+    priority: resolved.priority,
+    done: false,
+    date: targetDate,
+    startMin: isTimeline ? (resolved.startMin ?? 9 * 60 + 30) : 9 * 60 + 30,
+    duration: resolved.duration,
+    dateStart: targetDate,
+    dateEnd: targetDate,
+    subtasks: [],
+    deletedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  s.tasks.unshift(createdTask);
+  writeDevStore(s);
+
+  return {
+    status: "postponed",
+    targetDate,
+    message: null,
+    occurrence: resolveDevOccurrence(record),
+    createdTask,
+  };
+}
+
+export async function undoPostponeRecurringOccurrence(
+  input: UndoPostponeRecurringOccurrenceInput,
+): Promise<RecurringOccurrence> {
+  if (isDesktopRuntime()) {
+    return invokeDesktop<RecurringOccurrence>("undo_postpone_recurring_occurrence", { input });
+  }
+  const s = readDevStore();
+  const key = `ro:${input.ruleId}:${input.occurrenceDate}`;
+  const record = s.occurrenceRecords[key];
+  if (!record) throw new Error("找不到可撤销的重复事项记录");
+  record.occurrence.skipped = false;
+  const hasOverrides = record.overrideStartMin !== null || record.overrideDuration !== null;
+  const ruleIsActive = s.recurringRules.some((r) => r.id === input.ruleId && r.active);
+  if (!record.occurrence.done && !record.occurrence.skipped && (!hasOverrides || !ruleIsActive)) {
+    delete s.occurrenceRecords[key];
+  } else {
+    s.occurrenceRecords[key] = record;
+  }
+  s.tasks = s.tasks.filter((t) => t.id !== input.taskId);
+  writeDevStore(s);
+  return resolveDevOccurrence(record);
 }
 
 export async function setUiSetting(key: string, value: string): Promise<void> {

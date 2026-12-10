@@ -3,6 +3,8 @@ import { getMcpStatus, regenerateMcpToken, setMcpEnabled, setMcpPort } from "../
 import type { McpStatus } from "../types/dayweave";
 
 interface McpSettingsCardProps {
+  headingId?: string;
+  onStatusChange?: (status: McpStatus | null) => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
@@ -47,7 +49,7 @@ async function copyToClipboard(text: string): Promise<void> {
   }
 }
 
-export function McpSettingsCard({ onNotify }: McpSettingsCardProps) {
+export function McpSettingsCard({ headingId, onStatusChange, onNotify }: McpSettingsCardProps) {
   const [status, setStatus] = useState<McpStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -55,6 +57,10 @@ export function McpSettingsCard({ onNotify }: McpSettingsCardProps) {
   const [showToken, setShowToken] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const resetDialogRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    onStatusChange?.(status);
+  }, [status, onStatusChange]);
 
   useEffect(() => {
     let active = true;
@@ -183,7 +189,7 @@ export function McpSettingsCard({ onNotify }: McpSettingsCardProps) {
   return (
     <div className="dw-settings-card">
       <div className="dw-mcp-card-head">
-        <div className="dw-settings-card-title">本地 MCP 服务</div>
+        <div id={headingId} className="dw-settings-card-title">本地 MCP 服务</div>
         <span className={`dw-mcp-status-pill is-${tone} font-mono tabular-nums`} role="status">
           <span className="dw-mcp-status-dot" aria-hidden="true" />
           <span>{statusLabel}</span>

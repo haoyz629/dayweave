@@ -196,7 +196,8 @@ fn http_security_guards_and_protocol_handshake() {
         .await;
         assert_eq!(status, 200);
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 15);
+        assert_eq!(tools.len(), 16);
+        assert!(tools.iter().any(|t| t["name"] == "postpone_recurring_occurrence"));
 
         // 9. Token rotation invalidates old token immediately
         let next_token = generate_token();
@@ -230,7 +231,7 @@ fn end_to_end_task_crud_batch_subtasks_recurring_and_tags() {
     rt.block_on(async {
         let (backend, emits) = test_backend();
         // Seed one recurring rule for occurrence queries and check-offs
-        let rule_id = backend
+        let (rule_id, weekly_rule_id) = backend
             .with_db_mut(|db| {
                 let rule = db.create_recurring_rule(RecurringRuleInput {
                     title: "每日站会".into(),
@@ -247,9 +248,24 @@ fn end_to_end_task_crud_batch_subtasks_recurring_and_tags() {
                     ends_on: None,
                     active: true,
                 })?;
-                Ok(rule.id)
+                let weekly = db.create_recurring_rule(RecurringRuleInput {
+                    title: "每周复盘".into(),
+                    note: "核对目标".into(),
+                    tag_id: String::new(),
+                    priority: "P1".into(),
+                    frequency: "weekly".into(),
+                    weekdays: vec![4], // Thursday 2026-12-10
+                    month_day: None,
+                    mode: "timeline".into(),
+                    start_min: Some(15 * 60),
+                    duration: 60,
+                    starts_on: "2026-12-01".into(),
+                    ends_on: None,
+                    active: true,
+                })?;
+                Ok((rule.id, weekly.id))
             })
-            .expect("seed rule");
+            .expect("seed rules");
 
         let token_str = generate_token();
         let token = Arc::new(RwLock::new(token_str.clone()));
@@ -485,6 +501,48 @@ fn end_to_end_task_crud_batch_subtasks_recurring_and_tags() {
         .await;
         assert_eq!(occ_done["result"]["isError"], false);
         assert_eq!(occ_done["result"]["structuredContent"]["occurrence"]["done"], true);
+
+        // 6b. Postpone recurring occurrence: daily rule is lightweight-blocked on next day; weekly rule postpones cleanly
+        let (_, blocked_postpone) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 191,
+                "method": "tools/call",
+                "params": {
+                    "name": "postpone_recurring_occurrence",
+                    "arguments": { "ruleId": rule_id, "occurrenceDate": "2026-12-10" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(blocked_postpone["result"]["isError"], false);
+        assert_eq!(blocked_postpone["result"]["structuredContent"]["status"], "blocked_duplicate");
+        assert_eq!(blocked_postpone["result"]["structuredContent"]["targetDate"], "2026-12-11");
+        assert!(blocked_postpone["result"]["structuredContent"]["createdTask"].is_null());
+
+        let (_, postponed_res) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 192,
+                "method": "tools/call",
+                "params": {
+                    "name": "postpone_recurring_occurrence",
+                    "arguments": { "ruleId": weekly_rule_id, "occurrenceDate": "2026-12-10" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(postponed_res["result"]["isError"], false);
+        assert_eq!(postponed_res["result"]["structuredContent"]["status"], "postponed");
+        assert_eq!(postponed_res["result"]["structuredContent"]["targetDate"], "2026-12-11");
+        assert_eq!(postponed_res["result"]["structuredContent"]["occurrence"]["skipped"], true);
+        assert_eq!(postponed_res["result"]["structuredContent"]["createdTask"]["date"], "2026-12-11");
+        assert_eq!(postponed_res["result"]["structuredContent"]["createdTask"]["startTime"], "15:00");
+        assert_eq!(postponed_res["result"]["structuredContent"]["createdTask"]["duration"], 60);
 
         // 7. Soft delete + restore
         let (_, del_res) = post_rpc(

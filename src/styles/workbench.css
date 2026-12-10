@@ -406,6 +406,10 @@
 .dw-woven-item.has-hover-action:is(:focus-visible, :has(:focus-visible)) .dw-woven-head {
   padding-right: 26px;
 }
+.dw-woven-item.has-dual-hover-action:hover .dw-woven-head,
+.dw-woven-item.has-dual-hover-action:is(:focus-visible, :has(:focus-visible)) .dw-woven-head {
+  padding-right: 52px;
+}
 .dw-woven-item-title {
   flex: 1;
   min-width: 0;
@@ -485,6 +489,21 @@
   width: 22px;
   height: 22px;
   z-index: 3;
+}
+.dw-hover-action-group.dw-woven-hover-action,
+.dw-hover-action-group.dw-flex-hover-action,
+.dw-hover-action-group.dw-event-hover-action {
+  width: auto;
+  height: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+}
+.dw-hover-action-group .dw-return-pool-btn {
+  width: 22px;
+  height: 22px;
+  pointer-events: auto;
 }
 
 /* Pinned Flex / Multi-Day Section */
@@ -614,6 +633,10 @@
 .dw-flex-card.has-hover-action:hover .dw-flex-card-right,
 .dw-flex-card.has-hover-action:is(:focus-visible, :has(:focus-visible)) .dw-flex-card-right {
   padding-right: 26px;
+}
+.dw-flex-card.has-dual-hover-action:hover .dw-flex-card-right,
+.dw-flex-card.has-dual-hover-action:is(:focus-visible, :has(:focus-visible)) .dw-flex-card-right {
+  padding-right: 52px;
 }
 .dw-flex-hover-action {
   position: absolute;
@@ -1506,6 +1529,10 @@
 .dw-event-block:has(.dw-event-hover-action):hover .dw-event-head,
 .dw-event-block:has(.dw-event-hover-action):is(:focus-visible, :has(:focus-visible)) .dw-event-head {
   padding-right: 26px;
+}
+.dw-event-block:has(.dw-event-hover-action.is-dual):hover .dw-event-head,
+.dw-event-block:has(.dw-event-hover-action.is-dual):is(:focus-visible, :has(:focus-visible)) .dw-event-head {
+  padding-right: 52px;
 }
 .dw-event-left {
   display: flex;

@@ -2064,6 +2064,43 @@ export function FloatingApp() {
             </button>
             <button
               type="button"
+              className={`dw-fl-ico${popoverOpen ? " is-active" : ""}`}
+              data-fl-popover-trigger="1"
+              aria-label="通透度与浮窗偏好"
+              {...tip("通透度与浮窗偏好", { side: "bottom" })}
+              onClick={() => {
+                setCtxMenu(null);
+                setPopoverOpen((v) => !v);
+              }}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="dw-fl-ico is-open-main"
+              aria-label="打开主应用"
+              {...tip("打开主应用", { side: "bottom" })}
+              onClick={() => void handleOpenMain()}
+            >
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.45"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M9.5 2.75h3.75V6.5" />
+                <path d="M7.5 8.5 13.25 2.75" />
+                <path d="M12.25 9.25v2.5a1.5 1.5 0 0 1-1.5 1.5h-6.5a1.5 1.5 0 0 1-1.5-1.5v-6.5a1.5 1.5 0 0 1 1.5-1.5h2.5" />
+              </svg>
+            </button>
+            <button
+              type="button"
               className="dw-fl-ico"
               aria-label="收起为精简悬浮条"
               {...tip("收起为精简悬浮条", { side: "bottom" })}
@@ -2081,22 +2118,6 @@ export function FloatingApp() {
                 <path d="M3 3.75h10" strokeWidth="1.6" />
                 <path d="M8 12.75V6.75" />
                 <path d="M5 9.75 8 6.75l3 3" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              className={`dw-fl-ico${popoverOpen ? " is-active" : ""}`}
-              data-fl-popover-trigger="1"
-              aria-label="通透度与浮窗偏好"
-              {...tip("通透度与浮窗偏好", { side: "bottom" })}
-              onClick={() => {
-                setCtxMenu(null);
-                setPopoverOpen((v) => !v);
-              }}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                <circle cx="12" cy="12" r="3" />
-                <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
               </svg>
             </button>
             <button

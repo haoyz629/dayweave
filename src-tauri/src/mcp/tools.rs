@@ -5,8 +5,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 
 use crate::database::{
-    Database, RecurringOccurrenceDto, RecurringOccurrenceStateInput, RecurringRuleDto, SubtaskDto,
-    SubtaskInput, SubtaskSchedule, TagDto, TaskDto, TaskInput,
+    Database, PostponeRecurringOccurrenceInput, RecurringOccurrenceDto,
+    RecurringOccurrenceStateInput, RecurringRuleDto, SubtaskDto, SubtaskInput, SubtaskSchedule,
+    TagDto, TaskDto, TaskInput,
 };
 use crate::domain::{
     shanghai_now, shanghai_today_str, validate_date, Priority, ScheduleMode, MAX_DURATION_MINUTES,
@@ -35,6 +36,7 @@ const KNOWN_TOOLS: &[&str] = &[
     "set_subtask_schedule",
     "list_recurring_rules",
     "set_recurring_occurrence_state",
+    "postpone_recurring_occurrence",
     "create_tag",
 ];
 
@@ -541,6 +543,15 @@ struct SetRecurringOccurrenceStateArgs {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct PostponeRecurringOccurrenceArgs {
+    #[serde(alias = "rule_id")]
+    rule_id: String,
+    #[serde(alias = "occurrence_date")]
+    occurrence_date: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CreateTagArgs {
     name: String,
     #[serde(default)]
@@ -909,6 +920,11 @@ pub fn call_tool(
             let args: SetRecurringOccurrenceStateArgs = serde_json::from_value(arguments)
                 .map_err(|e| ToolCallError::InvalidInput(format!("参数错误：{e}")))?;
             tool_set_recurring_occurrence_state(backend, args)
+        }
+        "postpone_recurring_occurrence" => {
+            let args: PostponeRecurringOccurrenceArgs = serde_json::from_value(arguments)
+                .map_err(|e| ToolCallError::InvalidInput(format!("参数错误：{e}")))?;
+            tool_postpone_recurring_occurrence(backend, args)
         }
         "create_tag" => {
             let args: CreateTagArgs = serde_json::from_value(arguments)
@@ -1766,6 +1782,32 @@ fn tool_set_recurring_occurrence_state(
     })))
 }
 
+fn tool_postpone_recurring_occurrence(
+    backend: &McpBackend,
+    args: PostponeRecurringOccurrenceArgs,
+) -> Result<ToolSuccess, ToolCallError> {
+    let input = PostponeRecurringOccurrenceInput {
+        rule_id: args.rule_id,
+        occurrence_date: args.occurrence_date,
+    };
+    let (tags, result) = backend.with_db_mut(|db| {
+        let tags = db.list_tags()?;
+        let result = db.postpone_recurring_occurrence(input)?;
+        Ok((tags, result))
+    })?;
+    if result.status == "postponed" {
+        backend.emit_workspace_updated();
+    }
+    let tag_names = build_tag_name_map(&tags);
+    Ok(ok_json(json!({
+        "status": result.status,
+        "targetDate": result.target_date,
+        "message": result.message,
+        "occurrence": result.occurrence.as_ref().map(|o| format_occurrence(o, &tag_names)),
+        "createdTask": result.created_task.as_ref().map(|t| format_task(t, &tag_names)),
+    })))
+}
+
 fn tool_create_tag(
     backend: &McpBackend,
     args: CreateTagArgs,
@@ -2101,6 +2143,23 @@ pub fn list_tools() -> Value {
                 "readOnlyHint": false,
                 "destructiveHint": false,
                 "idempotentHint": true
+            }
+        },
+        {
+            "name": "postpone_recurring_occurrence",
+            "description": "将某一天未完成的重复事项推迟一天（次日）：当日标记为跳过，并在次日生成一条保留原时段/全天模式的一次性任务；若次日已有同一重复规则实例则轻量拦截不写入。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "ruleId": { "type": "string", "description": "重复规则 ID" },
+                    "occurrenceDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "发生日期 YYYY-MM-DD" }
+                },
+                "required": ["ruleId", "occurrenceDate"]
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false
             }
         },
         {

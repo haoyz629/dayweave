@@ -5,6 +5,8 @@ import { exportTextFile, listRecurringOccurrencesRange, revealExportedFile } fro
 import type { RecurringOccurrence, RecurringRule, Tag, Task } from "../types/dayweave";
 import { resolveTaskDotCss, TAG_COLOR_CSS, UNTAGGED_COLOR_CSS } from "../types/dayweave";
 import { calcDaySpan, fmtMinutes, shiftDate, weekdayNumMon1 } from "../utils/dateUtils";
+import { copyTextToClipboard } from "../utils/clipboard";
+import { CopyIcon } from "./CopyIcon";
 import {
   buildCurveBuckets,
   buildInsightsExportFilename,
@@ -110,50 +112,6 @@ function smoothSvgPath(points: [number, number][]): string {
     d += ` C ${cx} ${y0}, ${cx} ${y1}, ${x1} ${y1}`;
   }
   return d;
-}
-
-async function copyTextToClipboard(text: string): Promise<boolean> {
-  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fall through to execCommand fallback
-    }
-  }
-  const ta = document.createElement("textarea");
-  ta.value = text;
-  ta.setAttribute("readonly", "true");
-  ta.style.position = "fixed";
-  ta.style.top = "-9999px";
-  ta.style.left = "-9999px";
-  document.body.appendChild(ta);
-  ta.select();
-  let ok = false;
-  try {
-    ok = document.execCommand("copy");
-  } catch {
-    ok = false;
-  } finally {
-    ta.remove();
-  }
-  return ok;
-}
-
-function CopyIcon({ copied, size = 13 }: { copied: boolean; size?: number }) {
-  if (copied) {
-    return (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-      </svg>
-    );
-  }
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
-      <rect x="9" y="9" width="11" height="11" rx="2" />
-      <path strokeLinecap="round" strokeLinejoin="round" d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
-    </svg>
-  );
 }
 
 export function InsightsBoardView({

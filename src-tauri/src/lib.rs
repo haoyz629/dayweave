@@ -1211,6 +1211,7 @@ pub fn run() {
                 .app_name(legacy::AUTOSTART_NAME)
                 .build(),
         )
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1223,6 +1224,7 @@ pub fn run() {
             application.manage(AppState {
                 database: Arc::new(Mutex::new(database)),
             });
+            application.manage(database::backup::PendingBackup::default());
             application.manage(mcp::McpRuntime::new());
             reconcile_autostart_on_startup(application.handle());
             application.manage(floating_window::FloatingRuntime::new());
@@ -1309,6 +1311,10 @@ pub fn run() {
             get_holiday_calendar,
             check_holiday_updates,
             get_workspace_snapshot,
+            database::backup::export_workspace_backup,
+            database::backup::preview_workspace_backup,
+            database::backup::cancel_workspace_restore,
+            database::backup::restore_workspace_backup,
             create_tag,
             delete_tag,
             create_task,

@@ -10,6 +10,8 @@ import {
   parseTimeToMinutes,
 } from "../utils/dateUtils";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
+import { copyTextToClipboard } from "../utils/clipboard";
+import { CopyIcon } from "./CopyIcon";
 import { FluentDatePicker } from "./FluentDatePicker";
 import { FluentTimeField } from "./FluentTimeField";
 import { SortableSubtasks } from "./SortableSubtasks";
@@ -82,6 +84,8 @@ export function InspectorDrawer({
 }: InspectorDrawerProps) {
   const [newSubText, setNewSubText] = useState("");
   const [editingSubtask, setEditingSubtask] = useState<{ id: string; text: string } | null>(null);
+  const [noteCopied, setNoteCopied] = useState(false);
+  const noteCopyTimerRef = useRef<number | null>(null);
   const subtaskEditButtonRef = useRef<HTMLButtonElement>(null);
   const { pending, saving, save } = useSaveAttempt();
   const trashDialogRef = useRef<HTMLDialogElement>(null);
@@ -103,7 +107,18 @@ export function InspectorDrawer({
     setConfirmTrashOpen(false);
     setTrashFailed(false);
     setPendingConflictSave(null);
+    setNoteCopied(false);
+    if (noteCopyTimerRef.current) {
+      window.clearTimeout(noteCopyTimerRef.current);
+      noteCopyTimerRef.current = null;
+    }
   }, [task?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (noteCopyTimerRef.current) window.clearTimeout(noteCopyTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!pendingConflictSave) return;
@@ -132,6 +147,23 @@ export function InspectorDrawer({
     () => (task && draft ? hasTaskChanges(task, draft) : false),
     [task, draft],
   );
+
+  const handleCopyNote = useCallback(async () => {
+    const text = draft?.note.trim() ?? "";
+    if (!text) return;
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      setNoteCopied(true);
+      if (noteCopyTimerRef.current) window.clearTimeout(noteCopyTimerRef.current);
+      noteCopyTimerRef.current = window.setTimeout(() => {
+        setNoteCopied(false);
+        noteCopyTimerRef.current = null;
+      }, 1800);
+      onNotify("已复制备注");
+    } else {
+      onNotify("复制失败，请稍后重试", true);
+    }
+  }, [draft?.note, onNotify]);
 
   const handleSave = useCallback(async () => {
     if (!task || !draft || pending.current || !isDirty) return;
@@ -683,8 +715,24 @@ export function InspectorDrawer({
 
           {/* Notes */}
           <div>
-            <label className="dw-field-label">备注</label>
+            <div className="dw-field-label-row">
+              <label className="dw-field-label" htmlFor="dw-inspector-note" style={{ marginBottom: 0 }}>
+                备注
+              </label>
+              {draft.note.trim().length > 0 && (
+                <button
+                  type="button"
+                  className={`dw-drawer-note-copy-btn${noteCopied ? " is-copied" : ""}`}
+                  aria-label={noteCopied ? "已复制备注" : "复制备注"}
+                  onClick={() => void handleCopyNote()}
+                  {...tip(noteCopied ? "已复制备注" : "复制备注", { side: "left" })}
+                >
+                  <CopyIcon copied={noteCopied} size={13} />
+                </button>
+              )}
+            </div>
             <textarea
+              id="dw-inspector-note"
               rows={3}
               className="dw-textarea"
               style={{ width: "100%", padding: 10, resize: "vertical" }}

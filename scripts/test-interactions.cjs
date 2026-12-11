@@ -5,7 +5,7 @@ const {spawn} = require('node:child_process');
 const pause = ms => new Promise(r => setTimeout(r, ms));
 const dir = path.resolve('Temp/cache/dayweave-interactions');
 const mode = process.argv[2] || 'core';
-assert.ok(['core', 'calendar', 'trash', 'consistency', 'subtasks', 'updates', 'navigation', 'overdue'].includes(mode), `Unknown suite: ${mode}`);
+assert.ok(['core', 'calendar', 'trash', 'consistency', 'subtasks', 'updates', 'navigation', 'overdue', 'backup'].includes(mode), `Unknown suite: ${mode}`);
 fs.mkdirSync(dir, {recursive:true});
 const profile = fs.mkdtempSync(path.join(dir, `profile-${mode}-`));
 const browser = process.env.DAYWEAVE_TEST_CHROME || [process.env.ProgramFiles, process.env['ProgramFiles(x86)']]
@@ -166,6 +166,14 @@ function fixture(mode) {
     state.snap.archivedRecurringRules = Array.from({length: 16}, (_, i) => mkRule(`rule-z-${i}`, `Archived rule ${i+1}`, false));
     state.snap.trash = Array.from({length: 18}, (_, i) => ({...task, id:`trash-${i}`, title:`Deleted task ${i+1}`, deletedAt:day}));
   }
+  if (mode === 'backup') {
+    state.events = new Map();
+    state.emit = (event,payload) => {
+      for (const [id,name] of state.events) if (event === name) ls[id-1]({event,id,payload});
+    };
+    state.backup = {token:'verified-backup', fileName:`${'很长的文件名'.repeat(20)}.dayweave-backup`,
+      exportedAt:'2026-10-01T09:00:00+08:00', tasks:4, trash:2, drafts:1, recurringRules:3};
+  }
   window.__TAURI_INTERNALS__ = {metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}},transformCallback:cb=>ls.push(cb),unregisterCallback:()=>{},invoke:async(cmd,args)=>{
     calls.push({cmd,args:structuredClone(args)});
     if(state.fail.has(cmd)) throw 'audit injected SQLite write failure';
@@ -184,6 +192,15 @@ function fixture(mode) {
         state.floating.visible = args.visible;
         return structuredClone(state.floating);
       case 'get_workspace_snapshot': return structuredClone(state.snap);
+      case 'export_workspace_backup': return state.exportPath ?? null;
+      case 'preview_workspace_backup': return state.cancelPicker ? null : structuredClone(state.backup);
+      case 'cancel_workspace_restore': return null;
+      case 'restore_workspace_backup':
+        if (args.token !== state.backup.token) throw '无效预览';
+        state.snap.tasks = [{...task,id:'restored',title:'备份恢复后的任务'}];
+        state.emit('workspace-updated', 'restored');
+        return 'C:/fake/backups/恢复前.dayweave-backup';
+      case 'reveal_exported_file': return null;
       case 'get_floating_state':
         if (mode === 'subtasks') return (state.floating ??= {theme:'dark', view:'today', locked:false});
         return mode === 'consistency' ? structuredClone(state.floating) : null;
@@ -710,6 +727,81 @@ async function run() {
     const release=cmd=>js(c=>{audit.defer.delete(c);const [request]=audit.pending.splice(audit.pending.findIndex(p=>p.cmd===c),1);request.resolve();},cmd);
     const retryTwice=selector=>js(s=>{const form=document.querySelector(s);form.requestSubmit();form.requestSubmit();},selector);
     const count=selector=>js(s=>document.querySelectorAll(s).length,selector);
+    if (mode === 'backup') {
+      const section = '#dw-settings-section-data';
+      const read = () => byText(`${section} button`, '选择备份文件');
+      const exportFile = () => byText(`${section} button`, '导出备份');
+      const confirm = () => byText('dialog[open] button', '备份本机并替换');
+      await click('button[aria-label="设置"]');
+      await click('.dw-settings-nav-item[data-settings-section="data"]');
+      await wait('document.querySelector(\'.dw-settings-dot-btn[data-settings-dot="data"].is-active\')');
+      await js(() => { audit.cancelPicker = true; });
+      await read();
+      await wait(`!document.querySelector('${section} button[aria-describedby]').disabled`);
+      assert.equal(await count('dialog[open]'), 0);
+      assert.equal(await writes('restore_workspace_backup'), 0);
+      await js(() => { audit.cancelPicker = false; });
+      await fault('preview_workspace_backup',true);
+      await read();
+      await wait(`document.querySelector('${section} [role=alert]')?.textContent.includes('无法打开备份')`);
+      assert.equal(await writes('restore_workspace_backup'), 0);
+      await fault('preview_workspace_backup',false);
+      await exportFile();
+      await wait(`!document.querySelector('${section} button[aria-describedby]').disabled`);
+      assert.equal(await count(`${section} [role=status]`), 0);
+      await js(() => { audit.exportPath = 'C:/fake/今序导出.dayweave-backup'; });
+      await exportFile();
+      await wait(`document.querySelector('${section} [role=status]')?.textContent.includes('备份已导出')`);
+
+      const colors = [];
+      for (const theme of ['light', 'dark']) {
+        await js(t => { audit.snap.settings['ui.theme_mode'] = t; audit.emit('workspace-updated', null); }, theme);
+        await wait(`document.documentElement.dataset.theme === '${theme}'`);
+        await read();
+        await wait('document.querySelector("dialog[open]")?.textContent.includes("任务 4 项")');
+        assert.equal(await evaluate('document.activeElement.textContent.trim()'), '取消');
+        const geo = await js(sel => {
+          const d = document.querySelector('dialog[open]');
+          const box = d.getBoundingClientRect();
+          const card = document.querySelector(sel);
+          return { fits: box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight
+            && d.scrollWidth <= d.clientWidth + 1 && card.scrollWidth <= card.clientWidth + 1,
+            color: getComputedStyle(d).backgroundColor };
+        }, section);
+        assert.ok(geo.fits, `${theme} backup preview must fit at 960×640`);
+        colors.push(geo.color);
+        await press('Escape');
+        await wait('!document.querySelector("dialog[open]")');
+        await wait(`document.activeElement === document.querySelector('${section} button[aria-describedby]')`);
+        await wait(`audit.calls.filter(x=>x.cmd==='cancel_workspace_restore').length >= ${colors.length}`);
+      }
+      assert.notEqual(colors[0], colors[1], 'preview must follow the active theme');
+      assert.equal(await writes('restore_workspace_backup'), 0, 'preview and cancel must not restore');
+      assert.equal(await writes('cancel_workspace_restore'), 2);
+
+      await fault('restore_workspace_backup',true);
+      await read();
+      await wait('document.querySelector("dialog[open]")');
+      await confirm();
+      await wait(`document.querySelector('${section} [role=alert]')?.textContent.includes('当前数据未替换')`);
+      assert.equal(await evaluate('audit.snap.tasks[0].id'), 'audit-task');
+      await fault('restore_workspace_backup',false);
+      await read();
+      await wait('document.querySelector("dialog[open]")');
+      await defer('restore_workspace_backup');
+      await confirm();
+      await wait('document.querySelector("dialog[open]").getAttribute("aria-busy") === "true"');
+      await press('Escape');
+      assert.equal(await count('dialog[open] button:disabled'), 2);
+      await release('restore_workspace_backup');
+      await wait(`document.querySelector('${section} [role=status]')?.textContent.includes('恢复前.dayweave-backup')`);
+      await byText(`${section} button`, '打开文件位置');
+      assert.equal(await evaluate('audit.calls.findLast(x=>x.cmd==="reveal_exported_file").args.path'), 'C:/fake/backups/恢复前.dayweave-backup');
+      await click('button[aria-label="全部任务管理"]');
+      await wait('document.body.innerText.includes("备份恢复后的任务")');
+      assert.ok(!await evaluate('document.body.innerText.includes("Audit initial")'));
+      log('OFFLINE_BACKUP', {minWindowBothThemes:true, cancelDoesNotRestore:true, errorDoesNotReplace:true, busyProtectsDialog:true, restoredWorkspaceRefreshes:true});
+    }
     if (mode === 'overdue') {
       const query = selector => `document.querySelector(${JSON.stringify(selector)})`;
       const trigger = '.dw-overdue-trigger', pop = '.dw-overdue-popover', action = 'update_task_schedules';
@@ -2307,19 +2399,19 @@ async function run() {
       await wait('document.querySelector(".dw-task-row")');
       const trashTarget = await setScroll('.dw-module-body', 240);
 
-      // 8) SettingsView: continuous 9-node layout + collapsible tree nav + right dot minimap + scroll-spy + keyboard + geometry
+      // 8) SettingsView: continuous layout + collapsible tree nav + right dot minimap + scroll-spy + keyboard + geometry
       await click('button[aria-label="设置"]');
       await wait('document.querySelector(".dw-settings-nav") && document.querySelector(".dw-settings-stack") && document.querySelector(".dw-settings-minimap")');
-      const allSections = ['appearance', 'holidays', 'tags', 'timeline', 'floating', 'notifications', 'system', 'mcp', 'about'];
+      const allSections = ['appearance', 'holidays', 'tags', 'timeline', 'floating', 'notifications', 'system', 'mcp', 'data', 'about'];
       assert.equal(
         await evaluate('document.querySelectorAll(".dw-settings-section").length'),
         allSections.length,
-        'all 9 settings sections must stay continuously mounted',
+        'all settings sections must stay continuously mounted',
       );
       assert.equal(
         await evaluate('document.querySelectorAll(".dw-settings-dot-btn").length'),
         allSections.length,
-        'right-edge minimap must render 9 section dots',
+        'right-edge minimap must render one dot per section',
       );
       for (const sec of allSections) {
         await click(`.dw-settings-nav-item[data-settings-section="${sec}"]`);
@@ -2337,7 +2429,7 @@ async function run() {
         });
         assert.ok(geo.navW >= 150 && geo.hasIndicator && geo.contentScrollW <= geo.contentClientW + 1, `settings section ${sec} overflowed: ${JSON.stringify(geo)}`);
       }
-      // Collapsible left nav group hides only sidebar items while keeping all 9 right-side sections visible
+      // Collapsing the left nav group must leave all content sections mounted.
       await click('.dw-settings-nav-group-btn[data-settings-group="schedule"]');
       await wait('document.querySelector(".dw-settings-nav-group-btn[data-settings-group=\\"schedule\\"]")?.getAttribute("aria-expanded") === "false"');
       assert.equal(await evaluate('document.querySelectorAll(".dw-settings-section").length'), allSections.length, 'collapsing sidebar group must not unmount settings sections');
@@ -2345,7 +2437,7 @@ async function run() {
       await wait('document.querySelector(".dw-settings-nav-group-btn[data-settings-group=\\"schedule\\"]")?.getAttribute("aria-expanded") === "true"');
       // Right-edge dot focus/hover preview card + click jump
       await js(() => document.querySelector('.dw-settings-dot-btn[data-settings-dot="floating"]')?.focus());
-      await wait('document.querySelector(".dw-settings-minimap-preview-index")?.textContent?.trim() === "5 / 9"');
+      await wait('document.querySelector(".dw-settings-minimap-preview-index")?.textContent?.trim() === "5 / 10"');
       await click('.dw-settings-dot-btn[data-settings-dot="floating"]');
       await wait('document.querySelector(".dw-settings-nav-item[data-settings-section=\\"floating\\"].is-active")');
       await js(() => document.querySelector('.dw-settings-dot-btn[data-settings-dot="floating"]')?.blur());

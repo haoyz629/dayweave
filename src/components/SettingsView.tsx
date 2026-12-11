@@ -44,6 +44,7 @@ import type {
 import type { useAppUpdate } from "../app-update";
 import { AppUpdateSettings } from "./AppUpdateSettings";
 import { McpSettingsCard } from "./McpSettingsCard";
+import { DataBackupSettings } from "./DataBackupSettings";
 import {
   computeActiveSettingsSection,
   computeSectionTargetScrollTop,
@@ -177,6 +178,17 @@ const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
             <path d="M9 8V3" />
             <path d="M15 8V3" />
             <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z" />
+          </svg>
+        ),
+      },
+      {
+        id: "data",
+        label: "数据管理",
+        previewTitle: "离线备份与恢复",
+        icon: (
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <ellipse cx="12" cy="5.5" rx="8" ry="3" />
+            <path d="M4 5.5v13c0 1.66 3.58 3 8 3s8-1.34 8-3v-13M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3" />
           </svg>
         ),
       },
@@ -710,6 +722,10 @@ export function SettingsView({
           mono: Boolean(mcpStatus?.enabled),
           tone: mcpStatus?.enabled ? undefined : "muted",
         },
+      ],
+      data: [
+        { label: "备份方式", value: "本地文件 · 无需联网" },
+        { label: "恢复方式", value: "先备份，再替换" },
       ],
       about: [
         { label: "当前版本", value: versionText, mono: true },
@@ -1392,7 +1408,12 @@ export function SettingsView({
                         </button>
                       </div>
 
-                      <FloatingShortcutSetting shortcut={floatingState.shortcut} onChange={onFloatingStateChange} onNotify={onNotify} />
+                      <FloatingShortcutSetting
+                        shortcut={floatingState.shortcut}
+                        newTaskShortcut={settings.newTaskShortcut}
+                        onChange={onFloatingStateChange}
+                        onNotify={onNotify}
+                      />
                     </>
                   )}
                 </div>
@@ -1535,7 +1556,17 @@ export function SettingsView({
                 />
               </section>
 
-              {/* 9. About & App Updates */}
+              <section
+                ref={(el) => { sectionRefs.current.data = el; }}
+                id="dw-settings-section-data"
+                data-settings-section="data"
+                aria-labelledby="dw-settings-heading-data"
+                className={`dw-settings-section${pulsedSection === "data" ? " is-target-pulse" : ""}`}
+              >
+                <DataBackupSettings restoreBlocked={savingSettings || hasUnsavedWork} />
+              </section>
+
+              {/* About & App Updates */}
               <section
                 ref={(el) => {
                   sectionRefs.current.about = el;

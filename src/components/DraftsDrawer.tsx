@@ -100,6 +100,8 @@ export function DraftsDrawer({
                       WebkitLineClamp: 2,
                       WebkitBoxOrient: "vertical",
                       overflow: "hidden",
+                      overflowWrap: "anywhere",
+                      wordBreak: "break-all",
                     }}
                   >
                     {d.note}

@@ -9,6 +9,7 @@ export const SETTINGS_SECTION_ORDER: readonly SettingsSection[] = [
   "notifications",
   "system",
   "mcp",
+  "data",
   "about",
 ];
 

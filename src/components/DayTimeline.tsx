@@ -18,6 +18,8 @@ import { layoutOverlappingItems, MIN_TIMELINE_BLOCK_HEIGHT, snapMinutes } from "
 import { getMaxVisibleSubtasks, selectSubtaskWindow } from "../utils/timelineSubtasks";
 import type { IndexedSubtask, SubtaskWindowResult } from "../utils/timelineSubtasks";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
+import { copyTextToClipboard } from "../utils/clipboard";
+import { CopyIcon } from "./CopyIcon";
 import { FluentSelect } from "./FluentSelect";
 import { taskTip, tip } from "./TooltipHost";
 import { SortableSubtasks } from "./SortableSubtasks";
@@ -83,7 +85,7 @@ interface DayTimelineProps {
     startMin: number,
     duration: number,
   ) => Promise<boolean>;
-  onLocateTodayToast: (msg: string) => void;
+  onLocateTodayToast: (msg: string, isError?: boolean) => void;
 }
 
 interface DragInteraction {
@@ -206,7 +208,9 @@ export function DayTimeline({
   const didInitialScrollRef = useRef(false);
   const lastAppliedRestoreTokenRef = useRef<number | null>(null);
   const batchTimersRef = useRef<Record<string, number>>({});
+  const copiedNoteTimerRef = useRef<number | null>(null);
 
+  const [copiedNoteKey, setCopiedNoteKey] = useState<string | null>(null);
   const [dragState, setDragState] = useState<DragInteraction | null>(null);
   const [selectState, setSelectState] = useState<SelectCreateInteraction | null>(null);
   const [inlineRange, setInlineRange] = useState<{ date: string; startMin: number; duration: number; anchorX: number } | null>(null);
@@ -240,8 +244,69 @@ export function DayTimeline({
     const timers = batchTimersRef.current;
     return () => {
       Object.values(timers).forEach((id) => window.clearTimeout(id));
+      if (copiedNoteTimerRef.current) window.clearTimeout(copiedNoteTimerRef.current);
     };
   }, []);
+
+  const handleCopyNote = useCallback(
+    async (copyKey: string, text: string) => {
+      const ok = await copyTextToClipboard(text);
+      if (ok) {
+        setCopiedNoteKey(copyKey);
+        if (copiedNoteTimerRef.current) window.clearTimeout(copiedNoteTimerRef.current);
+        copiedNoteTimerRef.current = window.setTimeout(() => {
+          setCopiedNoteKey((cur) => (cur === copyKey ? null : cur));
+        }, 1800);
+        onLocateTodayToast("已复制备注");
+      } else {
+        onLocateTodayToast("复制失败，请稍后重试", true);
+      }
+    },
+    [onLocateTodayToast],
+  );
+
+  const renderNoteCopyBtn = (copyKey: string, noteText: string) => {
+    const copied = copiedNoteKey === copyKey;
+    return (
+      <button
+        type="button"
+        className={`dw-note-copy-btn${copied ? " is-copied" : ""}`}
+        aria-label={copied ? "已复制备注" : "复制备注"}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          void handleCopyNote(copyKey, noteText);
+        }}
+        {...tip(copied ? "已复制备注" : "复制备注", { side: "top" })}
+      >
+        <CopyIcon copied={copied} size={11} />
+      </button>
+    );
+  };
+
+  const renderCompactNoteBadge = (copyKey: string, noteText: string) => {
+    const copied = copiedNoteKey === copyKey;
+    return (
+      <button
+        type="button"
+        className={`dw-note-badge-compact${copied ? " is-copied" : ""}`}
+        aria-label={copied ? "已复制备注" : "复制备注"}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          void handleCopyNote(copyKey, noteText);
+        }}
+        {...tip(noteText, { sub: copied ? "已复制备注" : "点击复制备注", side: "top" })}
+      >
+        <span className="dw-note-badge-note-ico" aria-hidden="true">
+          <NoteIcon />
+        </span>
+        <span className="dw-note-badge-copy-ico" aria-hidden="true">
+          <CopyIcon copied={copied} size={10.5} />
+        </span>
+      </button>
+    );
+  };
 
   // Close subtask popover when switching date or starting drag/select
   useEffect(() => {
@@ -1218,11 +1283,7 @@ export function DayTimeline({
                             </span>
                           )}
                           {renderSubChip()}
-                          {compact && hasNote && (
-                            <span className="dw-note-badge-compact" {...tip(noteText, { side: "top" })}>
-                              <NoteIcon />
-                            </span>
-                          )}
+                          {compact && hasNote && renderCompactNoteBadge(ev.id, noteText)}
                           <span className="dw-event-head-time font-mono tabular-nums">
                             {timeRangeStr}
                             {height >= 60 ? ` · ${fmtDuration(duration)}` : ""}
@@ -1232,11 +1293,7 @@ export function DayTimeline({
                         {compact && (
                           <div className="dw-event-narrow-head-right">
                             {renderSubChip()}
-                            {hasNote && (
-                              <span className="dw-note-badge-compact" {...tip(noteText, { side: "top" })}>
-                                <NoteIcon />
-                              </span>
-                            )}
+                            {hasNote && renderCompactNoteBadge(ev.id, noteText)}
                             <span className="dw-event-head-time font-mono tabular-nums">{timeRangeStr}</span>
                           </div>
                         )}
@@ -1253,11 +1310,7 @@ export function DayTimeline({
                             </span>
                           )}
                           {renderSubChip()}
-                          {narrowNoteCollapsed && (
-                            <span className="dw-note-badge-compact" {...tip(noteText, { side: "top" })}>
-                              <NoteIcon />
-                            </span>
-                          )}
+                          {narrowNoteCollapsed && renderCompactNoteBadge(ev.id, noteText)}
                         </div>
                       )}
 
@@ -1278,6 +1331,7 @@ export function DayTimeline({
                                     <NoteIcon />
                                   </span>
                                   <span className="dw-note-text">{noteText}</span>
+                                  {renderNoteCopyBtn(ev.id, noteText)}
                                 </div>
                               </div>
                             ) : hasSubs ? (
@@ -1293,6 +1347,7 @@ export function DayTimeline({
                                   <NoteIcon />
                                 </span>
                                 <span className="dw-note-text">{noteText}</span>
+                                {renderNoteCopyBtn(ev.id, noteText)}
                               </div>
                             )
                           ) : height < 70 ? (
@@ -1309,6 +1364,7 @@ export function DayTimeline({
                                     <NoteIcon />
                                   </span>
                                   <span className="dw-note-text">{noteText}</span>
+                                  {renderNoteCopyBtn(ev.id, noteText)}
                                 </div>
                               </>
                             ) : hasSubs ? (
@@ -1321,6 +1377,7 @@ export function DayTimeline({
                                   <NoteIcon />
                                 </span>
                                 <span className="dw-note-text is-clamp-2">{noteText}</span>
+                                {renderNoteCopyBtn(ev.id, noteText)}
                               </div>
                             )
                           ) : height < 85 ? (
@@ -1334,6 +1391,7 @@ export function DayTimeline({
                                     <NoteIcon />
                                   </span>
                                   <span className="dw-note-text">{noteText}</span>
+                                  {renderNoteCopyBtn(ev.id, noteText)}
                                 </div>
                               </>
                             ) : hasSubs ? (
@@ -1346,6 +1404,7 @@ export function DayTimeline({
                                   <NoteIcon />
                                 </span>
                                 <span className="dw-note-text is-clamp-2">{noteText}</span>
+                                {renderNoteCopyBtn(ev.id, noteText)}
                               </div>
                             )
                           ) : height < 110 ? (
@@ -1364,6 +1423,7 @@ export function DayTimeline({
                                     <NoteIcon />
                                   </span>
                                   <span className={`dw-note-text${hasSubs ? "" : " is-clamp-3"}`}>{noteText}</span>
+                                  {renderNoteCopyBtn(ev.id, noteText)}
                                 </div>
                               )}
                             </>
@@ -1384,6 +1444,7 @@ export function DayTimeline({
                                     <NoteIcon />
                                   </span>
                                   <span className="dw-note-text is-clamp-2">{noteText}</span>
+                                  {renderNoteCopyBtn(ev.id, noteText)}
                                 </div>
                               )}
                             </>
@@ -1526,6 +1587,7 @@ export function DayTimeline({
                     role="button"
                     tabIndex={0}
                     onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
                         onInspectRecurringRule?.(occ.ruleId);
@@ -1616,11 +1678,7 @@ export function DayTimeline({
                             </span>
                           )}
                           <span className="dw-event-micro-chip">重复</span>
-                          {compact && hasNote && (
-                            <span className="dw-note-badge-compact" {...tip(noteText, { side: "top" })}>
-                              <NoteIcon />
-                            </span>
-                          )}
+                          {compact && hasNote && renderCompactNoteBadge(occ.id, noteText)}
                           <span className="dw-event-head-time font-mono tabular-nums">
                             {timeRangeStr}
                             {height >= 60 ? ` · ${fmtDuration(duration)}` : ""}
@@ -1629,11 +1687,7 @@ export function DayTimeline({
 
                         {compact && (
                           <div className="dw-event-narrow-head-right">
-                            {hasNote && (
-                              <span className="dw-note-badge-compact" {...tip(noteText, { side: "top" })}>
-                                <NoteIcon />
-                              </span>
-                            )}
+                            {hasNote && renderCompactNoteBadge(occ.id, noteText)}
                             <span className="dw-event-head-time font-mono tabular-nums">{timeRangeStr}</span>
                           </div>
                         )}
@@ -1649,11 +1703,7 @@ export function DayTimeline({
                             </span>
                           )}
                           <span className="dw-event-micro-chip">重复</span>
-                          {height < 55 && hasNote && (
-                            <span className="dw-note-badge-compact" {...tip(noteText, { side: "top" })}>
-                              <NoteIcon />
-                            </span>
-                          )}
+                          {height < 55 && hasNote && renderCompactNoteBadge(occ.id, noteText)}
                         </div>
                       )}
 
@@ -1673,6 +1723,7 @@ export function DayTimeline({
                             >
                               {noteText}
                             </span>
+                            {renderNoteCopyBtn(occ.id, noteText)}
                           </div>
                         </div>
                       )}

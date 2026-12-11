@@ -1335,12 +1335,12 @@ export async function endFloatingResize(): Promise<void> {
   if (isDesktopRuntime()) return invokeDesktop<void>("end_floating_resize");
 }
 
-export async function onWorkspaceUpdated(handler: () => void): Promise<() => void> {
+export async function onWorkspaceUpdated(handler: (restored: boolean) => void): Promise<() => void> {
   if (isDesktopRuntime()) {
-    return listen("workspace-updated", () => handler());
+    return listen<"restored" | null>("workspace-updated", (event) => handler(event.payload === "restored"));
   }
   const onStorage = (e: StorageEvent) => {
-    if (e.key === DEV_STORE_KEY) handler();
+    if (e.key === DEV_STORE_KEY) handler(false);
   };
   window.addEventListener("storage", onStorage);
   return () => window.removeEventListener("storage", onStorage);
@@ -1439,6 +1439,32 @@ export async function revealExportedFile(path: string): Promise<void> {
   if (isDesktopRuntime()) {
     await invokeDesktop<void>("reveal_exported_file", { path });
   }
+}
+
+export interface WorkspaceBackupPreview {
+  token: string;
+  fileName: string;
+  exportedAt: string;
+  tasks: number;
+  trash: number;
+  drafts: number;
+  recurringRules: number;
+}
+
+export function exportWorkspaceBackup() {
+  return invokeDesktop<string | null>("export_workspace_backup");
+}
+
+export function previewWorkspaceBackup() {
+  return invokeDesktop<WorkspaceBackupPreview | null>("preview_workspace_backup");
+}
+
+export function cancelWorkspaceRestore(token: string) {
+  return invokeDesktop<void>("cancel_workspace_restore", { token });
+}
+
+export function restoreWorkspaceBackup(token: string) {
+  return invokeDesktop<string>("restore_workspace_backup", { token });
 }
 
 // ---- Local MCP Server ----

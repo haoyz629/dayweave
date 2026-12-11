@@ -293,16 +293,37 @@
   border-color: var(--w-accent-border);
   background: var(--w-accent-soft);
 }
+.dw-hint-chip.is-active {
+  color: var(--w-accent-ink);
+  border-color: var(--w-accent-border);
+  background: var(--w-accent-soft);
+  font-weight: 600;
+}
 .dw-hint-chip.is-p1 {
   background: var(--w-rose-soft);
   border-color: var(--w-rose-border);
   color: var(--w-rose-text);
   font-weight: 600;
 }
+.dw-hint-chip.is-p1.is-active {
+  border-color: var(--w-rose-text);
+  box-shadow: 0 0 0 1px var(--w-rose-border);
+}
 .dw-hint-chip-dot {
   width: 6px;
   height: 6px;
   border-radius: var(--w-radius-pill);
+}
+.dw-quick-hint-preview {
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--w-border);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--w-text-2);
 }
 
 /* Titlebar Right: Confident Sapphire [日 | 月] Switcher + Bespoke Caption Controls */

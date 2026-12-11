@@ -384,7 +384,12 @@ export default function App() {
       stopReminder = unlisten;
     });
 
-    void onWorkspaceUpdated(() => {
+    void onWorkspaceUpdated((restored) => {
+      if (restored) {
+        setToast((current) => current?.undo ? null : current);
+        setSelectedTaskId(null);
+        setOccurrenceResult(null);
+      }
       if (syncTimer) window.clearTimeout(syncTimer);
       syncTimer = window.setTimeout(() => {
         void refreshWorkspace();
@@ -1874,7 +1879,7 @@ export default function App() {
                     onMoveOrResizeTask={handleMoveOrResizeTask}
                     onRequestRescheduleOccurrence={handleRequestRescheduleOccurrence}
                     onInlineCreateTask={handleInlineCreateTask}
-                    onLocateTodayToast={(msg) => showToast(msg)}
+                    onLocateTodayToast={(msg, isError) => showToast(msg, isError)}
                   />
                 </div>
               ) : (

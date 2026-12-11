@@ -87,6 +87,7 @@ export type SettingsSection =
   | "notifications"
   | "system"
   | "mcp"
+  | "data"
   | "about";
 
 export interface SettingsViewSnapshot {

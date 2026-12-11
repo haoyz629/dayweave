@@ -16,11 +16,12 @@ const sampleSections = [
   { id: "notifications", top: 1414, bottom: 1608 },
   { id: "system", top: 1628, bottom: 1802 },
   { id: "mcp", top: 1822, bottom: 2076 },
-  { id: "about", top: 2096, bottom: 2330 },
+  { id: "data", top: 2096, bottom: 2210 },
+  { id: "about", top: 2230, bottom: 2464 },
 ];
 
-test("resolveSettingsSection validates all 9 nodes and maps legacy schedule alias", () => {
-  assert.equal(SETTINGS_SECTION_ORDER.length, 9);
+test("resolveSettingsSection validates all 10 nodes and maps legacy schedule alias", () => {
+  assert.equal(SETTINGS_SECTION_ORDER.length, 10);
   for (const id of SETTINGS_SECTION_ORDER) {
     assert.equal(resolveSettingsSection(id), id);
   }
@@ -73,7 +74,7 @@ test("computeSectionTargetScrollTop aligns section top cleanly and detects botto
 
 test("computeActiveSettingsSection advances monotonically across full scroll range", () => {
   const clientHeight = 600;
-  const scrollHeight = 2394;
+  const scrollHeight = 2528;
   const alignOffset = 16;
 
   assert.equal(

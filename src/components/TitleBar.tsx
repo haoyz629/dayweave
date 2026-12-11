@@ -5,7 +5,14 @@ import { isDesktopRuntime } from "../tauri";
 import { TAG_COLOR_CSS } from "../types/dayweave";
 import type { AppModule, CalendarView, Tag } from "../types/dayweave";
 import { fmtMinutes, formatDateShortCn, weekdayIndexSun0 } from "../utils/dateUtils";
-import { parseQuickCapture, replaceQuickDatePrefix, type RelativeDateToken } from "../utils/quickCapture";
+import {
+  getActiveQuickDirectives,
+  parseQuickCapture,
+  toggleQuickDatePrefix,
+  toggleQuickDirective,
+  type QuickDirectiveKind,
+  type RelativeDateToken,
+} from "../utils/quickCapture";
 import { snapMinutes } from "../utils/timelineLayout";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
 import { tip } from "./TooltipHost";
@@ -66,7 +73,20 @@ export function TitleBar({
     if (!clean) return null;
     return parseQuickCapture(clean, tags, defaultDuration, snapStep, { todayDate, defaultDate: selectedDate });
   }, [quickText, tags, defaultDuration, snapStep, todayDate, selectedDate]);
+  const activeDirectives = useMemo(
+    () => getActiveQuickDirectives(quickText, tags),
+    [quickText, tags],
+  );
   const showDatePreview = Boolean(quickPreview?.datePrefix && quickPreview.targetDate && !hintsOpen && !previewDismissed);
+  const showHintsInlinePreview = Boolean(
+    hintsOpen &&
+      quickPreview &&
+      (quickPreview.datePrefix ||
+        quickPreview.hasExplicitTime ||
+        quickPreview.priority ||
+        quickPreview.tagId ||
+        activeDirectives.isFlex),
+  );
 
   useEffect(() => {
     if (!isDesktopRuntime()) return;
@@ -130,21 +150,17 @@ export function TitleBar({
     }
   }
 
-  function appendToken(token: string) {
+  function applyDirective(kind: QuickDirectiveKind, token: string) {
     if (pending.current) return;
     setPreviewDismissed(false);
-    setQuickText((prev) => {
-      const cleaned = prev.endsWith("/") ? prev.slice(0, -1).trimEnd() : prev.trim();
-      return `${cleaned ? `${cleaned} ` : ""}${token}`;
-    });
+    setQuickText((prev) => toggleQuickDirective(prev, kind, token, tags));
     window.setTimeout(() => inputRef.current?.focus(), 10);
   }
 
   function applyDateToken(token: RelativeDateToken) {
     if (pending.current) return;
     setPreviewDismissed(false);
-    setHintsOpen(false);
-    setQuickText((prev) => replaceQuickDatePrefix(prev, token));
+    setQuickText((prev) => toggleQuickDatePrefix(prev, token));
     window.setTimeout(() => inputRef.current?.focus(), 10);
   }
 
@@ -304,52 +320,128 @@ export function TitleBar({
         {hintsOpen && (
           <div className="dw-quick-hints" role="region" aria-label="快捷输入提示">
             <div className="dw-quick-hint-head">
-              <span>点击插入快捷指令</span>
+              <span>点击组合快捷指令</span>
               <kbd className="dw-kbd">Esc</kbd>
             </div>
             <div className="dw-quick-hint-row">
               <span className="dw-quick-hint-label">时间与属性</span>
-              <button type="button" onClick={() => appendToken(`${suggestedTime} `)} className="dw-hint-chip font-mono">
+              <button
+                type="button"
+                aria-pressed={activeDirectives.timeToken === suggestedTime}
+                onClick={() => applyDirective("time", suggestedTime)}
+                className={`dw-hint-chip font-mono${activeDirectives.timeToken === suggestedTime ? " is-active" : ""}`}
+              >
                 {suggestedTime}
               </button>
-              <button type="button" onClick={() => appendToken("45m ")} className="dw-hint-chip font-mono">
+              <button
+                type="button"
+                aria-pressed={activeDirectives.durationToken === "45m"}
+                onClick={() => applyDirective("duration", "45m")}
+                className={`dw-hint-chip font-mono${activeDirectives.durationToken === "45m" ? " is-active" : ""}`}
+              >
                 45m
               </button>
-              <button type="button" onClick={() => appendToken("1h ")} className="dw-hint-chip font-mono">
+              <button
+                type="button"
+                aria-pressed={activeDirectives.durationToken === "1h"}
+                onClick={() => applyDirective("duration", "1h")}
+                className={`dw-hint-chip font-mono${activeDirectives.durationToken === "1h" ? " is-active" : ""}`}
+              >
                 1h
               </button>
-              <button type="button" onClick={() => appendToken("#P1 ")} className="dw-hint-chip is-p1">
+              <button
+                type="button"
+                aria-pressed={activeDirectives.isP1}
+                onClick={() => applyDirective("priority", "#P1")}
+                className={`dw-hint-chip is-p1${activeDirectives.isP1 ? " is-active" : ""}`}
+              >
                 #P1
               </button>
-              <button type="button" onClick={() => appendToken("#全天 ")} className="dw-hint-chip">
+              <button
+                type="button"
+                aria-pressed={activeDirectives.isFlex}
+                onClick={() => applyDirective("flex", "#全天")}
+                className={`dw-hint-chip${activeDirectives.isFlex ? " is-active" : ""}`}
+              >
                 #全天
               </button>
             </div>
             <div className="dw-quick-hint-row">
               <span className="dw-quick-hint-label">日期前缀</span>
-              {DATE_PREFIX_TOKENS.map((token) => (
-                <button key={token} type="button" onClick={() => applyDateToken(token)} className="dw-hint-chip">
-                  {token}
-                </button>
-              ))}
+              {DATE_PREFIX_TOKENS.map((token) => {
+                const isActive = activeDirectives.datePrefix === token;
+                return (
+                  <button
+                    key={token}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => applyDateToken(token)}
+                    className={`dw-hint-chip${isActive ? " is-active" : ""}`}
+                  >
+                    {token}
+                  </button>
+                );
+              })}
             </div>
             {tags.length > 0 && (
               <div className="dw-quick-hint-row">
                 <span className="dw-quick-hint-label">任务标签</span>
-                {tags.map((tg) => (
-                  <button
-                    key={tg.id}
-                    type="button"
-                    onClick={() => appendToken(`#${tg.name} `)}
-                    className="dw-hint-chip"
-                  >
-                    <span
-                      className="dw-hint-chip-dot"
-                      style={{ background: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue }}
-                    />
-                    #{tg.name}
-                  </button>
-                ))}
+                {tags.map((tg) => {
+                  const isActive = activeDirectives.tagId === tg.id;
+                  return (
+                    <button
+                      key={tg.id}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => applyDirective("tag", `#${tg.name}`)}
+                      className={`dw-hint-chip${isActive ? " is-active" : ""}`}
+                    >
+                      <span
+                        className="dw-hint-chip-dot"
+                        style={{ background: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue }}
+                      />
+                      #{tg.name}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {showHintsInlinePreview && quickPreview && (
+              <div className="dw-quick-hint-preview" role="status" aria-live="polite">
+                {quickPreview.targetDate && (quickPreview.datePrefix || quickPreview.mode !== "pool") && (
+                  <span className="dw-quick-preview-date">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                      <rect x="3" y="4" width="18" height="17" rx="2.5" />
+                      <path d="M8 2.5v3M16 2.5v3M3 9.5h18" />
+                    </svg>
+                    <span>
+                      {quickPreview.datePrefix ? `${quickPreview.datePrefix} · ` : ""}
+                      {formatDateShortCn(quickPreview.targetDate)}{" "}
+                      {WEEKDAY_SHORT_PREFIX[weekdayIndexSun0(quickPreview.targetDate)]}
+                    </span>
+                  </span>
+                )}
+                <span className="dw-quick-preview-slot font-mono tabular-nums">
+                  {quickPreview.mode === "timeline"
+                    ? `${fmtMinutes(quickPreview.startMin)}–${fmtMinutes(Math.min(24 * 60, quickPreview.startMin + quickPreview.duration))}`
+                    : quickPreview.mode === "flex"
+                      ? "全天"
+                      : "待安排"}
+                </span>
+                {quickPreview.priority && (
+                  <span className={`dw-prio-badge is-${quickPreview.priority.toLowerCase()}`}>{quickPreview.priority}</span>
+                )}
+                {quickPreview.tagId && (() => {
+                  const matchedTag = tags.find((tg) => tg.id === quickPreview.tagId);
+                  if (!matchedTag) return null;
+                  return (
+                    <span className="dw-quick-preview-tag">
+                      <span className="dw-hint-chip-dot" style={{ background: TAG_COLOR_CSS[matchedTag.color] ?? TAG_COLOR_CSS.blue }} />
+                      #{matchedTag.name}
+                    </span>
+                  );
+                })()}
+                <span className="dw-quick-preview-enter">回车创建</span>
               </div>
             )}
           </div>

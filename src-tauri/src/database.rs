@@ -16,6 +16,9 @@ use crate::holiday_calendar::{
     self, CalendarState, Downloaded, Snapshot as HolidaySnapshot, UpdateJob,
 };
 
+#[path = "database_backup.rs"]
+pub(crate) mod backup;
+
 #[path = "database_reminder.rs"]
 mod database_reminder;
 

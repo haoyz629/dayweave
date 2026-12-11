@@ -863,6 +863,10 @@ button:focus-visible,
   border-color: var(--w-accent);
   box-shadow: 0 0 0 3px var(--w-accent-ring);
 }
+.dw-textarea {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
 
 /* Restrained semantic meta badges */
 .dw-badge-p1 {
@@ -1028,6 +1032,8 @@ button:focus-visible,
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 .tabular-nums {

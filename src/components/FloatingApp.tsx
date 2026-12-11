@@ -373,7 +373,8 @@ export function FloatingApp() {
     let stopSurfaceRefresh: (() => void) | undefined;
     let disposed = false;
 
-    void onWorkspaceUpdated(() => {
+    void onWorkspaceUpdated((restored) => {
+      if (restored) setToast((current) => current?.undo ? null : current);
       if (timer) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         void refreshData();

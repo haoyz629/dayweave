@@ -1928,6 +1928,84 @@
   border: 1px solid var(--w-chip-border);
   color: var(--w-text-2);
   flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background var(--w-dur-fast) var(--w-ease),
+    border-color var(--w-dur-fast) var(--w-ease),
+    color var(--w-dur-fast) var(--w-ease);
+}
+.dw-note-badge-compact .dw-note-badge-note-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.dw-note-badge-compact .dw-note-badge-copy-ico {
+  display: none;
+  align-items: center;
+  justify-content: center;
+}
+.dw-note-badge-compact:hover,
+.dw-note-badge-compact:focus-visible {
+  background: var(--w-chip-hover);
+  border-color: var(--ev-bar, var(--w-accent));
+  color: var(--ev-ink, var(--w-accent-ink));
+}
+.dw-note-badge-compact:hover .dw-note-badge-note-ico,
+.dw-note-badge-compact:focus-visible .dw-note-badge-note-ico,
+.dw-note-badge-compact.is-copied .dw-note-badge-note-ico {
+  display: none;
+}
+.dw-note-badge-compact:hover .dw-note-badge-copy-ico,
+.dw-note-badge-compact:focus-visible .dw-note-badge-copy-ico,
+.dw-note-badge-compact.is-copied .dw-note-badge-copy-ico {
+  display: inline-flex;
+}
+.dw-note-badge-compact.is-copied {
+  border-color: var(--w-success-border);
+  background: var(--w-success-soft);
+  color: var(--w-success-text);
+}
+.dw-note-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 15px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--w-text-3);
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.72;
+  transition:
+    opacity var(--w-dur-fast) var(--w-ease),
+    background var(--w-dur-fast) var(--w-ease),
+    border-color var(--w-dur-fast) var(--w-ease),
+    color var(--w-dur-fast) var(--w-ease);
+}
+.dw-event-note-strip.is-box .dw-note-copy-btn {
+  width: 18px;
+  height: 18px;
+  margin-top: -1px;
+}
+.dw-event-block:hover .dw-note-copy-btn,
+.dw-event-block:is(:focus-visible, :has(:focus-visible)) .dw-note-copy-btn,
+.dw-note-copy-btn:hover,
+.dw-note-copy-btn:focus-visible,
+.dw-note-copy-btn.is-copied {
+  opacity: 1;
+}
+.dw-note-copy-btn:hover {
+  background: var(--w-chip-hover);
+  border-color: var(--w-chip-border);
+  color: var(--w-text);
+}
+.dw-note-copy-btn.is-copied {
+  border-color: var(--w-success-border);
+  background: var(--w-success-soft);
+  color: var(--w-success-text);
 }
 .dw-event-note-strip {
   display: flex;
@@ -1968,12 +2046,16 @@
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 .dw-note-text.is-clamp-3 {
   white-space: normal;
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 @container (min-width: 330px) {
@@ -2018,6 +2100,11 @@
     height: 15px;
   }
   .dw-event-block.is-dur-60 .dw-event-note-strip.is-box .dw-note-icon-lead {
+    margin-top: 0;
+  }
+  .dw-event-block.is-dur-60 .dw-event-note-strip.is-box .dw-note-copy-btn {
+    width: 17px;
+    height: 15px;
     margin-top: 0;
   }
   .dw-event-block.is-dur-60 .dw-event-note-strip.is-box .dw-note-text {

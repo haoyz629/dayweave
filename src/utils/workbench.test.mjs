@@ -1,11 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { extractTagFromText, parseQuickCapture, replaceQuickDatePrefix } from "./quickCapture.ts";
+import {
+  extractTagFromText,
+  getActiveQuickDirectives,
+  parseQuickCapture,
+  replaceQuickDatePrefix,
+  toggleQuickDatePrefix,
+  toggleQuickDirective,
+} from "./quickCapture.ts";
 import {
   DEFAULT_NEW_TASK_SHORTCUT,
   eventToNewTaskShortcut,
+  isReservedShortcutChord,
   matchesNewTaskShortcut,
   normalizeNewTaskShortcut,
+  shortcutsEqual,
   validateNewTaskShortcut,
 } from "./newTaskShortcut.ts";
 import { findAvailableSlot, layoutOverlappingItems } from "./timelineLayout.ts";
@@ -113,6 +122,40 @@ test("parseQuickCapture resolves leading relative dates from Beijing today indep
   assert.equal(replaceQuickDatePrefix("评审方案/", "后天"), "后天 评审方案");
 });
 
+test("quick-capture directive toggles replace sibling chips, toggle off active chips, and strip / or # triggers", () => {
+  assert.equal(toggleQuickDatePrefix("今天 14:30 评审", "今天"), "14:30 评审");
+  assert.equal(toggleQuickDatePrefix("今天 14:30 评审", "明天"), "明天 14:30 评审");
+  assert.equal(toggleQuickDatePrefix("明天 ", "明天"), "");
+  assert.equal(toggleQuickDatePrefix("评审方案 /", "后天"), "后天 评审方案");
+
+  assert.equal(toggleQuickDirective("Dynamic time /", "time", "09:15", sampleTags).trim(), "Dynamic time 09:15");
+  assert.equal(toggleQuickDirective("明天 09:15 评审", "time", "09:15", sampleTags), "明天 评审");
+  assert.equal(toggleQuickDirective("明天 09:15 #全天 评审", "time", "10:30", sampleTags).trim(), "明天 评审 10:30");
+  assert.equal(toggleQuickDirective("明天 10:30 45m 评审", "flex", "#全天", sampleTags).trim(), "明天 评审 #全天");
+  assert.equal(toggleQuickDirective("明天 评审 #全天", "duration", "45m", sampleTags).trim(), "明天 评审 45m");
+  assert.equal(toggleQuickDirective("明天 评审 #全天", "flex", "#全天", sampleTags), "明天 评审");
+
+  assert.equal(toggleQuickDirective("评审 45m", "duration", "1h", sampleTags).trim(), "评审 1h");
+  assert.equal(toggleQuickDirective("评审 1h", "duration", "1h", sampleTags), "评审");
+
+  assert.equal(toggleQuickDirective("写周报 #", "priority", "#P1", sampleTags).trim(), "写周报 #P1");
+  assert.equal(toggleQuickDirective("写周报 #P1", "priority", "#P1", sampleTags), "写周报");
+
+  assert.equal(toggleQuickDirective("写周报 #", "tag", "#工作", sampleTags).trim(), "写周报 #工作");
+  assert.equal(toggleQuickDirective("写周报 #工作", "tag", "#学习", sampleTags).trim(), "写周报 #学习");
+  assert.equal(toggleQuickDirective("写周报 #学习", "tag", "#学习", sampleTags), "写周报");
+
+  const active = getActiveQuickDirectives("明天 10:30 45m #P1 #工作 联调", sampleTags);
+  assert.deepEqual(active, {
+    datePrefix: "明天",
+    timeToken: "10:30",
+    durationToken: "45m",
+    isP1: true,
+    isFlex: false,
+    tagId: "work",
+  });
+});
+
 test("newTaskShortcut validates, normalizes, blocks reserved/floating conflicts, and matches keyboard events", () => {
   assert.equal(DEFAULT_NEW_TASK_SHORTCUT, "Ctrl+N");
   assert.equal(normalizeNewTaskShortcut(undefined), "Ctrl+N");
@@ -121,17 +164,31 @@ test("newTaskShortcut validates, normalizes, blocks reserved/floating conflicts,
   assert.equal(normalizeNewTaskShortcut("Ctrl+S"), "Ctrl+N");
 
   assert.equal(validateNewTaskShortcut("Ctrl+Shift+N", "Ctrl+Alt+D").ok, true);
+  assert.equal(validateNewTaskShortcut("Ctrl+Space", "Ctrl+Alt+D").ok, true);
+  assert.equal(validateNewTaskShortcut("Alt+Enter", "Ctrl+Alt+D").ok, true);
   assert.equal(validateNewTaskShortcut("Ctrl+C", "Ctrl+Alt+D").ok, false);
   assert.equal(validateNewTaskShortcut("Ctrl+Z", "Ctrl+Alt+D").ok, false);
   assert.equal(validateNewTaskShortcut("Alt+F4", "Ctrl+Alt+D").ok, false);
+  assert.equal(validateNewTaskShortcut("Alt+Tab", "Ctrl+Alt+D").ok, false);
   assert.equal(validateNewTaskShortcut("Shift+N", "Ctrl+Alt+D").ok, false);
   assert.equal(validateNewTaskShortcut("Ctrl+Alt+D", "Ctrl+Alt+D").ok, false);
+  assert.equal(validateNewTaskShortcut("Shift+Alt+Space", "Alt+Shift+Space").ok, false);
+
+  assert.equal(isReservedShortcutChord("Ctrl+C"), true);
+  assert.equal(isReservedShortcutChord("alt+tab"), true);
+  assert.equal(isReservedShortcutChord("Ctrl+Space"), false);
+  assert.equal(shortcutsEqual("Shift+Ctrl+N", "Ctrl+Shift+N"), true);
+  assert.equal(shortcutsEqual("alt+space", "Alt+Space"), true);
 
   const evt = { ctrlKey: true, altKey: false, shiftKey: true, metaKey: false, key: "N", code: "KeyN", location: 0 };
   assert.equal(eventToNewTaskShortcut(evt), "Ctrl+Shift+N");
   assert.equal(matchesNewTaskShortcut(evt, "Ctrl+Shift+N"), true);
   assert.equal(matchesNewTaskShortcut(evt, "Ctrl+N"), false);
   assert.equal(matchesNewTaskShortcut(evt, ""), false);
+
+  const spaceEvt = { ctrlKey: true, altKey: false, shiftKey: false, metaKey: false, key: " ", code: "Space", location: 0 };
+  assert.equal(eventToNewTaskShortcut(spaceEvt), "Ctrl+Space");
+  assert.equal(matchesNewTaskShortcut(spaceEvt, "Ctrl+Space"), true);
 
   assert.equal(parseSettingsMap({}).newTaskShortcut, "Ctrl+N");
   assert.equal(parseSettingsMap({ "ui.shortcut.new_task": "Ctrl+Shift+N" }).newTaskShortcut, "Ctrl+Shift+N");

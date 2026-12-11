@@ -28,9 +28,28 @@ const RELATIVE_DATE_OFFSETS: Record<RelativeDateToken, number> = {
   后天: 2,
 };
 
+export type QuickDirectiveKind = "time" | "duration" | "priority" | "flex" | "tag";
+
 const LEADING_DATE_RE = /^(今天|明天|后天)(?=\s|$)/;
 const TIME_TOKEN_RE = /(?:^|\s)([01]?\d|2[0-3])[:：]([0-5]\d)(?=\s|$)/;
 const TIME_TOKEN_GLOBAL_RE = /(?:^|\s)(?:[01]?\d|2[0-3])[:：][0-5]\d(?=\s|$)/g;
+const DURATION_H_RE = /(?:^|\s)(\d+(?:\.\d+)?)\s*h(?=\s|$)/i;
+const DURATION_M_RE = /(?:^|\s)(\d+)\s*m(?=\s|$)/i;
+const DURATION_GLOBAL_RE = /(?:^|\s)(?:\d+(?:\.\d+)?\s*h|\d+\s*m)(?=\s|$)/gi;
+const PRIORITY_GLOBAL_RE = /(?:^|\s)#P[123](?=\s|$)/gi;
+const FLEX_TOKEN_RE = /(?:^|\s)#(?:全天|不限时)(?=\s|$)/;
+const FLEX_GLOBAL_RE = /(?:^|\s)#(?:全天|不限时)(?=\s|$)/g;
+
+function normalizeWhitespace(text: string): string {
+  return text.replace(/\s{2,}/g, " ").trim();
+}
+
+function stripTrailingTrigger(rawText: string, stripHash: boolean): string {
+  const trimmedEnd = rawText.trimEnd();
+  if (trimmedEnd.endsWith("/")) return trimmedEnd.slice(0, -1).trimEnd();
+  if (stripHash && /(?:^|\s)#$/.test(trimmedEnd)) return trimmedEnd.slice(0, -1).trimEnd();
+  return trimmedEnd;
+}
 
 function shiftYmd(dateStr: string, deltaDays: number): string {
   const [y, m, d] = dateStr.split("-").map(Number);
@@ -43,6 +62,95 @@ export function replaceQuickDatePrefix(rawText: string, token: RelativeDateToken
   const cleaned = rawText.endsWith("/") ? rawText.slice(0, -1).trimEnd() : rawText.trimStart();
   const rest = cleaned.replace(/^(今天|明天|后天)(?=\s|$)\s*/, "");
   return rest ? `${token} ${rest}` : `${token} `;
+}
+
+export function toggleQuickDatePrefix(rawText: string, token: RelativeDateToken): string {
+  const cleaned = stripTrailingTrigger(rawText, false).trimStart();
+  const current = LEADING_DATE_RE.exec(cleaned)?.[1] as RelativeDateToken | undefined;
+  if (current === token) {
+    return cleaned.slice(token.length).trimStart();
+  }
+  return replaceQuickDatePrefix(cleaned, token);
+}
+
+export function getActiveQuickDirectives(
+  rawText: string,
+  tags: Tag[],
+): {
+  datePrefix: RelativeDateToken | null;
+  timeToken: string | null;
+  durationToken: string | null;
+  isP1: boolean;
+  isFlex: boolean;
+  tagId: string;
+} {
+  const raw = rawText.trim();
+  const datePrefix = (LEADING_DATE_RE.exec(raw)?.[1] as RelativeDateToken | undefined) ?? null;
+  const withoutDate = datePrefix ? raw.slice(datePrefix.length).trimStart() : raw;
+  const timeMatch = TIME_TOKEN_RE.exec(withoutDate);
+  const timeToken = timeMatch ? `${timeMatch[1].padStart(2, "0")}:${timeMatch[2]}` : null;
+  const durH = withoutDate.match(DURATION_H_RE);
+  const durM = withoutDate.match(DURATION_M_RE);
+  const durationToken = durH ? `${durH[1]}h`.toLowerCase() : durM ? `${durM[1]}m`.toLowerCase() : null;
+  const isP1 = /(?:^|\s)#P1(?=\s|$)/i.test(withoutDate);
+  const isFlex = FLEX_TOKEN_RE.test(withoutDate);
+  const { tagId } = extractTagFromText(withoutDate, tags);
+  return { datePrefix, timeToken, durationToken, isP1, isFlex, tagId };
+}
+
+export function toggleQuickDirective(
+  rawText: string,
+  kind: QuickDirectiveKind,
+  token: string,
+  tags: Tag[],
+): string {
+  const cleanToken = token.trim();
+  const base = stripTrailingTrigger(rawText, kind === "priority" || kind === "flex" || kind === "tag").trim();
+
+  if (kind === "time") {
+    const timeMatch = TIME_TOKEN_RE.exec(base);
+    const current = timeMatch ? `${timeMatch[1].padStart(2, "0")}:${timeMatch[2]}` : null;
+    const stripped = normalizeWhitespace(base.replace(TIME_TOKEN_GLOBAL_RE, " "));
+    if (current === cleanToken) return stripped;
+    const withoutFlex = normalizeWhitespace(stripped.replace(FLEX_GLOBAL_RE, " "));
+    return withoutFlex ? `${withoutFlex} ${cleanToken} ` : `${cleanToken} `;
+  }
+
+  if (kind === "duration") {
+    const durH = base.match(DURATION_H_RE);
+    const durM = base.match(DURATION_M_RE);
+    const current = durH ? `${durH[1]}h`.toLowerCase() : durM ? `${durM[1]}m`.toLowerCase() : null;
+    const stripped = normalizeWhitespace(base.replace(DURATION_GLOBAL_RE, " "));
+    if (current === cleanToken.toLowerCase()) return stripped;
+    const withoutFlex = normalizeWhitespace(stripped.replace(FLEX_GLOBAL_RE, " "));
+    return withoutFlex ? `${withoutFlex} ${cleanToken} ` : `${cleanToken} `;
+  }
+
+  if (kind === "priority") {
+    const isSame = new RegExp(`(?:^|\\s)${cleanToken.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\s|$)`, "i").test(base);
+    const stripped = normalizeWhitespace(base.replace(PRIORITY_GLOBAL_RE, " "));
+    if (isSame) return stripped;
+    return stripped ? `${stripped} ${cleanToken} ` : `${cleanToken} `;
+  }
+
+  if (kind === "flex") {
+    const isSame = FLEX_TOKEN_RE.test(base);
+    const stripped = normalizeWhitespace(base.replace(FLEX_GLOBAL_RE, " "));
+    if (isSame) return stripped;
+    const withoutTimeAndDur = normalizeWhitespace(
+      stripped.replace(TIME_TOKEN_GLOBAL_RE, " ").replace(DURATION_GLOBAL_RE, " "),
+    );
+    return withoutTimeAndDur ? `${withoutTimeAndDur} ${cleanToken} ` : `${cleanToken} `;
+  }
+
+  // tag: mutually exclusive single tag
+  const existing = extractTagFromText(base, tags);
+  const existingTag = existing.tagId ? tags.find((tg) => tg.id === existing.tagId) : null;
+  const stripped = existing.cleaned;
+  if (existingTag && `#${existingTag.name}` === cleanToken) {
+    return stripped;
+  }
+  return stripped ? `${stripped} ${cleanToken} ` : `${cleanToken} `;
 }
 
 export function extractTagFromText(text: string, tags: Tag[]): { tagId: string; cleaned: string } {

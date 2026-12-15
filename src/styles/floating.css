@@ -2919,7 +2919,9 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-well-border: var(--w-quick-border);
   --fl-popover-bg: var(--w-card);
   --fl-popover-border: var(--w-card-border);
-  --fl-popover-shadow: var(--w-shadow-float);
+  --fl-popover-shadow:
+    0 10px 24px -6px oklch(14% 0.010 60 / 0.22),
+    0 2px 6px oklch(14% 0.010 60 / 0.10);
   --fl-dock-radius: 0px;
   --fl-dock-bg: var(--w-card);
   --fl-dock-bg-hover: var(--w-panel);
@@ -2934,6 +2936,9 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-surface-tint: color-mix(in oklab, var(--w-bg-base) calc(var(--fl-alpha) * 100%), transparent);
   --fl-surface-border: var(--w-card-border);
   --fl-chrome-bg: color-mix(in oklab, var(--w-shell-bar) 92%, transparent);
+  --fl-popover-shadow:
+    0 12px 28px -6px oklch(8% 0.006 60 / 0.52),
+    0 2px 8px oklch(8% 0.006 60 / 0.28);
   --fl-dock-bg: var(--w-surface);
   --fl-dock-bg-hover: var(--w-card-hover);
   --fl-dock-border: var(--w-card-border);

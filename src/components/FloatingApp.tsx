@@ -18,6 +18,7 @@ import {
   endFloatingResize,
   expandFloatingDock,
   getFloatingState,
+  getPomodoroWindowState,
   getWorkspaceSnapshot,
   isDesktopRuntime,
   listRecurringOccurrencesRange,
@@ -26,6 +27,7 @@ import {
   onFloatingStateUpdated,
   onFloatingSurfaceRefresh,
   onMainThemeSynced,
+  onPomodoroWindowState,
   onWorkspaceUpdated,
   openMainWindowFocus,
   openPomodoroWindow,
@@ -65,7 +67,6 @@ import type {
   Tag,
   Task,
   TaskInput,
-  ThemeMode,
 } from "../types/dayweave";
 import {
   buildMonthGrid,
@@ -86,6 +87,8 @@ import {
 import { buildMiniCalDotMap } from "../utils/miniCalDots";
 import {
   readThemeBootCache,
+  applyDocumentThemeStyle,
+  readThemeStyleBootCache,
   resolveFloatingTheme,
   resolveThemeMode,
   THEME_BOOT_STORAGE_KEY,
@@ -97,8 +100,15 @@ import { findAvailableSlot } from "../utils/timelineLayout";
 import { formatUpcomingSchedule, formatUpcomingWhen, selectUpcomingTasks } from "../utils/floatingUpcoming";
 import { buildFloatingOccurrenceRanges, mergeFloatingOccurrences } from "../utils/floatingOccurrenceRanges";
 import { SortableSubtasks } from "./SortableSubtasks";
-import { ThemeModeIcon } from "./ThemeModeIcon";
-import { FocusIcon, usePomodoro, usePomodoroActions } from "./FloatingPomodoro";
+import {
+  FocusIcon,
+  flowTimerText,
+  isTimerEnding,
+  phases,
+  timerText,
+  usePomodoro,
+  usePomodoroActions,
+} from "./FloatingPomodoro";
 import { taskTip, tip, TooltipHost } from "./TooltipHost";
 
 const WEEKDAY_TINY = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
@@ -247,8 +257,26 @@ export function FloatingApp() {
   }, []);
   const { state: pomo, run: runPomo } = usePomodoro(showToast);
   const pomoActions = usePomodoroActions(pomo, runPomo);
+  const [pomoWinVisible, setPomoWinVisible] = useState(false);
   const settingsBtnRef = useRef<HTMLButtonElement>(null);
   const [keyboardFocus, setKeyboardFocus] = useState(false);
+
+  useEffect(() => {
+    if (!isDesktopRuntime()) return;
+    let active = true;
+    void getPomodoroWindowState()
+      .then((ws) => {
+        if (active && ws) setPomoWinVisible(Boolean(ws.visible));
+      })
+      .catch(() => {});
+    const stop = onPomodoroWindowState((ws) => {
+      if (active) setPomoWinVisible(Boolean(ws.visible));
+    });
+    return () => {
+      active = false;
+      void stop.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, []);
 
   const cancelQuickFocus = useCallback(() => {
     if (quickFocusTimerRef.current !== null) window.clearTimeout(quickFocusTimerRef.current);
@@ -1267,6 +1295,20 @@ export function FloatingApp() {
   }, [effectiveTheme]);
 
   useEffect(() => {
+    applyDocumentThemeStyle(settingsLoaded ? settings.themeStyle : readThemeStyleBootCache());
+  }, [settingsLoaded, settings.themeStyle]);
+
+  useEffect(() => {
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === THEME_BOOT_STORAGE_KEY) {
+        applyDocumentThemeStyle(readThemeStyleBootCache());
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
+  useEffect(() => {
     if (!settingsLoaded || flState.theme !== "follow_main") return;
     void syncMainWindowTheme(mainResolvedTheme).catch(() => {});
   }, [settingsLoaded, flState.theme, mainResolvedTheme]);
@@ -1474,7 +1516,11 @@ export function FloatingApp() {
               {activeNowEntry && (
                 <span
                   className="dw-fl-dock-active-dot"
-                  style={pillAccent ? { background: pillAccent } : undefined}
+                  style={
+                    pillAccent
+                      ? ({ "--fl-dock-dot-color": pillAccent } as CSSProperties)
+                      : undefined
+                  }
                   aria-hidden="true"
                 />
               )}
@@ -1655,7 +1701,7 @@ export function FloatingApp() {
                   onClick={() => setExpandedSubs((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))}
                 >
                   <span>子任务 {subs.filter((s) => s.done).length}/{subs.length}</span>
-                  <svg className="dw-fl-mini-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <svg className="dw-fl-mini-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="m4.5 6.25 3.5 3.5 3.5-3.5" />
                   </svg>
                 </button>
@@ -1774,43 +1820,38 @@ export function FloatingApp() {
         </button>
       </div>
 
-      <div className="dw-fl-pop-section">
-        <div>
-          <div className="dw-fl-pop-head">
-            <span>外观模式</span>
-          </div>
-          <div className="dw-fl-seg cols-3">
+      <div className="dw-fl-ledger">
+        <div className="dw-fl-ledger-row">
+          <span className="dw-fl-row-label">浮窗外观</span>
+          <div className="dw-fl-seg cols-3" role="radiogroup" aria-label="浮窗外观模式">
             {(
               [
-                { value: "follow_main", iconMode: "system", label: "跟随" },
-                { value: "light", iconMode: "light", label: "浅色" },
-                { value: "dark", iconMode: "dark", label: "暗色" },
-              ] as const satisfies readonly {
-                value: FloatingTheme;
-                iconMode: ThemeMode;
-                label: string;
-              }[]
+                { value: "follow_main", label: "跟随" },
+                { value: "light", label: "浅色" },
+                { value: "dark", label: "暗色" },
+              ] as const satisfies readonly { value: FloatingTheme; label: string }[]
             ).map((opt) => (
               <button
                 key={opt.value}
                 type="button"
+                role="radio"
+                aria-checked={flState.theme === opt.value}
                 className={`dw-fl-seg-btn${flState.theme === opt.value ? " is-active" : ""}`}
                 onClick={() => void handleUpdateTheme(opt.value)}
               >
-                <ThemeModeIcon mode={opt.iconMode} size={11} />
-                <span>{opt.label}</span>
+                {opt.label}
               </button>
             ))}
           </div>
         </div>
 
-        <div>
-          <div className="dw-fl-pop-head">
-            <span>显示层级</span>
-          </div>
-          <div className="dw-fl-seg">
+        <div className="dw-fl-ledger-row">
+          <span className="dw-fl-row-label">显示层级</span>
+          <div className="dw-fl-seg" role="radiogroup" aria-label="显示层级">
             <button
               type="button"
+              role="radio"
+              aria-checked={flState.layer === "top"}
               className={`dw-fl-seg-btn${flState.layer === "top" ? " is-active" : ""}`}
               onClick={() => void handleToggleLayer("top")}
             >
@@ -1818,6 +1859,8 @@ export function FloatingApp() {
             </button>
             <button
               type="button"
+              role="radio"
+              aria-checked={flState.layer === "desktop"}
               className={`dw-fl-seg-btn${flState.layer === "desktop" ? " is-active" : ""}`}
               onClick={() => void handleToggleLayer("desktop")}
             >
@@ -1826,9 +1869,9 @@ export function FloatingApp() {
           </div>
         </div>
 
-        <div>
+        <div className="dw-fl-ledger-row is-slider">
           <div className="dw-fl-pop-head">
-            <span>毛玻璃浓度</span>
+            <span className="dw-fl-row-label">毛玻璃浓度</span>
             <span className="dw-fl-pop-val font-mono">{flState.opacity}%</span>
           </div>
           <input
@@ -1842,42 +1885,44 @@ export function FloatingApp() {
             onChange={(e) => void handleUpdateAppearance(Number(e.target.value), flState.hoverClarify)}
           />
         </div>
-      </div>
 
-      <div className="dw-fl-pop-section">
-        <div className="dw-fl-switch-row">
-          <div className="dw-fl-switch-title">
+        <div className="dw-fl-ledger-row is-section-break">
+          <span className="dw-fl-row-label">
             <span>边缘吸附与收起</span>
             {flState.edgeSnap && flState.dockedEdge !== "none" && (
               <button
                 type="button"
-                className="dw-fl-inline-action"
+                className="dw-fl-inline-link"
                 onClick={() => void handleUndock()}
               >
                 脱离边缘
               </button>
             )}
-          </div>
+          </span>
           <button
             type="button"
             role="switch"
             aria-label="边缘吸附与收起"
             aria-checked={flState.edgeSnap}
-            className={`dw-fl-switch${flState.edgeSnap ? " is-on" : ""}`}
+            className={`sw-track${flState.edgeSnap ? " on" : ""}`}
             onClick={() => void handleToggleEdgeSnap()}
-          />
+          >
+            <span className="sw-thumb" />
+          </button>
         </div>
 
-        <div className="dw-fl-switch-row">
-          <div className="dw-fl-switch-title">锁定位置</div>
+        <div className="dw-fl-ledger-row">
+          <span className="dw-fl-row-label">锁定位置</span>
           <button
             type="button"
             role="switch"
             aria-label="锁定位置"
             aria-checked={flState.locked}
-            className={`dw-fl-switch${flState.locked ? " is-on" : ""}`}
+            className={`sw-track${flState.locked ? " on" : ""}`}
             onClick={() => void handleToggleLocked()}
-          />
+          >
+            <span className="sw-thumb" />
+          </button>
         </div>
       </div>
     </div>
@@ -2006,7 +2051,7 @@ export function FloatingApp() {
                 <span className="dw-fl-quick-kbd">Esc</span>
               </div>
               <form className="dw-fl-quick-line is-solid" onSubmit={(e) => void handleSubmitQuick(e, true)}>
-                <svg className="dw-fl-quick-plus-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                <svg className="dw-fl-quick-plus-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                   <path d="M8 3.25v9.5M3.25 8h9.5" />
                 </svg>
                 <input
@@ -2115,7 +2160,7 @@ export function FloatingApp() {
             {...tip(poolOpen ? "收起" : "展开", { side: "top" })}
             onClick={() => setPoolOpen((v) => !v)}
           >
-            <svg className="dw-fl-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg className="dw-fl-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="m18 15-6-6-6 6" />
             </svg>
           </button>
@@ -2252,15 +2297,44 @@ export function FloatingApp() {
           </div>
 
           <div className="dw-fl-tools">
-            <button
-              type="button"
-              className="dw-fl-ico"
-              aria-label="打开番茄浮窗"
-              {...tip("打开番茄浮窗", { side: "bottom" })}
-              onClick={() => void openPomodoroWindow().catch((err) => showToast(`打开番茄浮窗失败：${String(err)}`, true))}
-            >
-              <FocusIcon name="tomato" />
-            </button>
+            {(() => {
+              const pomoActive = Boolean(pomo && pomo.status !== "idle");
+              const pomoPaused = pomo?.status === "paused";
+              const pomoFlowing = pomo?.status === "flow";
+              const pomoGrace = pomo?.status === "grace";
+              const pomoEnding = isTimerEnding(pomo);
+              const pomoPhase = pomo?.phase ?? "focus";
+              const pomoTime = pomo
+                ? pomoFlowing
+                  ? flowTimerText(pomo.flowSeconds ?? 0)
+                  : timerText(pomo.remainingSeconds)
+                : "";
+              const pomoBound = pomo?.boundTitle ?? "自由专注";
+              const pomoSub = pomoActive
+                ? pomoFlowing
+                  ? `心流延续 ${pomoTime} · ${pomoBound}`
+                  : pomoGrace
+                    ? `专注完成 · ${pomoBound}`
+                    : `${phases[pomoPhase]}${pomoPaused ? "已暂停" : "中"} ${pomoTime} · ${pomoBound}`
+                : undefined;
+              return (
+                <button
+                  type="button"
+                  className={`dw-fl-ico dw-fl-pomo-btn${pomoWinVisible ? " is-open" : ""}`}
+                  aria-label="打开番茄浮窗"
+                  aria-pressed={pomoWinVisible}
+                  data-phase={pomoPhase}
+                  data-status={pomo?.status ?? "idle"}
+                  data-ending={pomoEnding || undefined}
+                  data-open={pomoWinVisible || undefined}
+                  {...tip(pomoWinVisible ? "查看番茄浮窗" : "打开番茄浮窗", { side: "bottom", sub: pomoSub })}
+                  onClick={() => void openPomodoroWindow().catch((err) => showToast(`打开番茄浮窗失败：${String(err)}`, true))}
+                >
+                  <FocusIcon name="tomato" />
+                  {pomoActive && <i className="dw-fl-pomo-badge" aria-hidden="true" />}
+                </button>
+              );
+            })()}
             {settingsTrigger}
             <button
               type="button"
@@ -2416,7 +2490,7 @@ export function FloatingApp() {
                     <span>已完成 ({doneToday.length})</span>
                     <span className="dw-fl-group-toggle-hint">
                       <span>{showDone ? "收起" : "展开"}</span>
-                      <svg className="dw-fl-mini-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                      <svg className="dw-fl-mini-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                         <path d="m4.5 6.25 3.5 3.5 3.5-3.5" />
                       </svg>
                     </span>
@@ -2430,7 +2504,7 @@ export function FloatingApp() {
 
             <div className="dw-fl-quick-wrap">
               <form className="dw-fl-quick-line" onSubmit={(e) => void handleSubmitQuick(e, false)}>
-                <svg className="dw-fl-quick-plus-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                <svg className="dw-fl-quick-plus-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                   <path d="M8 3.25v9.5M3.25 8h9.5" />
                 </svg>
                 <input
@@ -2506,7 +2580,7 @@ export function FloatingApp() {
                   {...tip("上个月", { side: "bottom" })}
                   onClick={() => setMonthAnchor((d) => shiftMonth(d, -1))}
                 >
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="M9.75 4 5.75 8l4 4" />
                   </svg>
                 </button>
@@ -2528,7 +2602,7 @@ export function FloatingApp() {
                   {...tip("下个月", { side: "bottom" })}
                   onClick={() => setMonthAnchor((d) => shiftMonth(d, 1))}
                 >
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="M6.25 4 10.25 8l-4 4" />
                   </svg>
                 </button>
@@ -2539,7 +2613,7 @@ export function FloatingApp() {
                 onClick={() => void switchView("month-board")}
               >
                 <span>展开大月历</span>
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M9.5 3h3.5v3.5M6.5 13H3V9.5M13 3 8.75 7.25M3 13l4.25-4.25" />
                 </svg>
               </button>
@@ -2619,7 +2693,7 @@ export function FloatingApp() {
 
             <div className="dw-fl-quick-wrap">
               <form className="dw-fl-quick-line" onSubmit={(e) => void handleSubmitQuick(e, false)}>
-                <svg className="dw-fl-quick-plus-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                <svg className="dw-fl-quick-plus-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                   <path d="M8 3.25v9.5M3.25 8h9.5" />
                 </svg>
                 <input
@@ -2679,7 +2753,7 @@ export function FloatingApp() {
                   className="dw-fl-nav-seg"
                   onClick={() => setMonthAnchor((d) => shiftMonth(d, -1))}
                 >
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="M9.75 4 5.75 8l4 4" />
                   </svg>
                   <span>上月</span>
@@ -2700,7 +2774,7 @@ export function FloatingApp() {
                   onClick={() => setMonthAnchor((d) => shiftMonth(d, 1))}
                 >
                   <span>下月</span>
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="M6.25 4 10.25 8l-4 4" />
                   </svg>
                 </button>
@@ -2711,7 +2785,7 @@ export function FloatingApp() {
                 onClick={() => void switchView("month-compact")}
               >
                 <span>收为紧凑月历</span>
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M13 3 9 7m0-3v3h3M3 13l4-4m0 3V9H4" />
                 </svg>
               </button>

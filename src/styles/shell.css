@@ -118,7 +118,7 @@
   height: 34px;
   padding: 0 96px 0 34px;
   font-size: 13px;
-  border-radius: 10px;
+  border-radius: var(--w-radius-md);
   border: 1px solid var(--w-quick-border);
   background: var(--w-quick-bg);
   color: var(--w-text);
@@ -150,7 +150,7 @@
 .dw-quick-help-btn,
 .dw-quick-detail-btn {
   height: 24px;
-  border-radius: 6px;
+  border-radius: var(--w-radius-sm);
   border: none;
   background: transparent;
   color: var(--w-text-2);
@@ -345,7 +345,7 @@
   display: grid;
   grid-template-columns: repeat(2, 1fr);
   padding: 2px;
-  border-radius: 9px;
+  border-radius: var(--w-radius-md);
   border: 1px solid var(--w-seg-track-border);
   background: var(--w-seg-track);
 }
@@ -356,7 +356,7 @@
   bottom: 2px;
   left: 2px;
   width: calc(50% - 2px);
-  border-radius: 7px;
+  border-radius: var(--w-radius-sm);
   background: var(--w-seg-thumb);
   border: 1px solid var(--w-seg-thumb-border);
   transition: transform 200ms var(--w-ease);
@@ -373,7 +373,7 @@
   min-width: 38px;
   height: 24px;
   padding: 0 12px;
-  border-radius: 7px;
+  border-radius: var(--w-radius-sm);
   border: none;
   background: transparent;
   color: var(--w-text-2);
@@ -401,7 +401,7 @@
 .dw-win-btn {
   width: 32px;
   height: 28px;
-  border-radius: 7px;
+  border-radius: var(--w-radius-sm);
   border: none;
   background: transparent;
   color: var(--w-text-2);
@@ -561,7 +561,7 @@
   box-shadow: var(--w-rail-count-slate-shadow), 0 0 0 1.5px var(--w-rail-count-ring);
 }
 
-/* TitleBar Quiet Pomodoro Window Toggle (no duplicate countdown pill) */
+/* TitleBar Quiet Pomodoro Window Toggle — Integrated Instrument Chrome (Skylight / Coral / Terrazzo) */
 .dw-tb-pomo-wrap {
   position: relative;
   display: inline-flex;
@@ -592,39 +592,155 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
+  width: 32px;
   height: 30px;
   padding: 0;
-  border: 1px solid var(--w-seg-track-border);
-  border-radius: 8px;
-  background: var(--w-seg-track);
+  border: 1px solid transparent;
+  border-radius: var(--w-radius-md);
+  background: transparent;
   color: var(--w-text-2);
   cursor: pointer;
-  transition: background var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease);
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  transition:
+    background-color var(--w-dur-fast) var(--w-ease),
+    color var(--w-dur-fast) var(--w-ease),
+    border-color var(--w-dur-fast) var(--w-ease),
+    transform 90ms var(--w-ease);
 }
-.dw-tb-pomo-icon-btn:hover,
-.dw-tb-pomo-icon-btn.is-open {
-  background: var(--tb-phase-soft);
-  border-color: var(--tb-phase-border);
-  color: var(--tb-phase-ink);
+.dw-tb-pomo-icon-btn::before {
+  content: "";
+  position: absolute;
+  inset: -7px -4px;
 }
-.dw-tb-pomo-icon-btn.is-open:hover {
-  border-color: var(--tb-phase);
+.dw-tb-pomo-icon-btn svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  transform: translateY(-0.5px);
 }
 
+/* Hover: quiet neutral chrome step (one signal, no sudden red flood) */
+@media (hover: hover) {
+  .dw-tb-pomo-icon-btn:hover:not(:disabled) {
+    background: var(--w-hover);
+    color: var(--w-text);
+  }
+}
+
+/* Focus-visible: instant focus ring (no fade-in) */
+.dw-tb-pomo-icon-btn:focus-visible {
+  outline-color: var(--w-focus-outline);
+}
+
+/* Active press */
+.dw-tb-pomo-icon-btn:active:not(:disabled) {
+  transform: translateY(1px);
+  background: var(--w-hover-strong);
+}
+
+/* Disabled: three channels (opacity, cursor, neutral surface) */
+.dw-tb-pomo-icon-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  background: transparent;
+  color: var(--w-text-3);
+}
+
+/* Window Open (toggled ON): calm elevated neutral thumb matching [日 | 月] */
+.dw-tb-pomo-icon-btn.is-open {
+  background: var(--w-seg-thumb);
+  border-color: var(--w-seg-thumb-border);
+  color: var(--w-text);
+  box-shadow: var(--w-seg-thumb-shadow);
+}
+@media (hover: hover) {
+  .dw-tb-pomo-icon-btn.is-open:hover:not(:disabled) {
+    background: var(--w-card-hover);
+    border-color: var(--w-border-strong);
+    color: var(--w-text);
+  }
+}
+
+/* Active Timer Session: restrained phase ink on glyph + bottom hairline indicator */
+.dw-tb-pomo-wrap[data-status="running"] .dw-tb-pomo-icon-btn,
+.dw-tb-pomo-wrap[data-status="flow"] .dw-tb-pomo-icon-btn,
+.dw-tb-pomo-wrap[data-status="grace"] .dw-tb-pomo-icon-btn {
+  color: var(--tb-phase-ink);
+}
+.dw-tb-pomo-wrap[data-status="running"] .dw-tb-pomo-icon-btn svg,
+.dw-tb-pomo-wrap[data-status="paused"] .dw-tb-pomo-icon-btn svg,
+.dw-tb-pomo-wrap[data-status="flow"] .dw-tb-pomo-icon-btn svg,
+.dw-tb-pomo-wrap[data-status="grace"] .dw-tb-pomo-icon-btn svg {
+  transform: translateY(-2px);
+}
+
+/* Bottom centered hairline phase indicator (replaces cramped corner dot) */
 .dw-tb-pomo-badge {
   position: absolute;
-  top: 3px;
-  right: 3px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
+  left: 50%;
+  bottom: 3px;
+  width: 12px;
+  height: 2px;
+  border-radius: var(--w-radius-pill);
   background: var(--tb-phase);
+  transform: translateX(-50%);
   pointer-events: none;
+  transition: opacity var(--w-dur-fast) var(--w-ease), transform var(--w-dur-fast) var(--w-ease);
 }
 .dw-tb-pomo-wrap[data-status="paused"] .dw-tb-pomo-badge {
-  width: 5.5px;
-  height: 5.5px;
-  background: transparent;
-  border: 1.5px solid var(--tb-phase);
+  width: 8px;
+  opacity: 0.45;
+}
+.dw-tb-pomo-wrap[data-status="flow"] .dw-tb-pomo-badge,
+.dw-tb-pomo-wrap[data-status="grace"] .dw-tb-pomo-badge {
+  width: 14px;
+}
+.dw-tb-pomo-wrap[data-ending="true"] .dw-tb-pomo-badge {
+  animation: dw-tb-pomo-ending 1s var(--w-ease) infinite;
+}
+
+@keyframes dw-tb-pomo-ending {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.28;
+  }
+}
+
+/* Coral: soft letterpress open button matching warm cotton surface */
+:root[data-style="coral"] .dw-tb-pomo-icon-btn.is-open {
+  box-shadow: var(--w-btn-ghost-shadow);
+}
+
+/* Terrazzo: crisp 0px architectural geometry, solid ink frame when open */
+:root[data-style="terrazzo"] .dw-tb-pomo-icon-btn {
+  border-radius: 0px;
+}
+:root[data-style="terrazzo"] .dw-tb-pomo-icon-btn.is-open {
+  background: var(--w-card);
+  border-color: var(--w-card-border);
+  color: var(--w-text);
+  box-shadow: none;
+}
+:root[data-style="terrazzo"] .dw-tb-pomo-wrap[data-status="running"] .dw-tb-pomo-icon-btn.is-open,
+:root[data-style="terrazzo"] .dw-tb-pomo-wrap[data-status="flow"] .dw-tb-pomo-icon-btn.is-open,
+:root[data-style="terrazzo"] .dw-tb-pomo-wrap[data-status="grace"] .dw-tb-pomo-icon-btn.is-open {
+  color: var(--tb-phase-ink);
+}
+:root[data-style="terrazzo"] .dw-tb-pomo-badge {
+  border-radius: 0px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dw-tb-pomo-icon-btn {
+    transition: none;
+  }
+  .dw-tb-pomo-icon-btn:active:not(:disabled) {
+    transform: none;
+  }
+  .dw-tb-pomo-wrap[data-ending="true"] .dw-tb-pomo-badge {
+    animation: none;
+  }
 }

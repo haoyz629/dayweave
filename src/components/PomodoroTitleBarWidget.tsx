@@ -1,5 +1,5 @@
 import type { PomodoroState } from "../types/dayweave";
-import { FocusIcon, isTimerEnding, phases, timerText } from "./FloatingPomodoro";
+import { FocusIcon, flowTimerText, isTimerEnding, phases, timerText } from "./FloatingPomodoro";
 import { tip } from "./TooltipHost";
 
 interface PomodoroTitleBarWidgetProps {
@@ -23,12 +23,20 @@ export function PomodoroTitleBarWidget({
 
   const active = state.status !== "idle";
   const paused = state.status === "paused";
+  const flowing = state.status === "flow";
+  const grace = state.status === "grace";
   const ending = isTimerEnding(state);
   const label = phases[state.phase];
-  const time = timerText(state.remainingSeconds);
+  const time = flowing ? flowTimerText(state.flowSeconds ?? 0) : timerText(state.remainingSeconds);
   const boundLabel = state.boundTitle ?? "自由专注";
   const actionLabel = windowVisible ? "隐藏番茄浮窗" : "显示番茄浮窗";
-  const sub = active ? `${label}${paused ? "已暂停" : "中"} ${time} · ${boundLabel}` : undefined;
+  const sub = active
+    ? flowing
+      ? `心流延续 ${time} · ${boundLabel}`
+      : grace
+        ? `专注完成 · ${boundLabel}`
+        : `${label}${paused ? "已暂停" : "中"} ${time} · ${boundLabel}`
+    : undefined;
 
   return (
     <div

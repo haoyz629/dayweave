@@ -1657,11 +1657,16 @@ html[data-theme="dark"] .dw-settings-minimap-preview {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   padding: 2px;
-  border-radius: 9px;
+  border-radius: var(--w-radius-md);
   border: 1px solid var(--w-seg-track-border);
   background: var(--w-seg-track);
+  box-shadow: var(--w-seg-track-shadow);
   flex-shrink: 0;
   min-width: 264px;
+}
+.dw-theme-seg.is-cols-2 {
+  grid-template-columns: repeat(2, 1fr);
+  min-width: 184px;
 }
 .dw-theme-seg-thumb {
   position: absolute;
@@ -1669,19 +1674,23 @@ html[data-theme="dark"] .dw-settings-minimap-preview {
   bottom: 2px;
   left: 2px;
   width: calc((100% - 4px) / 3);
-  border-radius: 7px;
+  border-radius: var(--w-radius-sm);
   background: var(--w-seg-thumb);
   border: 1px solid var(--w-seg-thumb-border);
+  box-shadow: var(--w-seg-thumb-shadow);
   transition: transform 200ms var(--w-ease);
   pointer-events: none;
   z-index: 0;
+}
+.dw-theme-seg.is-cols-2 .dw-theme-seg-thumb {
+  width: calc((100% - 4px) / 2);
 }
 .dw-theme-seg-btn {
   position: relative;
   z-index: 1;
   height: 28px;
   padding: 0 10px;
-  border-radius: 7px;
+  border-radius: var(--w-radius-sm);
   border: none;
   background: transparent;
   color: var(--w-text-2);
@@ -2845,5 +2854,175 @@ dialog.dw-modal.dw-update-modal {
   }
   .dw-pomo-rhythm-cell:nth-child(n + 3) {
     border-top: 1px solid var(--w-border);
+  }
+}
+
+/* =========================================================================
+   Settings Appearance — 3-Theme Style Picker (Skylight / Coral / Terrazzo)
+   ========================================================================= */
+.dw-theme-style-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--w-border);
+}
+
+.dw-theme-style-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dw-theme-style-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.dw-theme-style-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px;
+  border-radius: var(--w-radius-lg);
+  border: 1px solid var(--w-border-strong);
+  background: var(--w-panel);
+  color: var(--w-text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--w-dur-fast) var(--w-ease), background-color var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-theme-style-card:hover:not(:disabled) {
+  border-color: var(--w-accent-border);
+  background: var(--w-card-hover);
+}
+
+.dw-theme-style-card.is-active {
+  border-color: var(--w-accent);
+  box-shadow: 0 0 0 1px var(--w-accent);
+  background: var(--w-card);
+}
+
+.dw-theme-style-card:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.dw-theme-style-preview {
+  height: 54px;
+  width: 100%;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid oklch(50% 0.01 250 / 0.22);
+}
+
+.dw-theme-style-card.is-skylight .dw-theme-style-preview {
+  background: oklch(96.4% 0.011 248);
+  border-color: oklch(74% 0.022 248 / 0.45);
+}
+.dw-theme-style-card.is-skylight .dw-tsp-rail { background: oklch(93% 0.018 248); border-right: 1px solid oklch(74% 0.02 248 / 0.25); }
+.dw-theme-style-card.is-skylight .dw-tsp-bar { background: oklch(52% 0.168 258); }
+.dw-theme-style-card.is-skylight .dw-tsp-pomo { background: oklch(99.6% 0.003 248); border-radius: 5px; border: 1px solid oklch(74% 0.02 248 / 0.35); }
+.dw-theme-style-card.is-skylight .dw-tsp-track { background: oklch(53% 0.172 28); }
+.dw-theme-style-card.is-skylight .dw-tsp-cta { background: oklch(53% 0.172 28); border-radius: 3px; }
+
+.dw-theme-style-card.is-coral .dw-theme-style-preview {
+  background: oklch(95.2% 0.008 62);
+  border-color: oklch(80% 0.012 54);
+}
+.dw-theme-style-card.is-coral .dw-tsp-rail { background: oklch(92.4% 0.009 60); border-right: 1px solid oklch(83% 0.011 56); }
+.dw-theme-style-card.is-coral .dw-tsp-bar { background: oklch(54% 0.165 29); }
+.dw-theme-style-card.is-coral .dw-tsp-pomo { background: oklch(98.8% 0.005 78); border-radius: 5px; border: 1px solid oklch(80% 0.012 52); box-shadow: 2px 2px 5px -2px oklch(32% 0.03 50 / 0.25); }
+.dw-theme-style-card.is-coral .dw-tsp-track { background: oklch(54% 0.165 29); }
+.dw-theme-style-card.is-coral .dw-tsp-cta { background: oklch(22% 0.011 40); border-radius: 3px; }
+
+.dw-theme-style-card.is-terrazzo .dw-theme-style-preview {
+  background: oklch(96% 0.009 82);
+  border-radius: 0;
+  border: 2px solid oklch(16% 0.006 60);
+}
+.dw-theme-style-card.is-terrazzo .dw-tsp-rail { background: oklch(92% 0.012 82); border-right: 1px solid oklch(76% 0.012 80); }
+.dw-theme-style-card.is-terrazzo .dw-tsp-bar { background: oklch(49% 0.155 36); }
+.dw-theme-style-card.is-terrazzo .dw-tsp-pomo { background: oklch(99.5% 0.003 82); border-radius: 0; border: 1.5px solid oklch(16% 0.006 60); box-shadow: 2px 2px 0 oklch(86% 0.014 80); }
+.dw-theme-style-card.is-terrazzo .dw-tsp-track { background: oklch(49% 0.155 36); }
+.dw-theme-style-card.is-terrazzo .dw-tsp-cta { background: oklch(16% 0.006 60); border-radius: 0; }
+
+.dw-tsp-main {
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 5px;
+}
+.dw-tsp-bar {
+  height: 3px;
+  width: 44%;
+  border-radius: 2px;
+}
+.dw-tsp-pomo {
+  flex: 1;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 4px 6px;
+  overflow: hidden;
+}
+.dw-tsp-track {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+}
+.dw-tsp-cta {
+  width: 24px;
+  height: 9px;
+}
+
+.dw-theme-style-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.dw-theme-style-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.dw-theme-style-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--w-text);
+}
+
+.dw-theme-style-active {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: var(--w-radius-sm);
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.dw-theme-style-desc {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--w-text-3);
+}
+
+@media (max-width: 760px) {
+  .dw-theme-style-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

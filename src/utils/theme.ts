@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { FloatingTheme, ResolvedTheme, ThemeMode } from "../types/dayweave";
+import type { FloatingTheme, ResolvedTheme, ThemeMode, ThemeStyle } from "../types/dayweave";
 
 export const THEME_BOOT_STORAGE_KEY = "dayweave.theme_boot";
 export const THEME_CYCLE_ORDER: readonly ThemeMode[] = ["system", "light", "dark"];
@@ -7,6 +7,17 @@ export const THEME_MODE_LABELS: Record<ThemeMode, string> = {
   system: "跟随系统",
   light: "浅色模式",
   dark: "暗色模式",
+};
+export const THEME_STYLE_ORDER: readonly ThemeStyle[] = ["skylight", "coral", "terrazzo"];
+export const THEME_STYLE_LABELS: Record<ThemeStyle, string> = {
+  skylight: "Skylight 天光云母",
+  coral: "Coral 温润棉纸",
+  terrazzo: "Terrazzo 建筑暖纸",
+};
+export const THEME_STYLE_DESCRIPTIONS: Record<ThemeStyle, string> = {
+  skylight: "优化版默认主题，清透天蓝云母与宝石蓝，保留熟悉层次",
+  coral: "暖灰毛毡底壳配棉纸白卡、柔和圆角与暖珊瑚专注信号",
+  terrazzo: "建筑暖纸配纯直角 2px 墨框、硬偏移投影与单一砖红信号",
 };
 export const FLOATING_THEME_CYCLE_ORDER: readonly FloatingTheme[] = ["follow_main", "light", "dark"];
 export const FLOATING_THEME_LABELS: Record<FloatingTheme, string> = {
@@ -29,6 +40,12 @@ export function normalizeThemeMode(raw: unknown): ThemeMode {
   if (raw === "dark") return "dark";
   if (raw === "system") return "system";
   return "light";
+}
+
+export function normalizeThemeStyle(raw: unknown): ThemeStyle {
+  if (raw === "coral") return "coral";
+  if (raw === "terrazzo") return "terrazzo";
+  return "skylight";
 }
 
 export function normalizeFloatingTheme(raw: unknown): FloatingTheme {
@@ -88,6 +105,11 @@ export function applyDocumentTheme(resolved: ResolvedTheme): void {
   document.documentElement.style.colorScheme = resolved;
 }
 
+export function applyDocumentThemeStyle(style: ThemeStyle): void {
+  if (typeof document === "undefined") return;
+  document.documentElement.dataset.style = normalizeThemeStyle(style);
+}
+
 export function readThemeBootCache(): ResolvedTheme | null {
   if (typeof window === "undefined") return null;
   try {
@@ -105,10 +127,23 @@ export function readThemeBootCache(): ResolvedTheme | null {
   return null;
 }
 
-export function writeThemeBootCache(mode: ThemeMode, resolved: ResolvedTheme): void {
+export function readThemeStyleBootCache(): ThemeStyle {
+  if (typeof window === "undefined") return "skylight";
+  try {
+    const raw = window.localStorage.getItem(THEME_BOOT_STORAGE_KEY);
+    if (!raw) return "skylight";
+    const parsed = JSON.parse(raw) as { style?: unknown };
+    return normalizeThemeStyle(parsed.style);
+  } catch {
+    return "skylight";
+  }
+}
+
+export function writeThemeBootCache(mode: ThemeMode, resolved: ResolvedTheme, style?: ThemeStyle): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(THEME_BOOT_STORAGE_KEY, JSON.stringify({ mode, resolved }));
+    const nextStyle = style ?? readThemeStyleBootCache();
+    window.localStorage.setItem(THEME_BOOT_STORAGE_KEY, JSON.stringify({ mode, resolved, style: nextStyle }));
   } catch {
     // Ignore storage write errors in private or restricted contexts
   }

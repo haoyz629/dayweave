@@ -23,22 +23,22 @@ const KEY_MINI_CUSTOM: &str = "pomodoro.window.mini_custom";
 pub const EXPANDED_WIDTH: f64 = 368.0;
 pub const EXPANDED_DEFAULT_HEIGHT: f64 = 312.0;
 const EXPANDED_MIN_HEIGHT: f64 = 300.0;
-const EXPANDED_MAX_HEIGHT: f64 = 480.0;
-const DOCK_WIDTH: f64 = 124.0;
-const DOCK_HEIGHT: f64 = 84.0;
+const EXPANDED_MAX_HEIGHT: f64 = 520.0;
+const DOCK_WIDTH: f64 = 132.0;
+const DOCK_HEIGHT: f64 = 92.0;
 const DOCK_SNAP: f64 = 16.0;
 const DOCK_RELEASE: f64 = 40.0;
 
 // Visual mini capsule + 12px transparent shadow/beam padding per side (24px total)
 const WINDOW_OUTER_PAD: f64 = 24.0;
-pub const MINI_MIN_WIDTH: f64 = 252.0; // auto-fit min (228 + 24)
-pub const MINI_DEFAULT_WIDTH: f64 = 280.0;
+pub const MINI_MIN_WIDTH: f64 = 260.0; // auto-fit min (236 + 24)
+pub const MINI_DEFAULT_WIDTH: f64 = 292.0; // default (268 + 24)
 pub const MINI_MAX_WIDTH: f64 = 384.0; // auto-fit max (360 + 24)
-pub const MINI_CUSTOM_MIN_CARD_WIDTH: f64 = 208.0;
-pub const MINI_CUSTOM_MAX_WIDTH: f64 = 544.0; // 520 + 24
-pub const MINI_MIN_HEIGHT: f64 = 66.0; // 42 + 24
-pub const MINI_HEIGHT: f64 = 74.0; // default 50 + 24
-pub const MINI_MAX_HEIGHT: f64 = 98.0; // 74 + 24
+pub const MINI_CUSTOM_MIN_CARD_WIDTH: f64 = 216.0;
+pub const MINI_CUSTOM_MAX_WIDTH: f64 = 584.0; // 560 + 24
+pub const MINI_MIN_HEIGHT: f64 = 78.0; // 54 + 24
+pub const MINI_HEIGHT: f64 = 86.0; // default 62 + 24
+pub const MINI_MAX_HEIGHT: f64 = 136.0; // 112 + 24
 
 const SIDEBAR_AVOID_GAP_LOGICAL: f64 = 12.0;
 const DODGE_ANIM_DURATION_MS: u64 = 170;
@@ -243,8 +243,8 @@ fn current_expanded_height(app: &AppHandle) -> f64 {
 }
 
 pub fn min_mini_window_width_for_height(win_h_log: f64) -> f64 {
-    let card_h = (win_h_log - WINDOW_OUTER_PAD).clamp(42.0, 74.0);
-    let min_card_w = (216.0 * (card_h / 50.0)).round().max(MINI_CUSTOM_MIN_CARD_WIDTH);
+    let card_h = (win_h_log - WINDOW_OUTER_PAD).clamp(54.0, 112.0);
+    let min_card_w = (224.0 * (card_h / 62.0)).round().max(MINI_CUSTOM_MIN_CARD_WIDTH);
     min_card_w + WINDOW_OUTER_PAD
 }
 
@@ -926,6 +926,21 @@ pub fn end_mini_resize(app: &AppHandle) -> Result<PomodoroWindowStateDto, String
     rt.drag_active.store(false, Ordering::SeqCst);
     if let Some(s) = session {
         if let Some(win) = app.get_webview_window(POMODORO_LABEL) {
+            // Apply the final cursor sample on release so fast drags never drop the trailing delta.
+            if let Some((cx, cy)) = floating_window::win_get_cursor_pos() {
+                let (nx, ny, nw, nh) = compute_edge_resize_rect(
+                    s.edge,
+                    s.start_x,
+                    s.start_y,
+                    s.start_w,
+                    s.start_h,
+                    cx - s.start_cursor_x,
+                    cy - s.start_cursor_y,
+                    s.scale,
+                    s.work_rect,
+                );
+                floating_window::win_set_rect_direct(&win, nx, ny, nw, nh);
+            }
             if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
                 let scale = s.scale.max(0.5);
                 let h_log = ((size.height as f64) / scale).clamp(MINI_MIN_HEIGHT, MINI_MAX_HEIGHT).round();
@@ -1402,31 +1417,31 @@ mod tests {
     #[test]
     fn edge_resize_left_anchors_right_and_clamps_bounds() {
         let work = (0, 0, 1920, 1040);
-        // Dragging west edge left by 100px grows width 280 -> 380 while keeping right edge = 1280
-        let (x, y, w, h) = compute_edge_resize_rect(ResizeEdge::W, 1000, 100, 280, 74, -100, 0, 1.0, work);
-        assert_eq!((x, y, w, h), (900, 100, 380, 74));
-        assert_eq!(x + w, 1280);
+        // Dragging west edge left by 100px grows width 292 -> 392 while keeping right edge = 1292
+        let (x, y, w, h) = compute_edge_resize_rect(ResizeEdge::W, 1000, 100, 292, 86, -100, 0, 1.0, work);
+        assert_eq!((x, y, w, h), (900, 100, 392, 86));
+        assert_eq!(x + w, 1292);
 
-        // Dragging west edge past minimum clamps cleanly while keeping right edge = 1280
-        let (x2, _, w2, _) = compute_edge_resize_rect(ResizeEdge::W, 1000, 100, 280, 74, 220, 0, 1.0, work);
-        assert_eq!(w2, min_mini_window_width_for_height(74.0) as i32);
-        assert_eq!(x2 + w2, 1280);
+        // Dragging west edge past minimum clamps cleanly while keeping right edge = 1292
+        let (x2, _, w2, _) = compute_edge_resize_rect(ResizeEdge::W, 1000, 100, 292, 86, 220, 0, 1.0, work);
+        assert_eq!(w2, min_mini_window_width_for_height(86.0) as i32);
+        assert_eq!(x2 + w2, 1292);
     }
 
     #[test]
     fn edge_resize_nw_anchors_bottom_right_and_south_expands_min_width() {
         let work = (0, 0, 1920, 1040);
-        // Dragging NW corner up-left anchors bottom-right (1280, 274)
-        let (x, y, w, h) = compute_edge_resize_rect(ResizeEdge::NW, 1000, 200, 280, 74, -80, -24, 1.0, work);
-        assert_eq!(x + w, 1280);
-        assert_eq!(y + h, 274);
-        assert_eq!(w, 360);
-        assert_eq!(h, 98);
+        // Dragging NW corner up-left anchors bottom-right (1292, 286)
+        let (x, y, w, h) = compute_edge_resize_rect(ResizeEdge::NW, 1000, 200, 292, 86, -150, -50, 1.0, work);
+        assert_eq!(x + w, 1292);
+        assert_eq!(y + h, 286);
+        assert_eq!(w, 442);
+        assert_eq!(h, 136);
 
         // Pure vertical south drag on a narrow capsule automatically widens to height-safe min width
         let (_, _, w_tall, h_tall) =
-            compute_edge_resize_rect(ResizeEdge::S, 400, 100, 228, 74, 0, 40, 1.0, work);
-        assert_eq!(h_tall, 98);
-        assert!(w_tall >= min_mini_window_width_for_height(98.0) as i32);
+            compute_edge_resize_rect(ResizeEdge::S, 400, 100, 240, 86, 0, 60, 1.0, work);
+        assert_eq!(h_tall, 136);
+        assert!(w_tall >= min_mini_window_width_for_height(136.0) as i32);
     }
 }

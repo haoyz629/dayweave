@@ -14,6 +14,7 @@ import { RecurringView } from "./components/RecurringView";
 import { SettingsView } from "./components/SettingsView";
 import { TitleBar } from "./components/TitleBar";
 import { PomodoroTitleBarWidget } from "./components/PomodoroTitleBarWidget";
+import { FocusProvider } from "./components/FocusHistory";
 import { usePomodoro, usePomodoroActions, type FocusTarget } from "./components/FloatingPomodoro";
 import { TooltipHost } from "./components/TooltipHost";
 import { TrashView } from "./components/TrashView";
@@ -94,9 +95,11 @@ import { isShortcutRecorderTarget, matchesNewTaskShortcut } from "./utils/newTas
 import { isMultiDay, overdueTasksOn, planOverdue, scheduleState, todayOccupancy, type OverdueAction, type TaskScheduleChange } from "./utils/overdueRollover";
 import {
   applyDocumentTheme,
+  applyDocumentThemeStyle,
   nextThemeMode,
   resolveThemeMode,
   THEME_MODE_LABELS,
+  THEME_STYLE_LABELS,
   useSystemPrefersDark,
   writeThemeBootCache,
 } from "./utils/theme";
@@ -256,9 +259,10 @@ export default function App() {
   useEffect(() => {
     if (!loaded) return;
     applyDocumentTheme(resolvedTheme);
-    writeThemeBootCache(settings.themeMode, resolvedTheme);
+    applyDocumentThemeStyle(settings.themeStyle);
+    writeThemeBootCache(settings.themeMode, resolvedTheme, settings.themeStyle);
     void syncMainWindowTheme(resolvedTheme).catch(() => {});
-  }, [loaded, settings.themeMode, resolvedTheme]);
+  }, [loaded, settings.themeMode, settings.themeStyle, resolvedTheme]);
 
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [inspectorPreview, setInspectorPreview] = useState<Task | null>(null);
@@ -1719,6 +1723,7 @@ export default function App() {
       if (!loaded || settingWritePending.current) return;
       const keyMap: Record<keyof AppSettings, string> = {
         themeMode: "ui.theme_mode",
+        themeStyle: "ui.theme_style",
         showLunar: "ui.show_lunar",
         snapStep: "ui.snap_step",
         defaultDuration: "ui.default_duration",
@@ -1756,6 +1761,8 @@ export default function App() {
                 ? "主应用已切换为暗色模式"
                 : "主应用已切换为浅色模式",
           );
+        } else if (key === "themeStyle") {
+          showToast(`界面主题已切换为：${THEME_STYLE_LABELS[value as AppSettings["themeStyle"]]}`);
         } else if (key === "newTaskShortcut") {
           showToast(value ? `新建任务快捷键已设为 ${String(value)}` : "已关闭新建任务快捷键");
         } else {
@@ -1821,6 +1828,7 @@ export default function App() {
 
   return (
     <div className={`win-app${poolDrag?.moved || subtaskDrag.drag?.moved ? " is-pool-dragging" : ""}`}>
+      <FocusProvider today={clock.date} revision={pomo?.historyRevision ?? 0}>
       <TitleBar
         activeModule={activeModule}
         calendarView={calendarView}
@@ -2375,6 +2383,7 @@ export default function App() {
       {pomoActions.dialog}
       {/* UNIFIED WHITE-CARD PORTAL TOOLTIP HOST */}
       <TooltipHost />
+      </FocusProvider>
     </div>
   );
 }

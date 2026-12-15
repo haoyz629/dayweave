@@ -13,6 +13,9 @@ import type {
   PomodoroBinding,
   PomodoroCompleted,
   PomodoroDailyStat,
+  PomodoroScope,
+  PomodoroSession,
+  PomodoroTargetStat,
   PomodoroPhase,
   PomodoroSettings,
   PomodoroState,
@@ -385,6 +388,7 @@ function createInitialDevStore(): DevStore {
     archivedRecurringRules: [],
     occurrenceRecords: {},
     settings: {
+      "ui.theme_style": "skylight",
       "ui.show_lunar": "true",
       "ui.snap_step": "15",
       "ui.default_duration": "0",
@@ -1204,6 +1208,9 @@ export const pomodoroResume = (expectedGeneration?: number) => invokeDesktop<Pom
 export const pomodoroReset = (phase?: PomodoroPhase, expectedGeneration?: number) => invokeDesktop<PomodoroState>("pomodoro_reset", { phase, expectedGeneration });
 export const pomodoroSkip = (expectedGeneration?: number) => invokeDesktop<PomodoroState>("pomodoro_skip", { expectedGeneration });
 export const pomodoroAddMinutes = (minutes: number, expectedGeneration?: number) => invokeDesktop<PomodoroState>("pomodoro_add_minutes", { minutes, expectedGeneration });
+export const pomodoroEnterFlow = (expectedGeneration?: number) => invokeDesktop<PomodoroState>("pomodoro_enter_flow", { expectedGeneration });
+export const pomodoroFinishFlow = (startBreak: boolean, expectedGeneration?: number) => invokeDesktop<PomodoroState>("pomodoro_finish_flow", { startBreak, expectedGeneration });
+export const pomodoroHoldGrace = (hold: boolean) => invokeDesktop<PomodoroState>("pomodoro_hold_grace", { hold });
 export const pomodoroBindTask = (input: PomodoroBinding & { replace?: boolean; expectedGeneration?: number }) =>
   invokeDesktop<PomodoroState>("pomodoro_bind_task", { input });
 export const playPomodoroChime = (focusDone: boolean) => invokeDesktop<void>("play_pomodoro_chime", { focusDone });
@@ -1211,6 +1218,10 @@ export const updatePomodoroSettings = (settings: PomodoroSettings) =>
   invokeDesktop<PomodoroState>("update_pomodoro_settings", { settings });
 export const listPomodoroDailyStats = (fromDate: string, toDate: string) =>
   invokeDesktop<PomodoroDailyStat[]>("list_pomodoro_daily_stats", { fromDate, toDate });
+export const pomodoroTargetStats = (today: string): Promise<PomodoroTargetStat[]> =>
+  isDesktopRuntime() ? invokeDesktop("pomodoro_target_stats", { today }) : Promise.resolve([]);
+export const pomodoroHistory = (scope: PomodoroScope): Promise<PomodoroSession[]> =>
+  isDesktopRuntime() ? invokeDesktop("pomodoro_history", { scope }) : Promise.resolve([]);
 export const onPomodoroState = (handler: (state: PomodoroState) => void) =>
   listen<PomodoroState>("pomodoro:state-updated", ({ payload }) => handler(payload));
 export const onPomodoroCompleted = (handler: (event: PomodoroCompleted) => void) =>

@@ -4,6 +4,7 @@ import { EVENT_COLOR_CSS, resolveTaskColor, resolveTaskDotCss, resolveTimedDurat
 import type { AppSettings, Priority, RecurringOccurrence, Subtask, SubtaskSchedule, Tag, Task } from "../types/dayweave";
 import { subtaskCompletionLabel } from "../utils/subtaskSchedule";
 import { ScheduledSubtaskBlock, scheduledChildrenOn } from "./ScheduledSubtaskBlock";
+import { FocusCount } from "./FocusHistory";
 import {
   fmtDuration,
   fmtMinutes,
@@ -27,7 +28,7 @@ import { useSaveAttempt } from "../utils/useSaveAttempt";
 import { copyTextToClipboard } from "../utils/clipboard";
 import { CopyIcon } from "./CopyIcon";
 import { FluentSelect } from "./FluentSelect";
-import { taskTip, tip } from "./TooltipHost";
+import { noteTip, taskTip, tip } from "./TooltipHost";
 import { SortableSubtasks } from "./SortableSubtasks";
 import { PostponeDayButton, PostponeTomorrowIcon } from "./PostponeDayButton";
 import { FocusIcon, type FocusTarget } from "./FloatingPomodoro";
@@ -345,7 +346,7 @@ export function DayTimeline({
           e.stopPropagation();
           void handleCopyNote(copyKey, noteText);
         }}
-        {...tip(noteText, { sub: copied ? "已复制备注" : "点击复制备注", side: "top" })}
+        {...noteTip(noteText, copied ? "已复制备注" : "点击复制备注")}
       >
         <span className="dw-note-badge-note-ico" aria-hidden="true">
           <NoteIcon />
@@ -1244,7 +1245,7 @@ export function DayTimeline({
                 const narrowNoteCollapsed = hasNote && (height < 55 || hasSubs);
 
                 const renderSubItem = (sub: IndexedSubtask) => (
-                  <div key={sub.id} className={`dw-sub-item${sub.done ? " is-done" : ""}`}>
+                  <div key={sub.id} className={`dw-sub-item${sub.done ? " is-done" : ""}`} data-dw-tip="">
                     <button
                       type="button"
                       className={`dw-sub-check-btn${sub.done ? " is-checked" : ""}`}
@@ -1396,6 +1397,7 @@ export function DayTimeline({
                           <div className={`dw-event-title${ev.done ? " is-done" : ""}`}>{ev.title}</div>
                           {ev.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
                           {ev.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
+                          <FocusCount taskId={ev.id} />
                           {compact && cueSub && (
                             <button
                               type="button"
@@ -1426,7 +1428,7 @@ export function DayTimeline({
                           {compact && hasNote && renderCompactNoteBadge(ev.id, noteText)}
                           <span className="dw-event-head-time font-mono tabular-nums">
                             {timeRangeStr}
-                            {height >= 60 ? ` · ${fmtDuration(duration)}` : ""}
+                            {height >= 60 && <span className="dw-event-head-dur"> · {fmtDuration(duration)}</span>}
                           </span>
                         </div>
 
@@ -1466,7 +1468,7 @@ export function DayTimeline({
                                 {subWin.visible[0] && renderSubItem(subWin.visible[0])}
                                 {renderMoreBtn()}
                                 <span className="dw-event-combo-sep is-hide-narrow" aria-hidden="true" />
-                                <div className="dw-event-combo-note is-hide-narrow" {...tip(noteText, { side: "top" })}>
+                                <div className="dw-event-combo-note is-hide-narrow" {...noteTip(noteText)}>
                                   <span className="dw-note-icon-lead" aria-label="备注">
                                     <NoteIcon />
                                   </span>
@@ -1482,7 +1484,7 @@ export function DayTimeline({
                                 {renderMoreBtn()}
                               </div>
                             ) : (
-                              <div className="dw-event-note-strip" {...tip(noteText, { side: "top" })}>
+                              <div className="dw-event-note-strip" {...noteTip(noteText)}>
                                 <span className="dw-note-icon-lead" aria-label="备注">
                                   <NoteIcon />
                                 </span>
@@ -1499,7 +1501,7 @@ export function DayTimeline({
                                   {subWin.visible.map((s) => renderSubItem(s))}
                                   {renderMoreBtn()}
                                 </div>
-                                <div className="dw-event-note-strip has-top-sep" {...tip(noteText, { side: "top" })}>
+                                <div className="dw-event-note-strip has-top-sep" {...noteTip(noteText)}>
                                   <span className="dw-note-icon-lead" aria-label="备注">
                                     <NoteIcon />
                                   </span>
@@ -1512,7 +1514,7 @@ export function DayTimeline({
                                 {subWin.visible.map((s, idx) => renderSubStackRow(s, idx, subWin.visible.length))}
                               </div>
                             ) : (
-                              <div className="dw-event-note-strip is-box" {...tip(noteText, { side: "top" })}>
+                              <div className="dw-event-note-strip is-box" {...noteTip(noteText)}>
                                 <span className="dw-note-icon-lead" aria-label="备注">
                                   <NoteIcon />
                                 </span>
@@ -1526,7 +1528,7 @@ export function DayTimeline({
                                 <div className={`dw-event-sub-stack${advCls}`} style={{ gap: 1 }}>
                                   {subWin.visible.map((s, idx) => renderSubStackRow(s, idx, subWin.visible.length))}
                                 </div>
-                                <div className="dw-event-note-strip has-top-sep" {...tip(noteText, { side: "top" })}>
+                                <div className="dw-event-note-strip has-top-sep" {...noteTip(noteText)}>
                                   <span className="dw-note-icon-lead" aria-label="备注">
                                     <NoteIcon />
                                   </span>
@@ -1539,7 +1541,7 @@ export function DayTimeline({
                                 {subWin.visible.map((s, idx) => renderSubStackRow(s, idx, subWin.visible.length))}
                               </div>
                             ) : (
-                              <div className="dw-event-note-strip is-box" {...tip(noteText, { side: "top" })}>
+                              <div className="dw-event-note-strip is-box" {...noteTip(noteText)}>
                                 <span className="dw-note-icon-lead" aria-label="备注">
                                   <NoteIcon />
                                 </span>
@@ -1557,7 +1559,7 @@ export function DayTimeline({
                               {hasNote && (
                                 <div
                                   className={`dw-event-note-strip${hasSubs ? " has-top-sep" : " is-box"}`}
-                                  {...tip(noteText, { side: "top" })}
+                                  {...noteTip(noteText)}
                                 >
                                   <span className="dw-note-icon-lead" aria-label="备注">
                                     <NoteIcon />
@@ -1578,7 +1580,7 @@ export function DayTimeline({
                                 <div
                                   className="dw-event-note-strip is-box"
                                   style={hasSubs ? { marginTop: 1 } : undefined}
-                                  {...tip(noteText, { side: "top" })}
+                                  {...noteTip(noteText)}
                                 >
                                   <span className="dw-note-icon-lead" aria-label="备注">
                                     <NoteIcon />
@@ -1796,6 +1798,7 @@ export function DayTimeline({
                           </div>
                           {occ.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
                           {occ.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
+                          <FocusCount taskId={occ.id} />
                         </div>
 
                         <div className="dw-event-wide-meta">
@@ -1809,7 +1812,7 @@ export function DayTimeline({
                           {compact && hasNote && renderCompactNoteBadge(occ.id, noteText)}
                           <span className="dw-event-head-time font-mono tabular-nums">
                             {timeRangeStr}
-                            {height >= 60 ? ` · ${fmtDuration(duration)}` : ""}
+                            {height >= 60 && <span className="dw-event-head-dur"> · {fmtDuration(duration)}</span>}
                           </span>
                         </div>
 
@@ -1839,7 +1842,7 @@ export function DayTimeline({
                         <div className="dw-event-body">
                           <div
                             className={`dw-event-note-strip${height >= 55 ? " is-box" : ""}`}
-                            {...tip(noteText, { side: "top" })}
+                            {...noteTip(noteText)}
                           >
                             <span className="dw-note-icon-lead" aria-label="备注">
                               <NoteIcon />

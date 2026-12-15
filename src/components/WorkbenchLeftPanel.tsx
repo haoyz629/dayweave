@@ -25,6 +25,7 @@ import { taskTip, tip } from "./TooltipHost";
 import { AllTaskSubtasks } from "./AllTaskSubtasks";
 import { PostponeDayButton, PostponeTomorrowIcon } from "./PostponeDayButton";
 import { FocusIcon, type FocusTarget } from "./FloatingPomodoro";
+import { FocusCount } from "./FocusHistory";
 
 interface WorkbenchLeftPanelProps {
   calendarView: CalendarView;
@@ -1144,6 +1145,7 @@ export function WorkbenchLeftPanel({
                               onChange={() => onToggleTaskDone(t)}
                             />
                             <span className={`dw-flex-card-title${t.done ? " is-done" : ""}`}>{t.title}</span>
+                            <FocusCount taskId={t.id} />
                           </div>
                           <div className="dw-flex-card-right">
                             {t.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
@@ -1207,6 +1209,7 @@ export function WorkbenchLeftPanel({
                         <span className={`dw-flex-card-title${occ.done ? " is-done" : ""}`}>
                           {occ.title}
                         </span>
+                        <FocusCount taskId={occ.id} />
                       </div>
                       <div className="dw-flex-card-right">
                         {occ.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
@@ -1443,6 +1446,7 @@ export function WorkbenchLeftPanel({
                             {subDone}/{t.subtasks.length}
                           </span>
                         )}
+                        <FocusCount taskId={t.id} />
                         <button
                           type="button"
                           className="dw-dur-chip"

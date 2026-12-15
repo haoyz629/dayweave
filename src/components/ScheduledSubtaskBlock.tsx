@@ -6,6 +6,7 @@ import { MIN_TIMELINE_BLOCK_HEIGHT } from "../utils/timelineLayout";
 import { taskTip, tip } from "./TooltipHost";
 import { PostponeDayButton } from "./PostponeDayButton";
 import { FocusIcon } from "./FloatingPomodoro";
+import { FocusCount } from "./FocusHistory";
 
 export interface ScheduledChild {
   id: string;
@@ -145,6 +146,7 @@ export function ScheduledSubtaskBlock({
             <div className={`dw-event-title${subtask.done ? " is-done" : ""}`}>{subtask.text}</div>
             {task.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
             {task.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
+            <FocusCount taskId={task.id} subtaskId={subtask.id} />
           </div>
 
           <div className="dw-event-wide-meta">
@@ -154,7 +156,7 @@ export function ScheduledSubtaskBlock({
             </span>
             <span className="dw-event-head-time font-mono tabular-nums">
               {timeRangeStr}
-              {height >= 60 ? ` · ${fmtDuration(duration)}` : ""}
+              {height >= 60 && <span className="dw-event-head-dur"> · {fmtDuration(duration)}</span>}
             </span>
           </div>
 

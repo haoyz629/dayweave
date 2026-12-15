@@ -7,6 +7,7 @@ import { FluentSelect } from "./FluentSelect";
 import { tip } from "./TooltipHost";
 import { AllTaskSubtasks } from "./AllTaskSubtasks";
 import { FocusIcon, type FocusTarget } from "./FloatingPomodoro";
+import { FocusCount } from "./FocusHistory";
 
 interface AllTasksViewProps {
   tasks: Task[];
@@ -296,6 +297,7 @@ export function AllTasksView({
                           {tg ? tg.name : "无标签"}
                         </span>
                         <span className="dw-badge-subtle">{MODE_LABELS[t.mode]}</span>
+                        <FocusCount taskId={t.id} />
                         {isOverdue && <span className="dw-badge-overdue">逾期</span>}
                         {t.mode === "timeline" ? (
                           <span

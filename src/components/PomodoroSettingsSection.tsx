@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { openPomodoroWindow, playPomodoroChime, updatePomodoroSettings } from "../tauri";
-import type { FloatingTheme, PomodoroSettings, PomodoroState } from "../types/dayweave";
+import type { FloatingTheme, PomodoroAfterFocus, PomodoroSettings, PomodoroState } from "../types/dayweave";
 import { normalizeFloatingTheme } from "../utils/theme";
 import type { FocusRun } from "./FloatingPomodoro";
 import { ThemeModeIcon } from "./ThemeModeIcon";
@@ -70,6 +70,12 @@ const RHYTHM_FIELDS = [
   },
 ] as const;
 
+const AFTER_FOCUS_OPTIONS = [
+  { value: "flow", label: "自动进心流" },
+  { value: "break", label: "自动休息" },
+  { value: "manual", label: "等待手动" },
+] as const satisfies readonly { value: PomodoroAfterFocus; label: string }[];
+
 const THEME_OPTIONS = [
   { value: "follow_main", label: "跟随主应用", icon: "system" },
   { value: "light", label: "浅色", icon: "light" },
@@ -114,6 +120,9 @@ export function PomodoroSettingsSection({ headingId, state, run, onNotify }: Pom
 
   if (!settings) return null;
 
+  const activeAfterFocus: PomodoroAfterFocus =
+    settings.afterFocus ?? (settings.autoStartBreak ? "break" : "flow");
+  const afterFocusIndex = activeAfterFocus === "flow" ? 0 : activeAfterFocus === "break" ? 1 : 2;
   const activeTheme = normalizeFloatingTheme(settings.theme ?? "follow_main");
   const themeIndex = activeTheme === "follow_main" ? 0 : activeTheme === "light" ? 1 : 2;
 
@@ -296,21 +305,46 @@ export function PomodoroSettingsSection({ headingId, state, run, onNotify }: Pom
 
         <div className="dw-settings-row">
           <div>
-            <div className="dw-settings-row-title">专注后自动开始休息</div>
+            <div className="dw-settings-row-title">专注结束后</div>
             <div className="dw-settings-row-sub">
-              专注结束时自动进入短休或长休；休息结束后保持待机，由你手动开启下一轮专注
+              {activeAfterFocus === "flow"
+                ? "归零后 3 秒无操作自动转入正向心流延续（+计时），2 秒后自动收起不打断思路"
+                : activeAfterFocus === "break"
+                  ? "专注结束时自动进入短休或长休；休息结束后保持待机，由你手动开启下一轮专注"
+                  : "专注结束时停在 00:00 保持提醒，等你主动选择开始休息或继续专注"}
             </div>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-label="自动开始休息倒计时"
-            aria-checked={settings.autoStartBreak}
-            onClick={() => save({ autoStartBreak: !settings.autoStartBreak })}
-            className={`sw-track${settings.autoStartBreak ? " on" : ""}`}
-          >
-            <div className="sw-thumb" />
-          </button>
+          <div className="dw-theme-seg" role="group" aria-label="专注结束后动作">
+            <span
+              className="dw-theme-seg-thumb"
+              aria-hidden="true"
+              style={{ transform: `translateX(${afterFocusIndex * 100}%)` }}
+            />
+            {AFTER_FOCUS_OPTIONS.map((opt) => {
+              const selected = activeAfterFocus === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={selected}
+                  className={`dw-theme-seg-btn${selected ? " is-active" : ""}`}
+                  onClick={() => {
+                    if (selected) return;
+                    save(
+                      { afterFocus: opt.value, autoStartBreak: opt.value === "break" },
+                      opt.value === "flow"
+                        ? "专注结束后将自动进入心流延续"
+                        : opt.value === "break"
+                          ? "专注结束后将自动开始休息"
+                          : "专注结束后将等待手动操作",
+                    );
+                  }}
+                >
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
@@ -412,7 +446,7 @@ export function PomodoroSettingsSection({ headingId, state, run, onNotify }: Pom
           <div>
             <div className="dw-settings-row-title">阶段结束提示音</div>
             <div className="dw-settings-row-sub">
-              专注或休息结束时播放提示音。关闭声音后，浮窗仍会在最后 10 秒提醒你。
+              专注或休息结束时播放提示音。关闭声音后，浮窗仍会在最后 5 秒提醒你。
             </div>
           </div>
           <div className="dw-pomo-sound-controls">

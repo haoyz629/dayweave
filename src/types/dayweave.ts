@@ -9,12 +9,14 @@ export type FloatingExpandedView = "today" | "month-compact" | "month-board";
 export type FloatingView = FloatingExpandedView | "capsule";
 
 export type PomodoroPhase = "focus" | "short" | "long";
+export type PomodoroAfterFocus = "flow" | "break" | "manual";
 export interface PomodoroSettings {
   focusMinutes: number;
   shortBreakMinutes: number;
   longBreakMinutes: number;
   roundsPerCycle: number;
   autoStartBreak: boolean;
+  afterFocus?: PomodoroAfterFocus;
   keepDockedVisible: boolean;
   alwaysOnTop: boolean;
   avoidSidebar: boolean;
@@ -41,14 +43,17 @@ export interface PomodoroBinding {
   meta?: string;
 }
 export interface PomodoroState {
+  historyRevision: number;
   revision: number;
   generation: number;
   phaseId: number;
   ready: boolean;
   phase: PomodoroPhase;
-  status: "idle" | "running" | "paused";
+  status: "idle" | "running" | "paused" | "grace" | "flow";
   totalSeconds: number;
   remainingSeconds: number;
+  graceRemainingSeconds?: number;
+  flowSeconds?: number;
   boundTaskId: string | null;
   boundSubtaskId: string | null;
   boundTitle: string | null;
@@ -62,6 +67,25 @@ export interface PomodoroDailyStat {
   completedCount: number;
   focusMinutes: number;
 }
+export interface PomodoroTargetStat {
+  taskId: string;
+  subtaskId: string | null;
+  count: number;
+  seconds: number;
+  todayCount: number;
+  todaySeconds: number;
+}
+export interface PomodoroSession {
+  date: string;
+  taskId: string | null;
+  subtaskId: string | null;
+  taskTitleSnapshot: string | null;
+  plannedMinutes: number;
+  actualSeconds: number;
+  startedAt: string;
+  endedAt: string;
+}
+export type PomodoroScope = { kind: "task"; taskId: string } | { kind: "period"; from: string; to: string };
 export interface PomodoroCompleted {
   minutes: number;
   completedPhase: PomodoroPhase;
@@ -74,6 +98,7 @@ export interface PomodoroCompleted {
 export type FloatingLayer = "top" | "desktop";
 export type FloatingTheme = "light" | "dark" | "follow_main";
 export type ThemeMode = "system" | "light" | "dark";
+export type ThemeStyle = "skylight" | "coral" | "terrazzo";
 export type ResolvedTheme = "light" | "dark";
 export type FloatingDockEdge = "none" | "left" | "right" | "top";
 
@@ -263,6 +288,7 @@ export interface PostponeRecurringResult {
 
 export interface AppSettings {
   themeMode: ThemeMode;
+  themeStyle: ThemeStyle;
   showLunar: boolean;
   snapStep: 15 | 30;
   defaultDuration: number;
@@ -399,6 +425,7 @@ function parseNewTaskShortcutSetting(raw: string | undefined): string {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   themeMode: "light",
+  themeStyle: "skylight",
   showLunar: true,
   snapStep: 15,
   defaultDuration: DEFAULT_DURATION_ALL_DAY,
@@ -415,6 +442,9 @@ export function parseSettingsMap(map: Record<string, string>): AppSettings {
   const rawThemeMode = map["ui.theme_mode"];
   const themeMode: ThemeMode =
     rawThemeMode === "dark" ? "dark" : rawThemeMode === "system" ? "system" : "light";
+  const rawThemeStyle = map["ui.theme_style"];
+  const themeStyle: ThemeStyle =
+    rawThemeStyle === "coral" ? "coral" : rawThemeStyle === "terrazzo" ? "terrazzo" : "skylight";
   const snapRaw = Number(map["ui.snap_step"]);
   const rawDur = map["ui.default_duration"];
   const durNum = Number(rawDur);
@@ -430,6 +460,7 @@ export function parseSettingsMap(map: Record<string, string>): AppSettings {
   const reminderEnabled = rawEnabled === undefined ? validLead > 0 : rawEnabled !== "false";
   return {
     themeMode,
+    themeStyle,
     showLunar: map["ui.show_lunar"] !== "false",
     snapStep: snapRaw === 30 ? 30 : 15,
     defaultDuration,

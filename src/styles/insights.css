@@ -473,21 +473,44 @@
   font-family: var(--w-font-mono);
 }
 
-.dw-insights-chart-hit {
-  fill: transparent;
-  cursor: pointer;
+.dw-insights-axis-text.is-focused {
+  fill: var(--w-accent-ink);
+  font-weight: 600;
 }
 
-.dw-insights-chart-hit:hover {
+.dw-insights-chart-band-group {
+  pointer-events: none;
+}
+
+.dw-insights-chart-band {
+  fill: transparent;
+  pointer-events: none;
+  transition: fill-opacity var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-insights-chart-band.is-hovered {
   fill: var(--w-accent-soft);
   fill-opacity: 0.45;
 }
 
-.dw-insights-chart-hit.is-focused {
+.dw-insights-chart-band.is-focused {
   fill: var(--w-accent-soft);
-  fill-opacity: 0.92;
-  stroke: var(--w-accent-ink);
-  stroke-width: 1.5;
+  fill-opacity: 0.72;
+  stroke: color-mix(in oklab, var(--w-accent-ink) 36%, transparent);
+  stroke-width: 1;
+}
+
+.dw-insights-chart-focus-guide {
+  stroke: color-mix(in oklab, var(--w-accent-ink) 32%, transparent);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  pointer-events: none;
+}
+
+.dw-insights-chart-hit {
+  fill: transparent;
+  stroke: none;
+  cursor: pointer;
 }
 
 /* Calendar Heatmap */

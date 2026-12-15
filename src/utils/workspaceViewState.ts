@@ -50,6 +50,7 @@ export interface AllTasksViewSnapshot {
 
 export interface InsightsViewSnapshot {
   boardMode: BoardMode;
+  focusReview?: boolean;
   range: ReviewRange;
   horizon: UpcomingHorizon;
   offset: number;

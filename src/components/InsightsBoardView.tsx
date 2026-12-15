@@ -56,6 +56,7 @@ import type {
 } from "../utils/insightsBoard";
 import type { InsightsViewSnapshot } from "../utils/workspaceViewState";
 import { FluentSelect } from "./FluentSelect";
+import { FocusReview } from "./FocusReview";
 import { scheduledChildId } from "./ScheduledSubtaskBlock";
 import { subtaskCompletionLabel } from "../utils/subtaskSchedule";
 import { tip } from "./TooltipHost";
@@ -133,6 +134,7 @@ export function InsightsBoardView({
   onNotify,
 }: InsightsBoardViewProps) {
   const [boardMode, setBoardMode] = useState<BoardMode>(() => initialSnapshot?.boardMode ?? "review");
+  const [focusReview, setFocusReview] = useState(initialSnapshot?.focusReview ?? false);
   const [range, setRange] = useState<ReviewRange>(() => initialSnapshot?.range ?? "last30");
   const [horizon, setHorizon] = useState<UpcomingHorizon>(() => initialSnapshot?.horizon ?? 7);
   const [offset, setOffset] = useState(() => initialSnapshot?.offset ?? 0);
@@ -152,6 +154,7 @@ export function InsightsBoardView({
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set(initialSnapshot?.collapsedGroups ?? []));
   const [expandedSubtaskRows, setExpandedSubtaskRows] = useState<Set<string>>(() => new Set(initialSnapshot?.expandedSubtaskRows ?? []));
   const [hoverTip, setHoverTip] = useState<HoverTipState | null>(null);
+  const [hoveredCurveKey, setHoveredCurveKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copyMenuOpen, setCopyMenuOpen] = useState(false);
   const [copyMenuPos, setCopyMenuPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
@@ -184,6 +187,7 @@ export function InsightsBoardView({
   });
   latestStateRef.current = {
     boardMode,
+    focusReview,
     range,
     horizon,
     offset,
@@ -295,6 +299,7 @@ export function InsightsBoardView({
   }>({ current: NO_OCCS, prev: NO_OCCS, recent: NO_OCCS, error: false, loaded: false });
 
   const isUpcoming = boardMode === "upcoming";
+  const showFocusReview = !isUpcoming && focusReview;
   const bounds = useMemo(
     () => (isUpcoming ? getUpcomingBounds(todayDate, horizon, offset) : getReviewBounds(todayDate, range, offset)),
     [isUpcoming, todayDate, horizon, range, offset],
@@ -667,6 +672,7 @@ export function InsightsBoardView({
     setOffset(0);
     setFocus(null);
     setHoverTip(null);
+    setHoveredCurveKey(null);
     setGroupBy(next === "upcoming" ? (horizon >= 30 ? "week" : "day") : range === "year" || range === "quarter" ? "week" : "day");
   }
 
@@ -754,7 +760,7 @@ export function InsightsBoardView({
               </svg>
             </button>
           </div>
-          <p className="dw-module-desc">按时间维度洞察任务完成趋势、执行规律与未来排期</p>
+          <p className="dw-module-desc">查看任务完成趋势、番茄专注与未来排期</p>
         </div>
         <div className="dw-recurring-header-actions">
           <div className="dw-tab-group" role="tablist" aria-label="看板视角">
@@ -833,9 +839,28 @@ export function InsightsBoardView({
                 ))}
               </div>
             )}
+            {!isUpcoming && (
+              <div className="dw-tab-group dw-focus-switch" role="group" aria-label="复盘内容">
+                {[false, true].map(isFocus => (
+                  <button key={String(isFocus)} type="button" aria-pressed={focusReview === isFocus}
+                    className={`dw-tab-btn${focusReview === isFocus ? " is-active" : ""}`}
+                    onClick={() => {
+                      setFocusReview(isFocus);
+                      setHoverTip(null);
+                      setCopyMenuOpen(false);
+                      if (scrollBodyRef.current) scrollBodyRef.current.scrollTop = 0;
+                    }}>
+                    {isFocus ? "番茄专注" : "任务完成"}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="dw-insights-toolbar-inner dw-insights-toolbar-bottom">
+            {showFocusReview ? (
+              <span className="dw-focus-note">按番茄完成日统计，心流结束后计入延长时间。休息和中途放弃的专注不计入。</span>
+            ) : (
             <div className="dw-insights-filter-row">
               <div className={`dw-insights-filter-wrap${effectiveTagFilter !== "all" ? " is-filtered" : ""}`}>
                 <FluentSelect
@@ -906,9 +931,9 @@ export function InsightsBoardView({
                 </div>
               )}
             </div>
-
+            )}
             <div className="dw-insights-header-controls">
-              {hasActiveFilters && (
+              {!showFocusReview && hasActiveFilters && (
                 <button type="button" className="dw-insights-reset-btn" onClick={handleResetFilters}>
                   重置筛选
                 </button>
@@ -992,6 +1017,10 @@ export function InsightsBoardView({
             </div>
           )}
 
+          {showFocusReview ? (
+            <FocusReview from={bounds.from} to={bounds.effectiveTo}
+              tasks={tasks} occurrences={occData.current} tags={tags} />
+          ) : <>
           {/* 1. KPI Summary Strip */}
           {!isUpcoming && reviewKpis && (
             <section className="dw-insights-kpi-grid" aria-label="核心复盘指标">
@@ -1220,6 +1249,7 @@ export function InsightsBoardView({
                           onClick={() => {
                             setViz(k);
                             setHoverTip(null);
+                            setHoveredCurveKey(null);
                           }}
                           className={`dw-tab-btn${viz === k ? " is-active" : ""}`}
                         >
@@ -1380,9 +1410,24 @@ export function InsightsBoardView({
                 const donePath = smoothSvgPath(donePts);
                 const ratePath = smoothSvgPath(ratePts);
                 const barW = Math.max(6, Math.min(34, stepX * 0.56));
+                const baseDotR = curveBuckets.length > 20 ? 3 : 4;
+                const isBucketFocused = (b: (typeof curveBuckets)[number]) =>
+                  focus !== null &&
+                  ((focus.kind === "date" && b.kind === "date" && focus.value === b.key) ||
+                    (focus.kind === "bucket" && b.kind === "bucket" && focus.from === b.from && focus.to === b.to));
 
                 return (
-                  <svg className="dw-insights-chart-svg" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="任务趋势图表">
+                  <svg
+                    className="dw-insights-chart-svg"
+                    viewBox={`0 0 ${W} ${H}`}
+                    preserveAspectRatio="none"
+                    role="img"
+                    aria-label="任务趋势图表"
+                    onMouseLeave={() => {
+                      setHoverTip(null);
+                      setHoveredCurveKey(null);
+                    }}
+                  >
                     <defs>
                       <linearGradient id="dwInsightsAreaGrad" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="0%" stopColor="var(--w-accent-ink)" stopOpacity="0.22" />
@@ -1393,6 +1438,35 @@ export function InsightsBoardView({
                         <stop offset="100%" stopColor="var(--w-success)" stopOpacity="0.01" />
                       </linearGradient>
                     </defs>
+
+                    {/* Background hover/focus bands (rendered underneath gridlines & series so data is never occluded) */}
+                    {curveBuckets.map((b, i) => {
+                      if (b.from > bounds.effectiveTo) return null;
+                      const isFocused = isBucketFocused(b);
+                      const isHovered = hoveredCurveKey === b.key;
+                      if (!isFocused && !isHovered) return null;
+                      return (
+                        <g key={`band-${b.key}`} className="dw-insights-chart-band-group">
+                          <rect
+                            className={`dw-insights-chart-band${isFocused ? " is-focused" : ""}${isHovered ? " is-hovered" : ""}`}
+                            x={padL + i * stepX}
+                            y={padT}
+                            width={stepX}
+                            height={plotH}
+                            rx="4"
+                          />
+                          {isFocused && (
+                            <line
+                              className="dw-insights-chart-focus-guide"
+                              x1={xCenter(i)}
+                              y1={padT}
+                              x2={xCenter(i)}
+                              y2={padT + plotH}
+                            />
+                          )}
+                        </g>
+                      );
+                    })}
 
                     {ticks.map((t) => {
                       const y = yOf(t);
@@ -1442,17 +1516,42 @@ export function InsightsBoardView({
                         {donePath && (
                           <path d={donePath} fill="none" stroke="var(--w-accent-ink)" strokeWidth="2.4" strokeLinecap="round" />
                         )}
-                        {donePts.map(([x, y], idx) => (
-                          <circle
-                            key={idx}
-                            cx={x}
-                            cy={y}
-                            r={curveBuckets.length > 20 ? 3 : 4}
-                            fill="var(--w-card)"
-                            stroke="var(--w-accent-ink)"
-                            strokeWidth="2"
-                          />
-                        ))}
+                        {donePts.map(([x, y], idx) => {
+                          const bucket = curveBuckets[observedIdx[idx]];
+                          const isFocused = bucket ? isBucketFocused(bucket) : false;
+                          const planPt = planPts[idx];
+                          return (
+                            <g key={idx}>
+                              {isFocused && planPt && bucket && bucket.planned !== bucket.completed && (
+                                <circle
+                                  cx={planPt[0]}
+                                  cy={planPt[1]}
+                                  r={2.8}
+                                  fill="var(--w-card)"
+                                  stroke="var(--w-text-2)"
+                                  strokeWidth="1.6"
+                                />
+                              )}
+                              {isFocused && (
+                                <circle
+                                  cx={x}
+                                  cy={y}
+                                  r={baseDotR + 3.5}
+                                  fill="var(--w-accent-ink)"
+                                  fillOpacity="0.22"
+                                />
+                              )}
+                              <circle
+                                cx={x}
+                                cy={y}
+                                r={isFocused ? baseDotR + 1 : baseDotR}
+                                fill={isFocused ? "var(--w-accent-ink)" : "var(--w-card)"}
+                                stroke={isFocused ? "var(--w-card)" : "var(--w-accent-ink)"}
+                                strokeWidth="2"
+                              />
+                            </g>
+                          );
+                        })}
                       </g>
                     )}
 
@@ -1477,23 +1576,38 @@ export function InsightsBoardView({
                         {ratePath && (
                           <path d={ratePath} fill="none" stroke="var(--w-success)" strokeWidth="2.4" strokeLinecap="round" />
                         )}
-                        {ratePts.map(([x, y], idx) => (
-                          <circle
-                            key={idx}
-                            cx={x}
-                            cy={y}
-                            r={curveBuckets.length > 20 ? 3 : 4}
-                            fill="var(--w-card)"
-                            stroke="var(--w-success)"
-                            strokeWidth="2"
-                          />
-                        ))}
+                        {ratePts.map(([x, y], idx) => {
+                          const bucket = curveBuckets[observedIdx[idx]];
+                          const isFocused = bucket ? isBucketFocused(bucket) : false;
+                          return (
+                            <g key={idx}>
+                              {isFocused && (
+                                <circle
+                                  cx={x}
+                                  cy={y}
+                                  r={baseDotR + 3.5}
+                                  fill="var(--w-success)"
+                                  fillOpacity="0.22"
+                                />
+                              )}
+                              <circle
+                                cx={x}
+                                cy={y}
+                                r={isFocused ? baseDotR + 1 : baseDotR}
+                                fill={isFocused ? "var(--w-success)" : "var(--w-card)"}
+                                stroke={isFocused ? "var(--w-card)" : "var(--w-success)"}
+                                strokeWidth="2"
+                              />
+                            </g>
+                          );
+                        })}
                       </g>
                     )}
 
                     {curveMode === "stack" &&
                       curveBuckets.map((b, idx) => {
                         const x = xCenter(idx) - barW / 2;
+                        const isFocused = isBucketFocused(b);
                         let acc = 0;
                         return (
                           <g key={b.key}>
@@ -1512,7 +1626,7 @@ export function InsightsBoardView({
                                   height={Math.max(1.5, yBottom - yTop)}
                                   rx="2.5"
                                   fill={tg.css}
-                                  opacity="0.90"
+                                  opacity={isFocused ? "1" : "0.90"}
                                 />
                               );
                             })}
@@ -1522,7 +1636,13 @@ export function InsightsBoardView({
 
                     {curveBuckets.map((b, i) =>
                       i % labelStep !== 0 && i !== curveBuckets.length - 1 ? null : (
-                        <text key={b.key} x={xCenter(i)} y={H - 8} textAnchor="middle" className="dw-insights-axis-text">
+                        <text
+                          key={b.key}
+                          x={xCenter(i)}
+                          y={H - 8}
+                          textAnchor="middle"
+                          className={`dw-insights-axis-text${isBucketFocused(b) ? " is-focused" : ""}`}
+                        >
                           {b.label}
                         </text>
                       ),
@@ -1531,10 +1651,7 @@ export function InsightsBoardView({
                     {curveBuckets.map((b, i) => {
                       const isFutureBucket = b.from > bounds.effectiveTo;
                       if (isFutureBucket) return null;
-                      const isFocused =
-                        focus !== null &&
-                        ((focus.kind === "date" && b.kind === "date" && focus.value === b.key) ||
-                          (focus.kind === "bucket" && b.kind === "bucket" && focus.from === b.from && focus.to === b.to));
+                      const isFocused = isBucketFocused(b);
                       return (
                         <rect
                           key={b.key}
@@ -1544,7 +1661,8 @@ export function InsightsBoardView({
                           width={stepX}
                           height={plotH}
                           rx="4"
-                          onMouseEnter={(e) =>
+                          onMouseEnter={(e) => {
+                            setHoveredCurveKey(b.key);
                             updateTipPos(e, {
                               title: b.fullLabel,
                               badge: `${b.rate}%`,
@@ -1553,12 +1671,15 @@ export function InsightsBoardView({
                                 { label: "实际已完成", value: `${b.completed} 项` },
                               ],
                               hint: "点击下钻查看该时段明细",
-                            })
-                          }
+                            });
+                          }}
                           onMouseMove={(e) =>
                             setHoverTip((prev) => (prev ? { ...prev, x: e.clientX, y: e.clientY } : null))
                           }
-                          onMouseLeave={() => setHoverTip(null)}
+                          onMouseLeave={() => {
+                            setHoveredCurveKey((prev) => (prev === b.key ? null : prev));
+                            setHoverTip(null);
+                          }}
                           onClick={() =>
                             toggleFocus(
                               b.kind === "date"
@@ -2441,6 +2562,7 @@ export function InsightsBoardView({
               )}
             </div>
           </section>
+          </>}
         </div>
       </div>
 

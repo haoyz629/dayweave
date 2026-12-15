@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { buildFocusReview, focusDuration, indexFocusStats } from "./focusStats.ts";
 import {
   buildCurveBuckets,
   buildInsightsExportFilename,
@@ -49,6 +50,40 @@ function makeTask(overrides) {
     ...overrides,
   };
 }
+
+test("focus counts roll each child into its own parent without changing the child's totals", () => {
+  const child = { taskId: "a", subtaskId: "step", count: 2, seconds: 3007, todayCount: 1, todaySeconds: 1507 };
+  const lookup = indexFocusStats([child, { ...child, subtaskId: null }, { ...child, taskId: "b" }]);
+  assert.deepEqual(lookup("a"), { taskId: "a", subtaskId: null, count: 4, seconds: 6014, todayCount: 2, todaySeconds: 3014 });
+  assert.equal(lookup("a", "step").count, 2);
+  assert.equal(lookup("b").count, 2);
+  assert.equal(lookup("none"), undefined);
+  assert.equal(focusDuration(6014), "1 小时 40 分钟 14 秒");
+  assert.equal(focusDuration(0), "0 分钟");
+});
+
+test("focus review groups once by completion day, heatmaps Shanghai starts and preserves snapshots", () => {
+  const base = { date: "2026-12-07", startedAt: "2026-12-06T15:55:00Z", actualSeconds: 1502, taskId: "t1" };
+  const sessions = [
+    base, { ...base, subtaskId: "s", taskTitleSnapshot: "子任务" }, { ...base, taskId: null },
+    { ...base, taskId: "removed", taskTitleSnapshot: "已删除的任务" },
+    { ...base, taskId: "occ1" }, { ...base, taskId: "occ2" },
+  ];
+  const occurrences = ["occ1", "occ2"].map((id, index) => ({
+    id, ruleId: "same-rule", occurrenceDate: `2026-12-0${6 + index}`, title: "重复事项", tagId: "",
+  }));
+  const result = buildFocusReview(sessions, "2026-12-06", "2026-12-07", [makeTask({mode:"pool"})], occurrences, TAGS);
+  assert.equal(result.seconds, 9012);
+  assert.deepEqual(result.days.map(d => d.count), [0, 6]);
+  assert.equal(result.slots[6 * 24 + 23], 6);
+  assert.equal(result.tasks.length, 5);
+  assert.equal(result.tasks[0].title, "测试任务");
+  assert.equal(result.tasks[0].seconds, 3004);
+  assert.ok(result.tasks.some(g => g.title === "重复事项（2026-12-07）"));
+  assert.ok(result.tasks.some(g => g.title === "已删除的任务"));
+  assert.deepEqual(Object.fromEntries(result.tags.map(g => [g.title, g.sessions.length])),
+    { "工作": 2, "无标签": 2, "标签未知": 1, "自由专注": 1 });
+});
 
 test("getReviewBounds aligns current month previous period to elapsed days and caps effectiveTo at today", () => {
   const monthBounds = getReviewBounds("2026-12-07", "month", 0);

@@ -128,6 +128,38 @@ function fixture(mode) {
     const rule = {id:'national',title:'节后工作日',note:'',tagId:'',priority:'',frequency:'weekdays',weekdays:[],monthDay:null,mode:'timeline',startMin:570,duration:30,startsOn:day,endsOn:null,active:true,createdAt:day,updatedAt:day};
     state.snap.recurringRules = [rule, {...rule,id:'makeup',title:'周末补班',startsOn:'2026-10-10'}];
     state.occurrences = ['2026-11-20','2026-12-20','2027-01-20'].map((date,i) => ({...rule,id:date,ruleId:rule.id,occurrenceDate:date,title:`Range ${i+1}`,done:false,skipped:false}));
+    if (location.search === '?note-preview') {
+      Object.assign(state.snap.settings, {'ui.theme_mode':'system', 'ui.theme_style':'terrazzo'});
+      Object.assign(task, {
+        title:'整理复盘材料', startMin:900, duration:120, priority:'P1', tagId:'work',
+        note:'会议记录：\r\n' + '待确认事项\n完成：这行仍属于备注\n'.repeat(40) + '附件索引',
+        subtasks:['整理提纲','确认时间'].map(id=>({id,text:id,done:false,schedule:null})),
+      });
+      state.snap.tasks.push({...task,id:'brief',title:'短任务',startMin:1035,duration:30,note:'x'.repeat(3000),subtasks:[]});
+      state.snap.tasks.push({...task,id:'parent',mode:'flex',title:'复盘',note:'',subtasks:[
+        {id:'child',text:'收集反馈',done:false,schedule:{date:day,startMin:810,duration:30}},
+      ]});
+      state.occurrences = [{...rule,id:'repeat',ruleId:rule.id,title:'每日记录',occurrenceDate:day,startMin:855,done:false,skipped:false}];
+      state.sessions = [task.id,task.id,'parent','repeat'].map(taskId=>({
+        taskId,subtaskId:taskId==='parent' ? 'child' : null,date:day,actualSeconds:1500,
+      }));
+      Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{state.copied=text;}}});
+    }
+    if (location.search === '?focus-review') {
+      Object.assign(task, {title:'整理季度复盘', tagId:'work', subtasks:[{id:'child',text:'核实本周数据',done:false,schedule:null}]});
+      state.snap.tags[0].name = '工作';
+      state.snap.tasks.slice(1).forEach((item, i) => { item.title = ['准备分享提纲','整理会议记录','确认下周安排'][i]; });
+      state.snap.tasks.push({...task, id:'short', title:'简短安排', startMin:720, duration:15, subtasks:[]});
+      const record = (date, taskId, taskTitleSnapshot, subtaskId=null) => ({
+        date, taskId, subtaskId, taskTitleSnapshot, plannedMinutes:25, actualSeconds:1500,
+        startedAt:date+'T00:30:00Z', endedAt:date+'T00:55:00Z',
+      });
+      state.sessions = [
+        record(day,task.id,'核实本周数据','child'), record('2026-09-29',task.id,task.title),
+        record('2026-09-28',null,null), record('2026-09-25','removed','归档材料'),
+        record('2026-09-21','Timeline drop','准备分享提纲'), record('2026-09-19','short','简短安排'),
+      ];
+    }
   }
   if (mode === 'navigation') {
     state.snap.tags = [{id:'work',name:'工作',color:'blue'}, {id:'study',name:'学习',color:'emerald'}];
@@ -192,6 +224,16 @@ function fixture(mode) {
         state.floating.visible = args.visible;
         return structuredClone(state.floating);
       case 'get_workspace_snapshot': return structuredClone(state.snap);
+      case 'pomodoro_target_stats':
+        return (state.sessions || []).filter(s => s.taskId).map(s => ({
+          taskId:s.taskId, subtaskId:s.subtaskId, count:1, seconds:s.actualSeconds,
+          todayCount:Number(s.date===args.today), todaySeconds:s.date===args.today ? s.actualSeconds : 0,
+        }));
+      case 'pomodoro_history': {
+        const scope = args.scope;
+        return structuredClone((state.sessions || []).filter(s => scope.kind === 'task'
+          ? s.taskId === scope.taskId : s.date >= scope.from && s.date <= scope.to));
+      }
       case 'export_workspace_backup': return state.exportPath ?? null;
       case 'preview_workspace_backup': return state.cancelPicker ? null : structuredClone(state.backup);
       case 'cancel_workspace_restore': return null;
@@ -216,9 +258,10 @@ function fixture(mode) {
       case 'get_pomodoro_state': {
         state.pomodoro ??= {
           revision:0, generation:0, phaseId:0, ready:false, phase:'focus', status:'idle', totalSeconds:1500, remainingSeconds:1500,
+          graceRemainingSeconds:0, flowSeconds:0,
           boundTaskId:null, boundSubtaskId:null, boundTitle:null, boundMeta:null,
           todayCompletedCount:0, todayFocusMinutes:0,
-          settings:{focusMinutes:25,shortBreakMinutes:5,longBreakMinutes:15,roundsPerCycle:4,autoStartBreak:true,soundEnabled:true,muteScheduleReminder:true,keepDockedVisible:false},
+          settings:{focusMinutes:25,shortBreakMinutes:5,longBreakMinutes:15,roundsPerCycle:4,autoStartBreak:true,afterFocus:'break',soundEnabled:true,muteScheduleReminder:true,keepDockedVisible:false},
         };
         return structuredClone(state.pomodoro);
       }
@@ -228,19 +271,44 @@ function fixture(mode) {
       case 'pomodoro_reset':
       case 'pomodoro_skip':
       case 'pomodoro_add_minutes':
+      case 'pomodoro_enter_flow':
+      case 'pomodoro_finish_flow':
+      case 'pomodoro_hold_grace':
       case 'update_pomodoro_settings':
       case 'play_pomodoro_chime': {
         if (cmd === 'play_pomodoro_chime') return null;
         const p = state.pomodoro ??= {
           revision:0, generation:0, phaseId:0, ready:false, phase:'focus', status:'idle', totalSeconds:1500, remainingSeconds:1500,
+          graceRemainingSeconds:0, flowSeconds:0,
           boundTaskId:null, boundSubtaskId:null, boundTitle:null, boundMeta:null,
           todayCompletedCount:0, todayFocusMinutes:0,
-          settings:{focusMinutes:25,shortBreakMinutes:5,longBreakMinutes:15,roundsPerCycle:4,autoStartBreak:true,soundEnabled:true,muteScheduleReminder:true,keepDockedVisible:false},
+          settings:{focusMinutes:25,shortBreakMinutes:5,longBreakMinutes:15,roundsPerCycle:4,autoStartBreak:true,afterFocus:'break',soundEnabled:true,muteScheduleReminder:true,keepDockedVisible:false},
         };
+        if (cmd === 'pomodoro_hold_grace') return structuredClone(p);
         const phaseSecs = (ph) => 60 * (ph==='focus' ? p.settings.focusMinutes : ph==='short' ? p.settings.shortBreakMinutes : p.settings.longBreakMinutes);
         if (cmd === 'update_pomodoro_settings') {
           p.settings = {...args.settings};
           if (p.status === 'idle') { p.totalSeconds = phaseSecs(p.phase); p.remainingSeconds = p.totalSeconds; }
+        } else if (cmd === 'pomodoro_enter_flow') {
+          p.status = 'flow';
+          p.graceRemainingSeconds = 0;
+          p.flowSeconds = Math.max(p.flowSeconds ?? 0, 1);
+        } else if (cmd === 'pomodoro_finish_flow') {
+          const extraMins = Math.floor((p.flowSeconds ?? 0) / 60);
+          p.todayFocusMinutes += extraMins;
+          p.flowSeconds = 0;
+          p.graceRemainingSeconds = 0;
+          p.phaseId++;
+          if (args.startBreak) {
+            p.phase = p.todayCompletedCount > 0 && p.todayCompletedCount % p.settings.roundsPerCycle === 0 ? 'long' : 'short';
+            p.status = 'running';
+          } else {
+            p.phase = 'focus';
+            p.status = 'idle';
+          }
+          p.ready = false;
+          p.totalSeconds = phaseSecs(p.phase);
+          p.remainingSeconds = p.totalSeconds;
         } else if (cmd === 'pomodoro_start' || cmd === 'pomodoro_toggle' || cmd === 'pomodoro_bind_task') {
           const input = args.input ?? {};
           if (input.expectedGeneration !== undefined && input.expectedGeneration !== p.generation) throw '计时状态已变化';
@@ -923,7 +991,13 @@ async function run() {
           await openOverdue();
           const geometry = await evaluate(`(() => {const p=${query(pop)}, b=${query(trigger)}, dot=b.querySelector('i'), w=p.getBoundingClientRect(); return {width:w.width,height:b.offsetHeight,right:w.right,bottom:w.bottom,dot:dot.offsetWidth,border:getComputedStyle(p).borderTopWidth,clr:getComputedStyle(p).backgroundColor,row:p.querySelector('.dw-overdue-row').scrollWidth <= p.querySelector('.dw-overdue-row').clientWidth};})()`);
           assert.equal(geometry.width,392); assert.equal(geometry.height,28); assert.equal(geometry.dot,6); assert.equal(geometry.border,'1px');
-          assert.match(geometry.clr, theme === 'dark' ? /36, 36, 38/ : /255, 255, 255/);
+          const oklchMatch = geometry.clr.match(/^oklch\(([0-9.]+)/);
+          if (oklchMatch) {
+            const lightness = Number(oklchMatch[1]);
+            assert.ok(theme === 'dark' ? lightness <= 0.28 : lightness >= 0.94, `Unexpected ${theme} popover surface: ${geometry.clr}`);
+          } else {
+            assert.match(geometry.clr, theme === 'dark' ? /36, 36, 38/ : /255, 255, 255/);
+          }
           assert.ok(geometry.right<=width && geometry.bottom<=height && geometry.row, JSON.stringify(geometry));
           assert.equal(await count(`${pop} .dw-overdue-row`),4);
           await txt(`${pop} section`, '昨天');
@@ -1544,6 +1618,134 @@ async function run() {
       log('TRASH_CONFIRMATION',{cancelWrites:0,softDeleteWrites:1,restoreWrites:1,purgeWrites:1,emptyWrites:1,safeFocus:true});
     }
     if(mode==='consistency') {
+      await rpc('Page.navigate',{url:`http://127.0.0.1:${port}/?note-preview`});
+      await wait('location.search==="?note-preview" && document.querySelector(".dw-sub-check-btn")');
+      const block = '[data-locate-task-id="audit-task"]';
+      await js(s=>{
+        const el = document.querySelector(s);
+        el.style.width='394px';
+        el.scrollIntoView({block:'center'});
+      },block);
+      const hoverNoteTarget = async selector => {
+        const point = await js(s=>{
+          const r = [...document.querySelectorAll(s)].find(el=>el.offsetWidth).getBoundingClientRect();
+          return {x:r.left+r.width/2, y:r.top+r.height/2};
+        },selector);
+        await rpc('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+        return point;
+      };
+      assert.deepEqual(await js(() => [...document.querySelectorAll('.dw-event-block .dw-focus-count')].map(el => ({
+        title: el.closest('.dw-event-left')?.querySelector('.dw-event-title')?.textContent?.trim(),
+        count: el.textContent?.trim(),
+        visible: el.offsetWidth > 0,
+      }))), [
+        {title:'整理复盘材料', count:'2', visible:true},
+        {title:'收集反馈', count:'1', visible:true},
+        {title:'每日记录', count:'1', visible:true},
+      ]);
+      for (const theme of ['dark','light']) {
+        await rpc('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:theme}]});
+        await wait(`document.documentElement.dataset.theme==="${theme}"`);
+        for (const selector of ['.dw-event-title','.dw-note-text','.dw-note-badge-compact']) {
+          await hoverNoteTarget(selector);
+          await wait(selector==='.dw-event-title' ? 'document.querySelector(".dw-tooltip.is-visible .dw-tooltip-row-value.is-note")'
+            : `document.querySelector(".dw-tooltip.is-visible .dw-tooltip-text")?.textContent===audit.snap.tasks.find(t=>t.id==="${selector==='.dw-note-badge-compact' ? 'brief':'audit-task'}").note.trim()`);
+          const bounds = await js(s=>{
+            const tip = document.querySelector('.dw-tooltip');
+            const r = tip.getBoundingClientRect(), b = document.querySelector(s).getBoundingClientRect();
+            return {width:r.width,height:r.height,inside:r.left>=7 && r.right<=innerWidth-7 && r.top>=7 && r.bottom<=innerHeight-7,
+              clear:r.bottom<=b.top || r.top>=b.bottom,rows:tip.querySelectorAll('.dw-tooltip-row').length,
+              focusVisible:Boolean(document.querySelector(`${s} .dw-focus-count`)?.offsetWidth)};
+          },selector==='.dw-note-badge-compact' ? '[data-locate-task-id="brief"]' : block);
+          assert.ok(bounds.inside && bounds.clear && bounds.width<=340 && bounds.height<=180, selector+JSON.stringify(bounds));
+          if (selector==='.dw-event-title') {
+            assert.equal(bounds.rows,5);
+            assert.equal(bounds.focusVisible,true);
+          }
+        }
+        await hoverNoteTarget('.dw-event-title');
+        await wait('document.querySelector(".dw-tooltip.is-visible .dw-tooltip-row-value.is-note")');
+        const point = await hoverNoteTarget('.dw-sub-check-btn');
+        await wait('!document.querySelector(".dw-tooltip")');
+        await rpc('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...point});
+        await rpc('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...point});
+        const done = theme==='dark';
+        await wait(`document.querySelector(".dw-sub-check-btn").classList.contains("is-checked")===${done}`);
+        assert.deepEqual(await evaluate('audit.calls.findLast(x=>x.cmd==="set_subtask_done").args'),{taskId:'audit-task',subtaskId:'整理提纲',done});
+        await click('.dw-note-copy-btn');
+        assert.ok(await evaluate('audit.copied===audit.snap.tasks[0].note'));
+      }
+      await js(s=>{ document.querySelector(s).style.width='180px'; },block);
+      await hoverNoteTarget('.dw-event-title');
+      await wait('document.querySelector(".dw-tooltip.is-visible")?.textContent.includes("累计 2 次，50 分钟")');
+      assert.equal(await js(s=>document.querySelector(`${s} .dw-focus-count`).offsetWidth,block),0);
+      assert.equal(await writes('set_subtask_done'),2);
+      log('TIMELINE_NOTE_PREVIEW',{bounded:true,subtaskToggle:true,copyFullNote:true,timelineFocusCounts:3,narrowFallback:true});
+      await rpc('Page.navigate',{url:`http://127.0.0.1:${port}/?focus-review`});
+      await wait('location.search==="?focus-review" && document.querySelector(".dw-event-left .dw-focus-count")?.textContent==="2"');
+      const center = await js(() => {
+        const rect = document.querySelector('.dw-event-left .dw-focus-count').getBoundingClientRect();
+        return {x:rect.x+rect.width/2, y:rect.y+rect.height/2};
+      });
+      await rpc('Input.dispatchMouseEvent',{type:'mouseMoved',...center});
+      await wait('document.querySelector(".dw-tooltip-sub")?.textContent.includes("今日专注 1 次，25 分钟")');
+      assert.ok(await evaluate('document.querySelector(".is-compact .dw-focus-count").offsetWidth>0'));
+      assert.equal(await count('.dw-pool-card-meta .dw-focus-count'),1);
+      assert.equal(await writes('pomodoro_history'),0);
+      await js(()=>document.querySelector('[data-locate-task-id="audit-task"]').focus());
+      await press('Enter');
+      await wait('document.querySelector(".dw-task-focus")?.textContent.includes("50 分钟")');
+      await click('.dw-task-focus > button');
+      await wait('document.querySelectorAll(".dw-task-focus .dw-focus-entry").length===2');
+      await js(()=>{
+        audit.sessions[0].actualSeconds+=8;
+        audit.sessions[0].endedAt='2026-10-01T00:55:08Z';
+        audit.emit('pomodoro:state-updated',{...audit.pomodoro,revision:1,historyRevision:1});
+      });
+      await wait('document.querySelector(".dw-task-focus")?.textContent.includes("含心流 8 秒") && document.querySelector(".dw-task-focus > button").textContent.includes("50 分钟 8 秒")');
+      await press('Escape');
+      await wait('!document.querySelector(".dw-drawer-right")');
+      await click('button[aria-label="全部任务管理"]');
+      await wait('document.querySelector(".dw-task-row-meta .dw-focus-count")');
+      await click('button[aria-label="多维看板"]');
+      await wait('document.querySelector(".dw-insights-kpi-grid")');
+      const kpis = await evaluate('document.querySelector(".dw-insights-kpi-grid").textContent');
+      await fault('pomodoro_history',true);
+      await byText('.dw-tab-btn','番茄专注');
+      await wait('document.querySelector(".dw-insights-status-banner")?.textContent.includes("无法读取专注记录")');
+      await fault('pomodoro_history',false);
+      await click('.dw-insights-status-banner button');
+      await wait('document.querySelector(".dw-focus-summary")?.textContent.includes("2 小时 30 分钟 8 秒")');
+      assert.equal(await count('.dw-focus-group'),5);
+      await click('.dw-focus-group > button');
+      await wait('document.querySelectorAll(".dw-focus-group .dw-focus-entry").length===2');
+      await byText('.dw-tab-btn','按标签');
+      await wait('document.querySelector(".dw-focus-ranking")?.textContent.includes("标签未知")');
+      assert.ok(await evaluate('document.querySelector(".dw-focus-ranking").textContent.includes("自由专注")'));
+      await byText('.dw-tab-btn','时段热力图');
+      await wait('document.querySelectorAll(".dw-focus-hour [role=img]").length===168');
+      await defer('pomodoro_history');
+      await byText('.dw-tab-btn','本周');
+      await wait('audit.pending.some(r=>r.cmd==="pomodoro_history")');
+      await js(()=>audit.defer.delete('pomodoro_history'));
+      await click('[aria-label="上一周期"]');
+      await wait('document.querySelector(".dw-focus-summary")?.textContent.includes("50 分钟")');
+      assert.equal(await count('.dw-focus-matrix'),1);
+      assert.equal(await evaluate('document.querySelector(".dw-focus-review .dw-insights-list-title").textContent'),'标签分布');
+      await release('pomodoro_history');
+      await js(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true)))));
+      assert.equal(await count('.dw-focus-group'),2);
+      await click('[aria-label="上一周期"]');
+      await wait('document.querySelector(".dw-focus-summary")?.textContent.includes("25 分钟")');
+      await click('[aria-label="上一周期"]');
+      await wait('document.querySelector(".dw-focus-empty")');
+      await byText('.dw-tab-btn','近 30 天');
+      await byText('.dw-tab-btn','任务完成');
+      await wait('document.querySelector(".dw-insights-kpi-grid")');
+      assert.equal(await evaluate('document.querySelector(".dw-insights-kpi-grid").textContent'),kpis);
+      log('FOCUS_REVIEW',{history:true,overtime:true,periodRace:true,retry:true,kpisUnchanged:true});
+      await rpc('Page.navigate',{url:`http://127.0.0.1:${port}/`});
+      await wait('!location.search && document.querySelector(".dw-workbench")');
       await click('button[aria-label="重复规则"]');
       await wait('document.querySelectorAll(".dw-recurring-card").length === 2');
       const previews = await evaluate('[...document.querySelectorAll(".dw-recurring-card")].map(c=>c.innerText)');
@@ -1934,7 +2136,6 @@ async function run() {
       await updateClock({phaseId:1,status:'running',remainingSeconds:1104,boundTaskId:'audit-task',boundTitle:'Audit initial'});
       await js(old=>audit.emit('pomodoro:state-updated',old),initial);
       await time('18:24');
-      await click('.dw-pw-mode');
       await wait('document.querySelector(".dw-pw-phase-tab.is-active")');
       await click('.dw-pw-phase-tab.is-active');
       assert.equal(await count('[role=alertdialog]'),0);
@@ -1965,12 +2166,12 @@ async function run() {
       for (const [theme,phase,totalSeconds,todayCompletedCount] of [['light','short',300,0],['dark','long',900,3]]) {
         const settings = {...initial.settings,theme};
         await rpc('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
-        await updateClock({settings,phase:'focus',phaseId:++id,status:'running',ready:false,remainingSeconds:11,totalSeconds:1500,todayCompletedCount});
-        await time('00:11');
+        await updateClock({settings,phase:'focus',phaseId:++id,status:'running',ready:false,remainingSeconds:6,totalSeconds:1500,todayCompletedCount});
+        await time('00:06');
         assert.equal(await count('.dw-pw-root .is-ending'),0);
-        await updateClock({remainingSeconds:10});
-        await time('00:10');
-        assert.equal(await count('.dw-pw-ending-steps .is-left'),10);
+        await updateClock({remainingSeconds:5});
+        await time('00:05');
+        assert.equal(await count('.dw-pw-ending-steps .is-left'),5);
         assert.ok(await evaluate(`document.querySelector('.dw-pw-ending-pill').innerText.includes('${phase==='short'?'自动短休':'自动长休'}')`));
         await checkFlash(1250,Infinity);
         assert.equal(await evaluate('document.querySelector(".dw-pw-clock-num").getAnimations().length'),0);
@@ -1989,8 +2190,13 @@ async function run() {
           const hint = document.querySelector('.dw-pw-mini-task');
           const timer = document.querySelector('.dw-pw-mini-time-row');
           const controls = document.querySelector('.dw-pw-mini-ctrl');
-          return hint.scrollWidth <= hint.clientWidth && timer.getBoundingClientRect().right <= controls.getBoundingClientRect().left;
-        }), 'the final countdown must fit the narrow capsule');
+          const timeEl = document.querySelector('.dw-pw-mini-time');
+          const phaseEl = document.querySelector('.dw-pw-mini-phase');
+          const tr = timeEl.getBoundingClientRect();
+          const pr = phaseEl.getBoundingClientRect();
+          const aligned = Math.abs((tr.top + tr.height / 2) - (pr.top + pr.height / 2)) <= 2;
+          return aligned && hint.scrollWidth <= hint.clientWidth && timer.getBoundingClientRect().right <= controls.getBoundingClientRect().left;
+        }), 'the final countdown must fit and optically align inside the narrow capsule');
         await rpc('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
         await checkFlash();
         await rpc('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
@@ -2008,17 +2214,17 @@ async function run() {
         await checkFlash(1000,2);
         await updateClock({remainingSeconds:totalSeconds-5});
         await wait('!document.querySelector(".dw-pw-break-started")');
-        await updateClock({remainingSeconds:11});
-        await time('00:11');
+        await updateClock({remainingSeconds:6});
+        await time('00:06');
         assert.equal(await count('.dw-pw-root .is-ending'),0);
-        await updateClock({remainingSeconds:10});
-        await time('00:10');
+        await updateClock({remainingSeconds:5});
+        await time('00:05');
         await checkFlash(1250,Infinity);
         await rpc('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
         await checkFlash();
-        assert.equal(await count('.dw-pw-ending-steps .is-left'),10);
+        assert.equal(await count('.dw-pw-ending-steps .is-left'),5);
         await click('.dw-pw-chip');
-        await wait('!document.querySelector(".is-ending") && audit.pomodoro.remainingSeconds===310');
+        await wait('!document.querySelector(".is-ending") && audit.pomodoro.remainingSeconds===305');
         await updateClock({remainingSeconds:1});
         await time('00:01');
         await finish(phase,++id,'focus',totalSeconds/60+5);
@@ -2038,7 +2244,7 @@ async function run() {
       await click(taskCheck);
       await wait(`document.querySelector('${taskCheck}').checked`);
       for (const skip of [true,false]) {
-        await updateClock({settings:{...initial.settings,autoStartBreak:false},phase:'short',phaseId:++id,status:'idle',ready:true,remainingSeconds:300,totalSeconds:300});
+        await updateClock({settings:{...initial.settings,autoStartBreak:false,afterFocus:'manual'},phase:'short',phaseId:++id,status:'idle',ready:true,remainingSeconds:300,totalSeconds:300});
         await finish('focus',id,'short',25);
         await wait('document.querySelector(".dw-pw-inflow-btn")?.innerText==="跳过休息"');
         if (skip) {
@@ -2050,6 +2256,20 @@ async function run() {
         await wait('!document.querySelector(".dw-pw-inflow-card")');
         assert.deepEqual(await evaluate('[audit.pomodoro.phase,audit.pomodoro.status]'),skip?['focus','idle']:['short','running']);
       }
+      // Verify approved 5s -> 3s Grace -> Flow count-up -> Finish Flow into Short Break
+      await updateClock({
+        settings:{...initial.settings,autoStartBreak:false,afterFocus:'flow'},
+        phase:'focus',phaseId:++id,status:'grace',ready:false,remainingSeconds:0,totalSeconds:1500,graceRemainingSeconds:3,flowSeconds:0,todayCompletedCount:1,todayFocusMinutes:25,
+      });
+      await time('00:00');
+      await wait('document.querySelector(".dw-pw-inflow-btn") && document.querySelector(".dw-pw-inflow-card").innerText.includes("直接进心流")');
+      await byText('.dw-pw-inflow-btn','直接进心流');
+      await wait('audit.pomodoro.status==="flow"');
+      await updateClock({status:'flow',flowSeconds:194,graceRemainingSeconds:0});
+      await time('+03:14');
+      await wait('document.querySelector(".dw-pw-flow-bar")?.innerText.includes("总计 28 分")');
+      await click('.dw-pw-inflow-btn.is-primary');
+      await wait('audit.pomodoro.status==="running" && audit.pomodoro.phase==="short" && audit.pomodoro.todayFocusMinutes===28');
       const dock = async (edge,collapsed) => {
         await js(([edge,collapsed]) => {
           Object.assign(audit.pomodoroWindow,{visible:true,mini:false,dockedEdge:edge,dockCollapsed:collapsed});
@@ -2888,7 +3108,13 @@ async function run() {
             const toggleStyle = getComputedStyle(toggle);
             const headBg = headStyle.backgroundColor;
             const toggleBg = toggleStyle.backgroundColor;
-            const isOpaque = bg => bg.startsWith('rgb(') || (bg.startsWith('rgba(') && !bg.endsWith(', 0)'));
+            const isOpaque = bg => {
+              if (!bg || bg === 'transparent') return false;
+              if (bg.startsWith('rgb(')) return true;
+              if (bg.startsWith('rgba(')) return !bg.endsWith(', 0)');
+              if (/^(oklch|oklab|lab|lch|color)\(/.test(bg)) return !/\/\s*0(?:\.0+)?\s*\)$/.test(bg);
+              return false;
+            };
             return {
               scrollTop: Math.round(list.scrollTop),
               headPinned: Math.abs(hr.top - lr.top) <= 1.5,

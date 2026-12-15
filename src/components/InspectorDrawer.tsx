@@ -1,4 +1,5 @@
 import { isDesktopRuntime, pomodoroStart } from "../tauri";
+import { TaskFocusHistory } from "./FocusHistory";
 import type { FocusTarget } from "./FloatingPomodoro";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { applyTimeWheelSelection } from "../time-range-control";
@@ -335,6 +336,8 @@ export function InspectorDrawer({
               placeholder="任务标题"
             />
           </div>
+
+          <TaskFocusHistory key={task.id} taskId={task.id} />
 
           {/* Colored Tag Picker */}
           <div>

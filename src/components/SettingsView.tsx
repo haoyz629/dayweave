@@ -61,6 +61,7 @@ import { FluentSelect } from "./FluentSelect";
 import { FloatingShortcutSetting } from "./FloatingShortcutSetting";
 import { NewTaskShortcutSetting } from "./NewTaskShortcutSetting";
 import { ThemeModeIcon } from "./ThemeModeIcon";
+import { THEME_STYLE_DESCRIPTIONS, THEME_STYLE_LABELS, THEME_STYLE_ORDER } from "../utils/theme";
 import { tip } from "./TooltipHost";
 
 interface SettingsNavItem {
@@ -683,7 +684,8 @@ export function SettingsView({
 
     return {
       appearance: [
-        { label: "主应用外观", value: themeLabel },
+        { label: "界面主题", value: THEME_STYLE_LABELS[settings.themeStyle] },
+        { label: "明暗模式", value: themeLabel },
         { label: "农历节气", value: settings.showLunar ? "已开启" : "已关闭", tone: settings.showLunar ? undefined : "muted" },
       ],
       holidays: [
@@ -801,6 +803,7 @@ export function SettingsView({
     settings.snapStep,
     settings.taskLeadMinutes,
     settings.themeMode,
+    settings.themeStyle,
     tags,
   ]);
 
@@ -1010,6 +1013,51 @@ export function SettingsView({
                 <div className="dw-settings-card">
                   <div id="dw-settings-heading-appearance" className="dw-settings-card-title">外观与显示</div>
 
+                  <div className="dw-theme-style-block">
+                    <div className="dw-theme-style-head">
+                      <div className="dw-settings-row-title">界面主题</div>
+                      <div className="dw-settings-row-sub">
+                        主工作台、独立番茄窗与桌面悬浮面板实时同步，三套主题均完整支持浅色与暗色
+                      </div>
+                    </div>
+                    <div className="dw-theme-style-grid" role="group" aria-label="界面主题">
+                      {THEME_STYLE_ORDER.map((styleKey) => {
+                        const active = settings.themeStyle === styleKey;
+                        return (
+                          <button
+                            key={styleKey}
+                            type="button"
+                            aria-pressed={active}
+                            disabled={savingSettings}
+                            data-theme-style-card={styleKey}
+                            className={`dw-theme-style-card is-${styleKey}${active ? " is-active" : ""}`}
+                            onClick={() => {
+                              if (!active) onUpdateSetting("themeStyle", styleKey);
+                            }}
+                          >
+                            <span className="dw-theme-style-preview" aria-hidden="true">
+                              <span className="dw-tsp-rail" />
+                              <span className="dw-tsp-main">
+                                <span className="dw-tsp-bar" />
+                                <span className="dw-tsp-pomo">
+                                  <span className="dw-tsp-track" />
+                                  <span className="dw-tsp-cta" />
+                                </span>
+                              </span>
+                            </span>
+                            <span className="dw-theme-style-meta">
+                              <span className="dw-theme-style-title-row">
+                                <span className="dw-theme-style-name">{THEME_STYLE_LABELS[styleKey]}</span>
+                                {active && <span className="dw-theme-style-active">当前</span>}
+                              </span>
+                              <span className="dw-theme-style-desc">{THEME_STYLE_DESCRIPTIONS[styleKey]}</span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <div className="dw-settings-row">
                     <div>
                       <div className="dw-settings-row-title">主应用外观</div>
@@ -1017,8 +1065,8 @@ export function SettingsView({
                         {settings.themeMode === "system"
                           ? `跟随 Windows 系统浅色与暗色外观（当前：${resolvedTheme === "dark" ? "暗色" : "浅色"}）`
                           : settings.themeMode === "dark"
-                            ? "固定使用柔和黑灰暗色外观，夜间排程舒适护眼"
-                            : "固定使用浅色天蓝云母外观"}
+                            ? `固定使用「${THEME_STYLE_LABELS[settings.themeStyle]}」暗色外观，夜间排程舒适护眼`
+                            : `固定使用「${THEME_STYLE_LABELS[settings.themeStyle]}」浅色外观`}
                       </div>
                     </div>
                     <div className="dw-theme-seg" role="group" aria-label="主应用外观">
@@ -1495,31 +1543,53 @@ export function SettingsView({
                           <div className="dw-settings-row-title">浮窗外观模式</div>
                           <div className="dw-settings-row-sub">独立设置桌面浮窗玻璃外观，或自动跟随主应用深浅模式</div>
                         </div>
-                        <FluentSelect<FloatingTheme>
-                          ariaLabel="浮窗外观模式"
-                          style={{ width: 176 }}
-                          value={floatingState.theme}
-                          onChange={async (v) => {
-                            try {
-                              const next = await setFloatingTheme(v);
-                              onFloatingStateChange(next);
-                              onNotify(
-                                v === "follow_main"
-                                  ? "桌面浮窗已设为跟随主应用外观"
-                                  : v === "dark"
-                                    ? "桌面浮窗已切换为暗色模式"
-                                    : "桌面浮窗已切换为浅色模式",
-                              );
-                            } catch (err) {
-                              onNotify(`切换浮窗外观模式失败：${String(err)}`, true);
-                            }
-                          }}
-                          options={[
-                            { value: "follow_main", label: "跟随主应用" },
-                            { value: "light", label: "浅色模式" },
-                            { value: "dark", label: "暗色模式" },
-                          ]}
-                        />
+                        <div className="dw-theme-seg" role="group" aria-label="浮窗外观模式">
+                          <span
+                            className="dw-theme-seg-thumb"
+                            aria-hidden="true"
+                            style={{
+                              transform: `translateX(${
+                                floatingState.theme === "light" ? 100 : floatingState.theme === "dark" ? 200 : 0
+                              }%)`,
+                            }}
+                          />
+                          {(
+                            [
+                              { value: "follow_main", label: "跟随主应用", icon: "system" },
+                              { value: "light", label: "浅色", icon: "light" },
+                              { value: "dark", label: "暗色", icon: "dark" },
+                            ] as const satisfies readonly { value: FloatingTheme; label: string; icon: ThemeMode }[]
+                          ).map((opt) => {
+                            const selected = floatingState.theme === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                aria-pressed={selected}
+                                className={`dw-theme-seg-btn${selected ? " is-active" : ""}`}
+                                onClick={async () => {
+                                  if (selected) return;
+                                  try {
+                                    const next = await setFloatingTheme(opt.value);
+                                    onFloatingStateChange(next);
+                                    onNotify(
+                                      opt.value === "follow_main"
+                                        ? "桌面浮窗已设为跟随主应用外观"
+                                        : opt.value === "dark"
+                                          ? "桌面浮窗已切换为暗色模式"
+                                          : "桌面浮窗已切换为浅色模式",
+                                    );
+                                  } catch (err) {
+                                    onNotify(`切换浮窗外观模式失败：${String(err)}`, true);
+                                  }
+                                }}
+                              >
+                                <ThemeModeIcon mode={opt.icon} size={13} />
+                                <span>{opt.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
 
                       <div className="dw-settings-row">
@@ -1527,24 +1597,41 @@ export function SettingsView({
                           <div className="dw-settings-row-title">显示层级</div>
                           <div className="dw-settings-row-sub">置顶悬浮压在窗口上方；贴靠桌面留在壁纸层且 Win+D 保留</div>
                         </div>
-                        <FluentSelect<FloatingLayer>
-                          ariaLabel="显示层级"
-                          style={{ width: 176 }}
-                          value={floatingState.layer}
-                          onChange={async (v) => {
-                            try {
-                              const next = await setFloatingLayer(v);
-                              onFloatingStateChange(next);
-                              onNotify(v === "desktop" ? "浮窗已切换为贴靠桌面层" : "浮窗已切换为置顶悬浮");
-                            } catch (err) {
-                              onNotify(`切换层级失败：${String(err)}`, true);
-                            }
-                          }}
-                          options={[
-                            { value: "top", label: "置顶悬浮" },
-                            { value: "desktop", label: "贴靠桌面" },
-                          ]}
-                        />
+                        <div className="dw-theme-seg is-cols-2" role="group" aria-label="显示层级">
+                          <span
+                            className="dw-theme-seg-thumb"
+                            aria-hidden="true"
+                            style={{ transform: `translateX(${floatingState.layer === "desktop" ? 100 : 0}%)` }}
+                          />
+                          {(
+                            [
+                              { value: "top", label: "置顶悬浮" },
+                              { value: "desktop", label: "贴靠桌面" },
+                            ] as const satisfies readonly { value: FloatingLayer; label: string }[]
+                          ).map((opt) => {
+                            const selected = floatingState.layer === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                aria-pressed={selected}
+                                className={`dw-theme-seg-btn${selected ? " is-active" : ""}`}
+                                onClick={async () => {
+                                  if (selected) return;
+                                  try {
+                                    const next = await setFloatingLayer(opt.value);
+                                    onFloatingStateChange(next);
+                                    onNotify(opt.value === "desktop" ? "浮窗已切换为贴靠桌面层" : "浮窗已切换为置顶悬浮");
+                                  } catch (err) {
+                                    onNotify(`切换层级失败：${String(err)}`, true);
+                                  }
+                                }}
+                              >
+                                <span>{opt.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
 
                       <div className="dw-settings-row">

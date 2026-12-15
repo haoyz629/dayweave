@@ -758,6 +758,13 @@
   font-weight: 600;
   box-shadow: var(--w-shadow-xs);
 }
+:root[data-style="terrazzo"] .dw-pool-tab {
+  border-radius: 0;
+}
+:root[data-style="terrazzo"] .dw-pool-tab.is-active {
+  color: var(--w-text);
+  border-color: var(--w-card-border);
+}
 .dw-pool-tab-count {
   font-family: var(--w-font-mono);
   font-size: 11px;

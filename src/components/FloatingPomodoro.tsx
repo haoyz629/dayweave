@@ -65,8 +65,12 @@ export function FocusIcon({ name }: { name: keyof typeof paths }) {
 export type FocusRun = ReturnType<typeof usePomodoro>["run"];
 export type FocusTarget = PomodoroBinding & { openFloating?: boolean };
 
+export const ENDING_WARNING_SECONDS = 5;
+export function flowTimerText(seconds: number) {
+  return `+${timerText(Math.max(0, seconds))}`;
+}
 export function isTimerEnding(state?: PomodoroState) {
-  return state?.status === "running" && state.remainingSeconds > 0 && state.remainingSeconds <= 10;
+  return state?.status === "running" && state.remainingSeconds > 0 && state.remainingSeconds <= ENDING_WARNING_SECONDS;
 }
 
 interface ConfirmRequest { text: string; confirm: string; resolve: (ok: boolean) => void }

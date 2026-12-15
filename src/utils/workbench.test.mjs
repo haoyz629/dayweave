@@ -35,6 +35,8 @@ import {
   nextFloatingTheme,
   normalizeFloatingTheme,
   normalizeThemeMode,
+  normalizeThemeStyle,
+  THEME_STYLE_LABELS,
   nextThemeMode,
   resolveFloatingTheme,
   resolveThemeMode,
@@ -696,6 +698,18 @@ test("theme mode and floating theme normalization/resolution follow light, dark,
   assert.equal(parseSettingsMap({ "ui.theme_mode": "dark" }).themeMode, "dark");
   assert.equal(parseSettingsMap({ "ui.theme_mode": "system" }).themeMode, "system");
   assert.equal(parseSettingsMap({ "ui.theme_mode": "invalid" }).themeMode, "light");
+
+  assert.equal(normalizeThemeStyle("skylight"), "skylight");
+  assert.equal(normalizeThemeStyle("coral"), "coral");
+  assert.equal(normalizeThemeStyle("terrazzo"), "terrazzo");
+  assert.equal(normalizeThemeStyle("unknown"), "skylight");
+  assert.equal(THEME_STYLE_LABELS.skylight, "Skylight 天光云母");
+  assert.equal(THEME_STYLE_LABELS.coral, "Coral 温润棉纸");
+  assert.equal(THEME_STYLE_LABELS.terrazzo, "Terrazzo 建筑暖纸");
+  assert.equal(parseSettingsMap({}).themeStyle, "skylight");
+  assert.equal(parseSettingsMap({ "ui.theme_style": "coral" }).themeStyle, "coral");
+  assert.equal(parseSettingsMap({ "ui.theme_style": "terrazzo" }).themeStyle, "terrazzo");
+  assert.equal(parseSettingsMap({ "ui.theme_style": "invalid" }).themeStyle, "skylight");
 
   assert.equal(parseSettingsMap({}).defaultDuration, 0);
   assert.equal(parseSettingsMap({ "ui.default_duration": "0" }).defaultDuration, 0);

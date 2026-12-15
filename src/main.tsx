@@ -12,6 +12,7 @@ import "./styles/workbench.css";
 import "./styles/overlays.css";
 import "./styles/modules.css";
 import "./styles/insights.css";
+import "./styles/focus-history.css";
 import "./styles/floating.css";
 import "./styles/pomodoro-window.css";
 

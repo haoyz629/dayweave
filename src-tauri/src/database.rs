@@ -21,7 +21,7 @@ pub(crate) mod backup;
 
 #[path = "database_pomodoro.rs"]
 mod database_pomodoro;
-pub use database_pomodoro::{PomodoroDailyStatDto, PomodoroSession};
+pub use database_pomodoro::{PomodoroDailyStatDto, PomodoroScope, PomodoroSession, PomodoroTargetStat};
 
 #[path = "database_reminder.rs"]
 mod database_reminder;
@@ -623,6 +623,7 @@ impl Database {
         }
         let default_settings = [
             ("ui.theme_mode", "light"),
+            ("ui.theme_style", "skylight"),
             ("ui.show_lunar", "true"),
             ("ui.snap_step", "15"),
             ("ui.default_duration", "0"),

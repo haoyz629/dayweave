@@ -26,13 +26,15 @@ pub(super) const MIGRATION: &str = "
         ('pomodoro.short_break_minutes', '5'),
         ('pomodoro.long_break_minutes', '15'),
         ('pomodoro.rounds_per_cycle', '4'),
-        ('pomodoro.auto_start_break', 'true'),
+        ('pomodoro.auto_start_break', 'false'),
+        ('pomodoro.after_focus', 'flow'),
         ('pomodoro.keep_docked_visible', 'false'),
         ('pomodoro.sound_enabled', 'true'),
         ('pomodoro.mute_schedule_reminder', 'true'),
         ('pomodoro.theme', 'follow_main');";
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PomodoroSession {
     pub date: String,
     pub task_id: Option<String>,
@@ -42,6 +44,24 @@ pub struct PomodoroSession {
     pub actual_seconds: u32,
     pub started_at: String,
     pub ended_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum PomodoroScope {
+    Task { task_id: String },
+    Period { from: String, to: String },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PomodoroTargetStat {
+    pub task_id: String,
+    pub subtask_id: Option<String>,
+    pub count: u64,
+    pub seconds: u64,
+    pub today_count: u64,
+    pub today_seconds: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -67,7 +87,7 @@ impl Database {
     }
 
     /// Called only when a focus countdown reaches zero, never for a skip or reset.
-    pub fn insert_pomodoro_session(&self, session: &PomodoroSession) -> AppResult<()> {
+    pub fn insert_pomodoro_session(&self, session: &PomodoroSession) -> AppResult<String> {
         let date = validate_date(&session.date, "专注日期")?;
         if session.actual_seconds == 0 || session.planned_minutes == 0 {
             return Err(AppError::Schema("专注时长必须大于零".into()));
@@ -81,13 +101,14 @@ impl Database {
             chrono::DateTime::parse_from_rfc3339(timestamp)
                 .map_err(|_| AppError::Schema("专注时间必须为 RFC3339 格式".into()))?;
         }
+        let id = Uuid::new_v4().to_string();
         self.connection.execute(
             "INSERT INTO pomodoro_sessions
                 (id, date, phase, task_id, subtask_id, task_title_snapshot, planned_minutes,
                  actual_seconds, started_at, ended_at, completed)
              VALUES (?1, ?2, 'focus', ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1)",
             params![
-                Uuid::new_v4().to_string(),
+                id,
                 date.to_string(),
                 session.task_id,
                 session.subtask_id,
@@ -97,6 +118,25 @@ impl Database {
                 session.started_at,
                 session.ended_at,
             ],
+        )?;
+        Ok(id)
+    }
+
+    /// Updates an already-committed focus session with final overtime flow seconds.
+    pub fn update_pomodoro_session_duration(
+        &self,
+        id: &str,
+        actual_seconds: u32,
+        ended_at: &str,
+    ) -> AppResult<()> {
+        if id.trim().is_empty() || actual_seconds == 0 {
+            return Err(AppError::Schema("专注会话更新参数无效".into()));
+        }
+        chrono::DateTime::parse_from_rfc3339(ended_at)
+            .map_err(|_| AppError::Schema("专注时间必须为 RFC3339 格式".into()))?;
+        self.connection.execute(
+            "UPDATE pomodoro_sessions SET actual_seconds = ?1, ended_at = ?2 WHERE id = ?3",
+            params![actual_seconds, ended_at, id],
         )?;
         Ok(())
     }
@@ -122,6 +162,62 @@ impl Database {
                 date: row.get(0)?,
                 completed_count: row.get(1)?,
                 focus_minutes: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    // One row per direct target. The workbench rolls child rows into their parent once.
+    pub fn pomodoro_target_stats(&self, today: &str) -> AppResult<Vec<PomodoroTargetStat>> {
+        let date = validate_date(today, "专注日期")?;
+        let mut stmt = self.connection.prepare(
+            "SELECT task_id, subtask_id, COUNT(*), SUM(actual_seconds),
+                    SUM(date = ?1), SUM(CASE WHEN date = ?1 THEN actual_seconds ELSE 0 END)
+             FROM pomodoro_sessions
+             WHERE phase = 'focus' AND completed = 1 AND task_id IS NOT NULL
+             GROUP BY task_id, subtask_id",
+        )?;
+        let rows = stmt.query_map([date.to_string()], |row| {
+            Ok(PomodoroTargetStat {
+                task_id: row.get(0)?,
+                subtask_id: row.get(1)?,
+                count: row.get(2)?,
+                seconds: row.get(3)?,
+                today_count: row.get(4)?,
+                today_seconds: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn pomodoro_history(&self, scope: PomodoroScope) -> AppResult<Vec<PomodoroSession>> {
+        let (condition, values) = match scope {
+            PomodoroScope::Task { task_id } => ("task_id = ?1", vec![task_id]),
+            PomodoroScope::Period { from, to } => {
+                let start = validate_date(&from, "起始日期")?;
+                let end = validate_date(&to, "结束日期")?;
+                if end < start {
+                    return Err(AppError::Schema("结束日期不能早于起始日期".into()));
+                }
+                ("date BETWEEN ?1 AND ?2", vec![start.to_string(), end.to_string()])
+            }
+        };
+        let mut stmt = self.connection.prepare(&format!(
+            "SELECT date, task_id, subtask_id, task_title_snapshot, planned_minutes,
+                    actual_seconds, started_at, ended_at
+             FROM pomodoro_sessions WHERE phase = 'focus' AND completed = 1 AND {condition}
+             ORDER BY date DESC, ended_at DESC, id"
+        ))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| {
+            Ok(PomodoroSession {
+                date: row.get(0)?,
+                task_id: row.get(1)?,
+                subtask_id: row.get(2)?,
+                task_title_snapshot: row.get(3)?,
+                planned_minutes: row.get(4)?,
+                actual_seconds: row.get(5)?,
+                started_at: row.get(6)?,
+                ended_at: row.get(7)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -208,6 +304,41 @@ mod tests {
         assert!(db.list_pomodoro_daily_stats("2026-12-14", "2026-12-14").unwrap().is_empty());
         assert!(db.list_pomodoro_daily_stats("2026-12-14", "2026-12-13").is_err());
         assert!(db.list_pomodoro_daily_stats("invalid", "2026-12-13").is_err());
+    }
+
+    #[test]
+    fn focus_history_preserves_identity_and_counts_only_completed_sessions() {
+        let db = Database::in_memory().unwrap();
+        let day = "2026-12-12";
+        let mut session = focus(day, 1500);
+        db.insert_pomodoro_session(&session).unwrap();
+        session.task_id = Some("removed".into());
+        session.task_title_snapshot = Some("旧标题".into());
+        let id = db.insert_pomodoro_session(&session).unwrap();
+        db.update_pomodoro_session_duration(&id, 1531, "2026-12-12T10:31:00+08:00").unwrap();
+        session.subtask_id = Some("child".into());
+        session.date = "2026-12-13".into();
+        db.insert_pomodoro_session(&session).unwrap();
+        let skipped = db.insert_pomodoro_session(&session).unwrap();
+        db.connection.execute("UPDATE pomodoro_sessions SET completed = 0 WHERE id = ?1", [skipped]).unwrap();
+        let rest = db.insert_pomodoro_session(&session).unwrap();
+        db.connection.execute("UPDATE pomodoro_sessions SET phase = 'short' WHERE id = ?1", [rest]).unwrap();
+
+        let stats = db.pomodoro_target_stats(day).unwrap();
+        assert_eq!(stats.len(), 2);
+        let parent = stats.iter().find(|s| s.subtask_id.is_none()).unwrap();
+        assert_eq!((parent.count, parent.today_count, parent.today_seconds), (1, 1, 1531));
+        let child = stats.iter().find(|s| s.subtask_id.is_some()).unwrap();
+        assert_eq!((child.count, child.today_count, child.seconds), (1, 0, 1500));
+        let scope = serde_json::from_str(r#"{"kind":"task","taskId":"removed"}"#).unwrap();
+        let task = db.pomodoro_history(scope).unwrap();
+        assert_eq!(task.len(), 2);
+        assert_eq!(task[0].subtask_id.as_deref(), Some("child"));
+        assert_eq!(task[1].task_title_snapshot.as_deref(), Some("旧标题"));
+        let period = db.pomodoro_history(PomodoroScope::Period { from: day.into(), to: day.into() }).unwrap();
+        assert_eq!(period.len(), 2);
+        assert!(period.iter().any(|s| s.task_id.is_none()));
+        assert!(db.pomodoro_history(PomodoroScope::Period { from: session.date, to: day.into() }).is_err());
     }
 
     #[test]

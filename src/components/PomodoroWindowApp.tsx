@@ -25,6 +25,9 @@ import {
   playPomodoroChime,
   pomodoroAddMinutes,
   pomodoroBindTask,
+  pomodoroEnterFlow,
+  pomodoroFinishFlow,
+  pomodoroHoldGrace,
   pomodoroReset,
   pomodoroSkip,
   pomodoroToggle,
@@ -50,6 +53,7 @@ import {
 import type {
   AppSettings,
   FloatingTheme,
+  PomodoroAfterFocus,
   PomodoroBinding,
   PomodoroCompleted,
   PomodoroPhase,
@@ -66,19 +70,26 @@ import type {
 import { fmtMinutes, isDateInRange, shanghaiNowParts } from "../utils/dateUtils";
 import {
   applyDocumentTheme,
-  FLOATING_THEME_LABELS,
-  nextFloatingTheme,
+  applyDocumentThemeStyle,
   normalizeFloatingTheme,
   readThemeBootCache,
+  readThemeStyleBootCache,
   resolveFloatingTheme,
   resolveThemeMode,
+  THEME_BOOT_STORAGE_KEY,
   useSystemPrefersDark,
 } from "../utils/theme";
-import { isTimerEnding, phases, timerText, usePomodoro } from "./FloatingPomodoro";
-import { ThemeModeIcon } from "./ThemeModeIcon";
+import {
+  ENDING_WARNING_SECONDS,
+  flowTimerText,
+  isTimerEnding,
+  phases,
+  timerText,
+  usePomodoro,
+} from "./FloatingPomodoro";
 import { TooltipHost, tip } from "./TooltipHost";
 
-type MonolithView = "timer" | "tasks" | "settings";
+type InstrumentView = "timer" | "tasks" | "settings";
 
 interface QueueEntry {
   kind: "task" | "occurrence" | "subtask";
@@ -109,19 +120,20 @@ const DEFAULT_WIN_STATE: PomodoroWindowState = {
   dodging: false,
 };
 
-const WINDOW_OUTER_PAD = 24; // 12px transparent outer padding per side for shadows and the countdown outline
-const MINI_MIN_CARD_WIDTH = 228;
+const WINDOW_OUTER_PAD = 24;
+const MINI_MIN_CARD_WIDTH = 236;
 const MINI_MAX_CARD_WIDTH = 360;
-const MINI_CUSTOM_MIN_CARD_WIDTH = 208;
-const MINI_CUSTOM_MAX_CARD_WIDTH = 520;
-const MINI_MIN_CARD_HEIGHT = 42;
-const MINI_DEFAULT_CARD_HEIGHT = 50;
-const MINI_MAX_CARD_HEIGHT = 74;
+const MINI_CUSTOM_MIN_CARD_WIDTH = 216;
+const MINI_CUSTOM_MAX_CARD_WIDTH = 560;
+const MINI_MIN_CARD_HEIGHT = 54;
+const MINI_DEFAULT_CARD_HEIGHT = 62;
+const MINI_MAX_CARD_HEIGHT = 112;
 const MINI_RESIZE_EDGES: readonly PomodoroMiniResizeEdge[] = ["n", "s", "e", "w", "nw", "ne", "sw", "se"];
+const FLOW_AUTO_COLLAPSE_MS = 2000;
 
 function minCardWidthForHeight(cardH: number): number {
   const clampedH = Math.min(MINI_MAX_CARD_HEIGHT, Math.max(MINI_MIN_CARD_HEIGHT, cardH));
-  return Math.max(MINI_CUSTOM_MIN_CARD_WIDTH, Math.round(216 * (clampedH / MINI_DEFAULT_CARD_HEIGHT)));
+  return Math.max(MINI_CUSTOM_MIN_CARD_WIDTH, Math.round(224 * (clampedH / MINI_DEFAULT_CARD_HEIGHT)));
 }
 
 const POMODORO_THEME_BOOT_KEY = "dayweave.pomodoro_theme_boot";
@@ -129,6 +141,12 @@ const POMODORO_THEME_OPTIONS: readonly { value: FloatingTheme; label: string }[]
   { value: "follow_main", label: "跟随" },
   { value: "light", label: "浅色" },
   { value: "dark", label: "暗色" },
+];
+
+const AFTER_FOCUS_OPTIONS: readonly { value: PomodoroAfterFocus; label: string }[] = [
+  { value: "flow", label: "进心流" },
+  { value: "break", label: "自动休" },
+  { value: "manual", label: "等手动" },
 ];
 
 function readPomodoroThemeBootCache(): FloatingTheme {
@@ -189,6 +207,11 @@ function formatEta(remainingSeconds: number): string {
   return `${String(end.getHours()).padStart(2, "0")}:${String(end.getMinutes()).padStart(2, "0")}`;
 }
 
+function resolveAfterFocus(settings?: PomodoroSettings): PomodoroAfterFocus {
+  if (!settings) return "flow";
+  return settings.afterFocus ?? (settings.autoStartBreak ? "break" : "manual");
+}
+
 function toTaskInput(task: Task): TaskInput {
   return {
     title: task.title,
@@ -206,10 +229,24 @@ function toTaskInput(task: Task): TaskInput {
   };
 }
 
-function MonolithIcon({
+function InstrumentIcon({
   name,
 }: {
-  name: "play" | "pause" | "reset" | "skip" | "pin" | "sliders" | "minimize" | "expand" | "back" | "chevronDown" | "chevronUp";
+  name:
+    | "play"
+    | "pause"
+    | "stop"
+    | "reset"
+    | "skip"
+    | "pin"
+    | "sliders"
+    | "minimize"
+    | "expand"
+    | "back"
+    | "chevronDown"
+    | "swap"
+    | "check"
+    | "close";
 }) {
   switch (name) {
     case "play":
@@ -221,27 +258,33 @@ function MonolithIcon({
     case "pause":
       return (
         <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-          <rect x="6" y="4.5" width="4.4" height="15" rx="1.6" />
-          <rect x="13.6" y="4.5" width="4.4" height="15" rx="1.6" />
+          <rect x="6" y="4.5" width="4.4" height="15" rx="1.4" />
+          <rect x="13.6" y="4.5" width="4.4" height="15" rx="1.4" />
+        </svg>
+      );
+    case "stop":
+      return (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <rect x="5" y="5" width="14" height="14" rx="2" />
         </svg>
       );
     case "reset":
       return (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.95" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
           <path d="M3 3v5h5" />
         </svg>
       );
     case "skip":
       return (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.95" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M5 5l10 7-10 7V5Z" />
           <path d="M19 5v14" />
         </svg>
       );
     case "pin":
       return (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M12 17v5" />
           <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h.5a1 1 0 0 0 0-2h-9a1 1 0 0 0 0 2H8a1 1 0 0 1 1 1v4.76Z" />
         </svg>
@@ -278,10 +321,23 @@ function MonolithIcon({
           <path d="M6 9l6 6 6-6" />
         </svg>
       );
-    case "chevronUp":
+    case "swap":
       return (
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M18 15l-6-6-6 6" />
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M7 16V4m0 0L3.5 7.5M7 4l3.5 3.5" />
+          <path d="M17 8v12m0 0 3.5-3.5M17 20l-3.5-3.5" />
+        </svg>
+      );
+    case "check":
+      return (
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M5 12.5l4.5 4.5L19 7.5" />
+        </svg>
+      );
+    case "close":
+      return (
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
+          <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
         </svg>
       );
   }
@@ -297,9 +353,9 @@ export function PomodoroWindowApp() {
   const [tags, setTags] = useState<Tag[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [occurrences, setOccurrences] = useState<RecurringOccurrence[]>([]);
+  const [workspaceError, setWorkspaceError] = useState(false);
 
-  const [view, setView] = useState<MonolithView>("timer");
-  const [tools, setTools] = useState<"phase" | "duration" | null>(null);
+  const [view, setView] = useState<InstrumentView>("timer");
   const [hovered, setHovered] = useState(false);
   const [dragging, setDragging] = useState(false);
   const suppressHoverRef = useRef(false);
@@ -309,10 +365,12 @@ export function PomodoroWindowApp() {
   const [kbdIndex, setKbdIndex] = useState(-1);
   const [lastCompletion, setLastCompletion] = useState<PomodoroCompleted | null>(null);
   const [inlineConfirm, setInlineConfirm] = useState<InlineConfirmState | null>(null);
+  const [pendingSwitchId, setPendingSwitchId] = useState<string | null>(null);
+  const [justSwitchedTask, setJustSwitchedTask] = useState(false);
+  const switchedTimerRef = useRef<number | null>(null);
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const [miniResizingEdge, setMiniResizingEdge] = useState<PomodoroMiniResizeEdge | null>(null);
   const [miniLiveCardSize, setMiniLiveCardSize] = useState<{ w: number; h: number } | null>(null);
-  const miniNativeResizedRef = useRef(false);
 
   const toastTimerRef = useRef<number | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -325,6 +383,7 @@ export function PomodoroWindowApp() {
   const rulerRef = useRef<HTMLDivElement>(null);
   const rulerFillRef = useRef<HTMLDivElement>(null);
   const rulerNeedleRef = useRef<HTMLDivElement>(null);
+  const vernierTargetRef = useRef<HTMLSpanElement>(null);
   const liveClockRef = useRef<HTMLDivElement>(null);
   const chipRowRef = useRef<HTMLDivElement>(null);
 
@@ -332,6 +391,8 @@ export function PomodoroWindowApp() {
   const dragMovedRef = useRef(false);
   const dragStartRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const savesRef = useRef(Promise.resolve());
+  const prevStatusRef = useRef<string | undefined>(undefined);
+  const [flowPendingCollapse, setFlowPendingCollapse] = useState(false);
 
   const showToast = useCallback((text: string, isError = false) => {
     setToast({ text, isError });
@@ -340,21 +401,60 @@ export function PomodoroWindowApp() {
   }, []);
 
   const { state: pomo, run } = usePomodoro(showToast);
-  // State ticks and completion events arrive separately. Never cover a running timer.
   const completion = lastCompletion && lastCompletion.nextPhaseId === pomo?.phaseId ? lastCompletion : null;
   const completionAlert = pomo?.ready && pomo.status === "idle" ? completion : null;
-  const breakStarted = pomo?.status === "running" && pomo.phase !== "focus" && completion?.completedPhase === "focus"
-    && pomo.totalSeconds - pomo.remainingSeconds < 5;
+  const breakStarted =
+    pomo?.status === "running" &&
+    pomo.phase !== "focus" &&
+    completion?.completedPhase === "focus" &&
+    pomo.totalSeconds - pomo.remainingSeconds < 5;
+  const isGrace = pomo?.status === "grace";
+  const isFlow = pomo?.status === "flow";
+
   const latestPomoSettingsRef = useRef<PomodoroSettings | undefined>(pomo?.settings);
   useEffect(() => {
     latestPomoSettingsRef.current = pomo?.settings;
   }, [pomo?.settings]);
 
-  // Stale confirmation from an expired phase must never act on its successor
-  useEffect(() => {
+  const clearConfirm = useCallback(() => {
     setInlineConfirm(null);
-    setTools(null);
-  }, [pomo?.phaseId]);
+    setPendingSwitchId(null);
+  }, []);
+
+  const flashTaskSwitched = useCallback(() => {
+    setJustSwitchedTask(true);
+    if (switchedTimerRef.current) window.clearTimeout(switchedTimerRef.current);
+    switchedTimerRef.current = window.setTimeout(() => setJustSwitchedTask(false), 1600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (switchedTimerRef.current) window.clearTimeout(switchedTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    clearConfirm();
+  }, [pomo?.phaseId, clearConfirm]);
+
+  // Track automatic transition into Flow to trigger 2-second auto-collapse ONLY when edge-docked
+  useEffect(() => {
+    const prev = prevStatusRef.current;
+    const cur = pomo?.status;
+    prevStatusRef.current = cur;
+    if (docked && cur === "flow" && prev && prev !== "flow") {
+      setFlowPendingCollapse(true);
+    } else if (!docked || cur !== "flow") {
+      setFlowPendingCollapse(false);
+    }
+  }, [pomo?.status, docked]);
+
+  // Hold the 3-second Grace countdown while the user hovers over the card
+  useEffect(() => {
+    if (!isDesktopRuntime() || !isGrace) return;
+    void pomodoroHoldGrace(hovered).catch(() => {});
+  }, [isGrace, hovered]);
 
   const [cachedPomoTheme] = useState<FloatingTheme>(() => readPomodoroThemeBootCache());
   const mainResolvedTheme: ResolvedTheme = liveMainTheme ?? resolveThemeMode(settings.themeMode, systemDark);
@@ -367,11 +467,26 @@ export function PomodoroWindowApp() {
     }
   }, [pomo?.settings.theme]);
 
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+
   useLayoutEffect(() => {
     applyDocumentTheme(effectiveTheme);
   }, [effectiveTheme]);
 
-  // Refresh workspace snapshot & today's recurring occurrences
+  useLayoutEffect(() => {
+    applyDocumentThemeStyle(settingsLoaded ? settings.themeStyle : readThemeStyleBootCache());
+  }, [settingsLoaded, settings.themeStyle]);
+
+  useEffect(() => {
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === THEME_BOOT_STORAGE_KEY) {
+        applyDocumentThemeStyle(readThemeStyleBootCache());
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
   const refreshWorkspace = useCallback(async () => {
     try {
       const nowDate = shanghaiNowParts().date;
@@ -383,9 +498,11 @@ export function PomodoroWindowApp() {
       setTags(snap.tags);
       setTasks(snap.tasks);
       setSettings(parseSettingsMap(snap.settings));
+      setSettingsLoaded(true);
       setOccurrences(occs);
+      setWorkspaceError(false);
     } catch {
-      // ignore transient read errors
+      setWorkspaceError(true);
     }
   }, []);
 
@@ -404,7 +521,6 @@ export function PomodoroWindowApp() {
         setWinState(s);
         if (s.mini || s.dockCollapsed || !s.visible) {
           setView("timer");
-          setTools(null);
           setInlineConfirm(null);
         }
       }
@@ -442,25 +558,102 @@ export function PomodoroWindowApp() {
   }, [refreshWorkspace]);
 
   useEffect(() => {
-    if (completionAlert || (docked && breakStarted)) {
+    if (completionAlert || isGrace || (docked && breakStarted)) {
       setView("timer");
-      setTools(null);
     }
-  }, [completionAlert, docked, breakStarted]);
+  }, [completionAlert, isGrace, docked, breakStarted]);
 
-  const changeDock = useCallback(async (fold: boolean) => {
-    if (!isDesktopRuntime() || dragActiveRef.current) return;
-    try {
-      setWinState(await setPomodoroDockCollapsed(fold));
-    } catch (error) {
-      showToast(String(error), true);
+  const changeDock = useCallback(
+    async (fold: boolean) => {
+      if (!isDesktopRuntime() || dragActiveRef.current) return;
+      try {
+        setWinState(await setPomodoroDockCollapsed(fold));
+      } catch (error) {
+        showToast(String(error), true);
+      }
+    },
+    [showToast],
+  );
+
+  const savePomoSettings = useCallback(
+    (patch: Partial<PomodoroSettings>) => {
+      savesRef.current = savesRef.current.then(async () => {
+        const cur = latestPomoSettingsRef.current;
+        if (!cur) return;
+        const next: PomodoroSettings = { ...cur, ...patch };
+        if (patch.afterFocus !== undefined) {
+          next.autoStartBreak = patch.afterFocus === "break";
+        }
+        if (await run(updatePomodoroSettings(next))) {
+          latestPomoSettingsRef.current = next;
+        }
+      });
+    },
+    [run],
+  );
+
+  const handleToggleMini = useCallback(
+    async (nextMini: boolean) => {
+      setView("timer");
+      clearConfirm();
+      setFlowPendingCollapse(false);
+      if (docked) {
+        suppressHoverRef.current = nextMini;
+        if (nextMini && pomo?.settings.keepDockedVisible) savePomoSettings({ keepDockedVisible: false });
+        await changeDock(nextMini);
+        return;
+      }
+      setWinState((prev) => ({ ...prev, mini: nextMini }));
+      if (isDesktopRuntime()) {
+        try {
+          const next = await setPomodoroWindowMini(nextMini);
+          setWinState(next);
+        } catch {
+          // ignore
+        }
+      }
+    },
+    [docked, changeDock, clearConfirm, pomo?.settings.keepDockedVisible, savePomoSettings],
+  );
+
+  // Auto-collapse 2s after entering Flow ONLY when edge-docked and not pinned open;
+  // free-floating (non-docked) mode never auto-collapses into a mini capsule.
+  useEffect(() => {
+    if (!flowPendingCollapse) return;
+    if (!docked || winState.mini || collapsed || pomo?.settings.keepDockedVisible) {
+      setFlowPendingCollapse(false);
+      return;
     }
-  }, [showToast]);
+    if (!isFlow || !winState.visible || dragging || hovered || view !== "timer" || inlineConfirm) {
+      return;
+    }
+    const id = window.setTimeout(() => {
+      setFlowPendingCollapse(false);
+      void handleToggleMini(true);
+    }, FLOW_AUTO_COLLAPSE_MS);
+    return () => window.clearTimeout(id);
+  }, [
+    flowPendingCollapse,
+    isFlow,
+    winState.visible,
+    winState.mini,
+    dragging,
+    hovered,
+    view,
+    inlineConfirm,
+    collapsed,
+    docked,
+    pomo?.settings.keepDockedVisible,
+    handleToggleMini,
+  ]);
 
-  // Leave enough time to grab the tab before hover expansion. The timer is
-  // independent of the one-second clock ticks and cancelled during a drag.
-  const holdOpen = view !== "timer" || !!tools || !!inlineConfirm || !!completionAlert || breakStarted
-    || !!pomo?.settings.keepDockedVisible;
+  const holdOpen =
+    view !== "timer" ||
+    !!inlineConfirm ||
+    !!completionAlert ||
+    isGrace ||
+    breakStarted ||
+    !!pomo?.settings.keepDockedVisible;
   const connected = !!pomo;
   useEffect(() => {
     if (!docked || !winState.visible || !connected || dragging) return;
@@ -469,13 +662,21 @@ export function PomodoroWindowApp() {
     return () => window.clearTimeout(id);
   }, [docked, winState.visible, connected, dragging, collapsed, hovered, holdOpen, changeDock]);
 
+  const clearHover = useCallback(() => {
+    suppressHoverRef.current = false;
+    setHovered(false);
+  }, []);
+
+  useEffect(() => {
+    const docEl = document.documentElement;
+    docEl.addEventListener("pointerleave", clearHover);
+    return () => docEl.removeEventListener("pointerleave", clearHover);
+  }, [clearHover]);
+
   const dockEvents = {
     onPointerEnter: () => setHovered(true),
     onPointerMove: () => setHovered(true),
-    onPointerLeave: () => {
-      suppressHoverRef.current = false;
-      setHovered(false);
-    },
+    onPointerLeave: clearHover,
   };
 
   // Keep native expanded window height synced to card + 24px transparent margin
@@ -499,7 +700,7 @@ export function PomodoroWindowApp() {
       window.cancelAnimationFrame(raf);
       ro.disconnect();
     };
-  }, [winState.mini, collapsed, view, completionAlert, inlineConfirm, pomo?.status]);
+  }, [winState.mini, collapsed, view, completionAlert, isGrace, isFlow, inlineConfirm, pomo?.status]);
 
   // Native smooth dragging
   const handleDragPointerDown = useCallback((e: ReactPointerEvent<HTMLElement>) => {
@@ -645,40 +846,14 @@ export function PomodoroWindowApp() {
     [refreshWorkspace, showToast],
   );
 
-  const savePomoSettings = useCallback(
-    (patch: Partial<PomodoroSettings>) => {
-      savesRef.current = savesRef.current.then(async () => {
-        const cur = latestPomoSettingsRef.current;
-        if (!cur) return;
-        const next = { ...cur, ...patch };
-        if (await run(updatePomodoroSettings(next))) {
-          latestPomoSettingsRef.current = next;
-        }
-      });
-    },
-    [run],
-  );
-
-  const handleCycleMiniTheme = useCallback(() => {
-    savesRef.current = savesRef.current.then(async () => {
-      const cur = latestPomoSettingsRef.current;
-      if (!cur) return;
-      const nextTheme = nextFloatingTheme(normalizeFloatingTheme(cur.theme));
-      const next = { ...cur, theme: nextTheme };
-      if (await run(updatePomodoroSettings(next))) {
-        latestPomoSettingsRef.current = next;
-      }
-    });
-  }, [run]);
-
   const requestBindTask = useCallback(
-    async (binding: PomodoroBinding, closeSheetOnDone = true) => {
+    async (binding: PomodoroBinding, closeSheetOnDone = true, entryId?: string) => {
       if (!pomo) return false;
       const sameTarget =
         (binding.taskId ?? null) === pomo.boundTaskId &&
         (binding.subtaskId ?? null) === pomo.boundSubtaskId;
       if (sameTarget) {
-        setInlineConfirm(null);
+        clearConfirm();
         if (closeSheetOnDone) {
           setView("timer");
           setKbdIndex(-1);
@@ -688,11 +863,14 @@ export function PomodoroWindowApp() {
       if (pomo.status !== "idle" && pomo.phase === "focus") {
         const expectedGeneration = pomo.generation;
         const targetLabel = binding.title ?? "自由专注";
+        setPendingSwitchId(entryId ?? (binding.taskId ? `${binding.taskId}:${binding.subtaskId ?? ""}` : "__free__"));
         setInlineConfirm({
           text: `改绑到「${targetLabel}」继续？`,
-          confirmLabel: "切换",
+          confirmLabel: "确认切换",
           action: async () => {
+            setPendingSwitchId(null);
             if (await run(pomodoroBindTask({ ...binding, replace: true, expectedGeneration }))) {
+              flashTaskSwitched();
               if (closeSheetOnDone) {
                 setView("timer");
                 setKbdIndex(-1);
@@ -702,25 +880,38 @@ export function PomodoroWindowApp() {
         });
         return false;
       }
+      clearConfirm();
       const ok = await run(pomodoroBindTask({ ...binding, expectedGeneration: pomo.generation }));
-      if (ok && closeSheetOnDone) {
-        setView("timer");
-        setKbdIndex(-1);
+      if (ok) {
+        flashTaskSwitched();
+        if (closeSheetOnDone) {
+          setView("timer");
+          setKbdIndex(-1);
+        }
       }
       return ok;
     },
-    [pomo, run],
+    [pomo, run, clearConfirm, flashTaskSwitched],
   );
 
   const requestPhaseSwitch = useCallback(
     (target: PomodoroPhase) => {
       if (!pomo) return;
-      if (target === pomo.phase) {
+      if (target === pomo.phase && pomo.status !== "flow" && pomo.status !== "grace") {
         setInlineConfirm(null);
         return;
       }
       setLastCompletion(null);
       const expectedGeneration = pomo.generation;
+      if (pomo.status === "flow" || pomo.status === "grace") {
+        setInlineConfirm(null);
+        void run(pomodoroFinishFlow(target !== "focus", expectedGeneration)).then(async (ok) => {
+          if (ok && target !== "focus" && target !== (pomo.todayCompletedCount % pomo.settings.roundsPerCycle === 0 ? "long" : "short")) {
+            await run(pomodoroReset(target));
+          }
+        });
+        return;
+      }
       if (pomo.status === "idle") {
         setInlineConfirm(null);
         void run(pomodoroReset(target, expectedGeneration));
@@ -778,31 +969,26 @@ export function PomodoroWindowApp() {
   const handleToggleRun = useCallback(() => {
     if (!pomo) return;
     setInlineConfirm(null);
-    setTools(null);
     setLastCompletion(null);
     void run(pomodoroToggle({ expectedPhaseId: pomo.phaseId }));
   }, [pomo, run]);
 
-  const handleToggleMini = useCallback(async (nextMini: boolean) => {
-    setView("timer");
-    setTools(null);
+  const handleFinishFlow = useCallback(
+    (startBreak: boolean) => {
+      if (!pomo) return;
+      setInlineConfirm(null);
+      setLastCompletion(null);
+      setFlowPendingCollapse(false);
+      void run(pomodoroFinishFlow(startBreak, pomo.generation));
+    },
+    [pomo, run],
+  );
+
+  const handleEnterFlowNow = useCallback(() => {
+    if (!pomo) return;
     setInlineConfirm(null);
-    if (docked) {
-      suppressHoverRef.current = nextMini;
-      if (nextMini && pomo?.settings.keepDockedVisible) savePomoSettings({ keepDockedVisible: false });
-      await changeDock(nextMini);
-      return;
-    }
-    setWinState((prev) => ({ ...prev, mini: nextMini }));
-    if (isDesktopRuntime()) {
-      try {
-        const next = await setPomodoroWindowMini(nextMini);
-        setWinState(next);
-      } catch {
-        // ignore
-      }
-    }
-  }, [docked, changeDock, pomo?.settings.keepDockedVisible, savePomoSettings]);
+    void run(pomodoroEnterFlow(pomo.generation));
+  }, [pomo, run]);
 
   const handleCloseWindow = useCallback(async () => {
     if (isDesktopRuntime()) {
@@ -810,7 +996,7 @@ export function PomodoroWindowApp() {
     }
   }, []);
 
-  // Keyboard shortcuts: Esc (confirm -> alert -> subview), Space (toggle), Up/Down + Enter (tasks)
+  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
@@ -818,14 +1004,9 @@ export function PomodoroWindowApp() {
       const inInput = activeTag === "INPUT" || activeTag === "TEXTAREA";
 
       if (e.key === "Escape") {
-        if (tools) {
-          e.preventDefault();
-          setTools(null);
-          return;
-        }
         if (inlineConfirm) {
           e.preventDefault();
-          setInlineConfirm(null);
+          clearConfirm();
           return;
         }
         if (completionAlert) {
@@ -859,22 +1040,40 @@ export function PomodoroWindowApp() {
           void requestBindTask(
             { taskId: picked.taskId, subtaskId: picked.subtaskId, title: picked.title, meta: picked.meta },
             true,
+            picked.id,
           );
         }
         return;
       }
 
       if (e.key === " " && !inInput && view === "timer" && !inlineConfirm && !winState.mini && !collapsed) {
-        if (completionAlert && activeTag === "BUTTON") return;
+        if ((completionAlert || isGrace || isFlow) && activeTag === "BUTTON") return;
         e.preventDefault();
-        if (!e.repeat) handleToggleRun();
+        if (!e.repeat) {
+          if (isFlow || isGrace) handleFinishFlow(true);
+          else handleToggleRun();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [tools, collapsed, inlineConfirm, completionAlert, view, winState.mini, filteredQueue, kbdIndex, requestBindTask, handleToggleRun]);
+  }, [
+    collapsed,
+    inlineConfirm,
+    clearConfirm,
+    completionAlert,
+    isGrace,
+    isFlow,
+    view,
+    winState.mini,
+    filteredQueue,
+    kbdIndex,
+    requestBindTask,
+    handleToggleRun,
+    handleFinishFlow,
+  ]);
 
-  // Idle mouse wheel fine-tuning on precision ruler (1m per tick, Shift = 5m)
+  // Idle mouse wheel fine-tuning on precision vernier ruler (1m per tick, Shift = 5m)
   useEffect(() => {
     const ruler = rulerRef.current;
     if (!ruler || !pomo || pomo.status !== "idle" || winState.mini || view !== "timer" || completionAlert) return;
@@ -890,9 +1089,26 @@ export function PomodoroWindowApp() {
     };
     ruler.addEventListener("wheel", onWheel, { passive: false });
     return () => ruler.removeEventListener("wheel", onWheel);
-  }, [pomo, winState.mini, tools, view, completionAlert, savePomoSettings]);
+  }, [pomo, winState.mini, view, completionAlert, savePomoSettings]);
 
-  // 60fps direct-DOM continuous ruler pointer scrubbing (zero React re-renders mid-drag!)
+  // Keep vernier needle and fill locked to the exact same centerX via GPU transform (zero gap/overshoot)
+  const updateVernierVisual = useCallback((ratio: number) => {
+    const ruler = rulerRef.current;
+    const needle = rulerNeedleRef.current;
+    const fill = rulerFillRef.current;
+    if (!ruler || !needle) return;
+    const clamped = Math.min(1, Math.max(0, ratio));
+    const width = Math.max(1, ruler.clientWidth);
+    const pad = 12;
+    const usable = Math.max(1, width - pad * 2);
+    const centerX = pad + clamped * usable;
+    needle.style.transform = `translateX(${(centerX - 1.5).toFixed(1)}px)`;
+    if (fill) {
+      fill.style.transform = `scaleX(${Math.min(1, Math.max(0, centerX / width)).toFixed(4)})`;
+    }
+  }, []);
+
+  // 60fps direct-DOM continuous ruler pointer scrubbing (zero React re-renders mid-drag)
   const handleRulerPointerDown = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
       if (e.button !== 0 || !pomo || pomo.status !== "idle") return;
@@ -900,6 +1116,8 @@ export function PomodoroWindowApp() {
       if (!ruler) return;
       e.preventDefault();
       const lockedRect = ruler.getBoundingClientRect();
+      const innerLeft = lockedRect.left + ruler.clientLeft;
+      const innerWidth = Math.max(1, ruler.clientWidth);
       const bounds = phaseBounds(pomo.phase);
       const key = phaseDurationKey(pomo.phase);
       let latestMinutes = latestPomoSettingsRef.current?.[key] ?? pomo.settings[key];
@@ -912,16 +1130,21 @@ export function PomodoroWindowApp() {
       }
 
       const updateVisual = (clientX: number) => {
-        const pad = 10;
-        const usable = Math.max(1, lockedRect.width - pad * 2);
-        const ratio = Math.min(1, Math.max(0, (clientX - (lockedRect.left + pad)) / usable));
-        const pct = ratio * 100;
+        const pad = 12;
+        const usable = Math.max(1, innerWidth - pad * 2);
+        const ratio = Math.min(1, Math.max(0, (clientX - (innerLeft + pad)) / usable));
         const mins = Math.min(bounds.max, Math.max(bounds.min, Math.round(bounds.min + ratio * (bounds.max - bounds.min))));
         latestMinutes = mins;
+        const centerX = pad + ratio * usable;
 
-        if (rulerFillRef.current) rulerFillRef.current.style.width = `${pct.toFixed(2)}%`;
-        if (rulerNeedleRef.current) rulerNeedleRef.current.style.left = `${Math.min(98.5, Math.max(1.5, pct)).toFixed(2)}%`;
+        if (rulerFillRef.current) {
+          rulerFillRef.current.style.transform = `scaleX(${Math.min(1, Math.max(0, centerX / innerWidth)).toFixed(4)})`;
+        }
+        if (rulerNeedleRef.current) {
+          rulerNeedleRef.current.style.transform = `translateX(${(centerX - 1.5).toFixed(1)}px)`;
+        }
         if (liveClockRef.current) liveClockRef.current.textContent = timerText(mins * 60);
+        if (vernierTargetRef.current) vernierTargetRef.current.textContent = `目标 ${mins} 分钟`;
         if (chipRowRef.current) {
           chipRowRef.current.querySelectorAll<HTMLButtonElement>("[data-quick-min]").forEach((btn) => {
             btn.classList.toggle("is-selected", Number(btn.dataset.quickMin) === mins);
@@ -951,7 +1174,7 @@ export function PomodoroWindowApp() {
   const boundLabel = pomo?.boundTitle ?? "自由专注";
   const ending = isTimerEnding(pomo);
 
-  // 8-edge / corner native capsule resize (left/top anchor opposite edge via atomic Win32 SetWindowPos)
+  // 8-edge / corner native capsule resize
   const handleMiniResizePointerDown = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>, edge: PomodoroMiniResizeEdge) => {
       if (e.button !== 0 || !winState.mini) return;
@@ -960,14 +1183,12 @@ export function PomodoroWindowApp() {
       const pill = miniPillRef.current;
       if (!pill) return;
 
+      const desktop = isDesktopRuntime();
       const startRect = pill.getBoundingClientRect();
       const startW = Math.round(startRect.width);
       const startH = Math.round(startRect.height);
-      const startClientX = e.clientX;
-      const startClientY = e.clientY;
-      const startWinW = window.innerWidth;
-      const startWinH = window.innerHeight;
-      miniNativeResizedRef.current = false;
+      const startScreenX = e.screenX;
+      const startScreenY = e.screenY;
 
       const handleEl = e.currentTarget;
       try {
@@ -976,20 +1197,27 @@ export function PomodoroWindowApp() {
         // ignore synthetic events
       }
 
+      let active = true;
+      let beginReady = false;
+      let pendingUpdate = false;
+      let rafId = 0;
+
       setMiniResizingEdge(edge);
-      if (isDesktopRuntime()) {
-        void beginPomodoroMiniResize(edge).catch(() => {});
+      if (desktop) {
+        void beginPomodoroMiniResize(edge)
+          .then(() => {
+            beginReady = true;
+            if (active && pendingUpdate) {
+              pendingUpdate = false;
+              void updatePomodoroMiniResize().catch(() => {});
+            }
+          })
+          .catch(() => {});
       }
 
-      let rafPending = false;
-      const applyLiveFallbackSize = (clientX: number, clientY: number) => {
-        if (window.innerWidth !== startWinW || window.innerHeight !== startWinH) {
-          miniNativeResizedRef.current = true;
-          setMiniLiveCardSize(null);
-          return;
-        }
-        const dx = clientX - startClientX;
-        const dy = clientY - startClientY;
+      const applyBrowserFallbackSize = (screenX: number, screenY: number) => {
+        const dx = screenX - startScreenX;
+        const dy = screenY - startScreenY;
         const hasN = edge.includes("n");
         const hasS = edge.includes("s");
         const hasW = edge.includes("w");
@@ -1011,28 +1239,41 @@ export function PomodoroWindowApp() {
       };
 
       const onMove = (ev: PointerEvent) => {
-        if (isDesktopRuntime() && !rafPending) {
-          rafPending = true;
-          window.requestAnimationFrame(() => {
-            rafPending = false;
-            void updatePomodoroMiniResize().catch(() => {});
-          });
+        if (!active) return;
+        if (desktop) {
+          if (!beginReady) {
+            pendingUpdate = true;
+            return;
+          }
+          if (!rafId) {
+            rafId = window.requestAnimationFrame(() => {
+              rafId = 0;
+              if (active) void updatePomodoroMiniResize().catch(() => {});
+            });
+          }
+          return;
         }
-        applyLiveFallbackSize(ev.clientX, ev.clientY);
+        applyBrowserFallbackSize(ev.screenX, ev.screenY);
       };
 
       const onEnd = () => {
+        if (!active) return;
+        active = false;
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onEnd);
         window.removeEventListener("pointercancel", onEnd);
+        handleEl.removeEventListener("lostpointercapture", onEnd);
+        window.removeEventListener("blur", onEnd);
         setMiniResizingEdge(null);
-        if (isDesktopRuntime()) {
+        if (desktop) {
           void endPomodoroMiniResize()
             .then((next) => {
               setWinState(next);
-              if (miniNativeResizedRef.current || next.miniCustomSize) {
-                setMiniLiveCardSize(null);
-              }
+              setMiniLiveCardSize(null);
             })
             .catch(() => {});
         }
@@ -1041,6 +1282,8 @@ export function PomodoroWindowApp() {
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onEnd);
       window.addEventListener("pointercancel", onEnd);
+      handleEl.addEventListener("lostpointercapture", onEnd);
+      window.addEventListener("blur", onEnd);
     },
     [winState.mini],
   );
@@ -1063,14 +1306,14 @@ export function PomodoroWindowApp() {
     }
   }, []);
 
-  // Keep --mini-scale synced 1:1 to live mini capsule height (60fps, zero React re-renders)
+  // Keep --mini-scale synced 1:1 to live mini capsule height
   useLayoutEffect(() => {
     if (!winState.mini) return;
     const pill = miniPillRef.current;
     if (!pill) return;
     const syncScale = () => {
       const h = pill.offsetHeight || MINI_DEFAULT_CARD_HEIGHT;
-      const scale = Math.min(1.48, Math.max(0.84, h / MINI_DEFAULT_CARD_HEIGHT));
+      const scale = Math.min(1.72, Math.max(0.8, h / MINI_DEFAULT_CARD_HEIGHT));
       pill.style.setProperty("--mini-scale", scale.toFixed(3));
     };
     syncScale();
@@ -1079,7 +1322,7 @@ export function PomodoroWindowApp() {
     return () => ro.disconnect();
   }, [winState.mini, winState.miniHeight, miniLiveCardSize?.h]);
 
-  // Sync dynamic native window width for mini capsule (228–360px card + 24px margin) when in auto-fit mode
+  // Sync dynamic native window width for mini capsule when in auto-fit mode
   useLayoutEffect(() => {
     if (!isDesktopRuntime() || !winState.mini || !pomo || winState.miniCustomSize || miniResizingEdge) {
       if (!winState.mini) lastMiniWidthRef.current = 0;
@@ -1094,14 +1337,14 @@ export function PomodoroWindowApp() {
         const timeRow = miniTimeRowRef.current;
         const probe = miniProbeRef.current;
         if (!pill || !stack || !timeRow || !probe) return;
-        const nonStackWidth = Math.max(142, pill.offsetWidth - stack.clientWidth);
+        const nonStackWidth = Math.max(96, pill.offsetWidth - stack.clientWidth);
         const contentWidth = Math.max(
-          Math.ceil(timeRow.getBoundingClientRect().width),
+          Math.ceil(timeRow.scrollWidth),
           Math.ceil(probe.getBoundingClientRect().width),
         );
         const desiredCardWidth = Math.min(
           MINI_MAX_CARD_WIDTH,
-          Math.max(MINI_MIN_CARD_WIDTH, Math.ceil(nonStackWidth + contentWidth + 1)),
+          Math.max(MINI_MIN_CARD_WIDTH, Math.ceil(nonStackWidth + contentWidth + 8)),
         );
         const targetWinWidth = desiredCardWidth + WINDOW_OUTER_PAD;
         if (lastMiniWidthRef.current !== targetWinWidth) {
@@ -1117,36 +1360,146 @@ export function PomodoroWindowApp() {
       window.cancelAnimationFrame(raf);
       ro?.disconnect();
     };
-  }, [winState.mini, winState.miniCustomSize, miniResizingEdge, boundLabel, completionAlert, pomo?.phase, pomo?.status]);
+  }, [
+    winState.mini,
+    winState.miniCustomSize,
+    miniResizingEdge,
+    boundLabel,
+    completionAlert,
+    pomo?.phase,
+    pomo?.status,
+    pomo?.flowSeconds,
+  ]);
 
+  const elapsedSeconds = pomo ? Math.max(0, pomo.totalSeconds - pomo.remainingSeconds) : 0;
+  const progress = pomo
+    ? pomo.totalSeconds > 0
+      ? Math.min(100, Math.max(0, (elapsedSeconds / pomo.totalSeconds) * 100))
+      : 0
+    : 0;
+  const curPhaseKey = pomo ? phaseDurationKey(pomo.phase) : "focusMinutes";
+  const curMins = pomo ? pomo.settings[curPhaseKey] : 25;
+  const bounds = pomo ? phaseBounds(pomo.phase) : { min: 1, max: 90 };
+  const idleRulerRatio = Math.min(1, Math.max(0, (curMins - bounds.min) / (bounds.max - bounds.min)));
+
+  useLayoutEffect(() => {
+    if (!pomo || winState.mini || collapsed || view !== "timer" || pomo.status !== "idle" || completionAlert) return;
+    updateVernierVisual(idleRulerRatio);
+    const ruler = rulerRef.current;
+    if (!ruler || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => updateVernierVisual(idleRulerRatio));
+    ro.observe(ruler);
+    return () => ro.disconnect();
+  }, [pomo, winState.mini, collapsed, view, completionAlert, idleRulerRatio, updateVernierVisual]);
+
+  // Same-shape instrument loading skeleton
   if (!pomo) {
     return (
       <div className="dw-pw-root" data-theme={effectiveTheme} data-phase="focus">
-        <div className="dw-pw-loading">正在连接番茄计时器…</div>
+        <div className="dw-pw-frame">
+          <div className="dw-pw-win dw-pw-loading-card" aria-busy="true" aria-label="正在连接番茄计时器">
+            <div className="dw-pw-head">
+              <div className="dw-pw-sk" style={{ width: 156, height: 32 }} />
+              <div className="dw-pw-sk" style={{ width: 92, height: 28 }} />
+            </div>
+            <div className="dw-pw-readout-deck">
+              <div className="dw-pw-readout-row">
+                <div className="dw-pw-sk" style={{ width: 148, height: 48 }} />
+                <div className="dw-pw-telemetry">
+                  <div className="dw-pw-sk" style={{ width: 84, height: 14 }} />
+                  <div className="dw-pw-sk" style={{ width: 108, height: 14 }} />
+                </div>
+              </div>
+              <div className="dw-pw-sk" style={{ width: "100%", height: 32 }} />
+            </div>
+            <div className="dw-pw-task-band">
+              <div className="dw-pw-sk" style={{ width: "100%", height: 32 }} />
+            </div>
+            <div className="dw-pw-footer">
+              <div className="dw-pw-sk" style={{ flex: 1.5, height: 40 }} />
+              <div className="dw-pw-sk" style={{ flex: 1, height: 40 }} />
+            </div>
+          </div>
+        </div>
       </div>
     );
   }
 
   const running = pomo.status === "running";
-  const progress =
-    pomo.totalSeconds > 0
-      ? Math.min(100, Math.max(0, ((pomo.totalSeconds - pomo.remainingSeconds) / pomo.totalSeconds) * 100))
-      : 0;
-  const roundPos = pomo.todayCompletedCount % pomo.settings.roundsPerCycle;
+  const paused = pomo.status === "paused";
+  const idle = pomo.status === "idle";
+  const isPhaseFinished = Boolean(completionAlert || isGrace || isFlow);
+  const progressRatio = isPhaseFinished ? 1 : idle ? 0 : progress / 100;
+  const progressPct = isPhaseFinished
+    ? 100
+    : idle || elapsedSeconds === 0
+      ? 0
+      : pomo.remainingSeconds === 0
+        ? 100
+        : Math.min(99, Math.max(1, Math.round(progress)));
+  const renderGauge = (extraClass: string, ariaLabel: string) => (
+    <div
+      className={`dw-pw-gauge ${extraClass}`}
+      role="progressbar"
+      aria-label={ariaLabel}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={progressPct}
+      data-paused={paused || undefined}
+      data-complete={isPhaseFinished || undefined}
+    >
+      <span
+        className="dw-pw-gauge-fill"
+        style={{ transform: `scaleX(${Math.max(0, Math.min(1, progressRatio)).toFixed(4)})` }}
+        aria-hidden="true"
+      />
+      {progressRatio > 0 && progressRatio < 1 && (
+        <span
+          className="dw-pw-gauge-head-track"
+          style={{ transform: `translateX(${(progressRatio * 100).toFixed(2)}%)` }}
+          aria-hidden="true"
+        >
+          <i className="dw-pw-gauge-head" />
+        </span>
+      )}
+      <span className="dw-pw-gauge-ticks" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </span>
+    </div>
+  );
+  const afterFocus = resolveAfterFocus(pomo.settings);
+  const flowSecs = pomo.flowSeconds ?? 0;
+  const graceLeft = Math.max(1, pomo.graceRemainingSeconds ?? 3);
+  const flowAccumulatedMins = pomo.settings.focusMinutes + Math.floor(flowSecs / 60);
+  const rounds = pomo.settings.roundsPerCycle;
+  const roundPos = pomo.todayCompletedCount % rounds;
   const phaseLabel = phases[pomo.phase];
-  const nextBreak = roundPos + 1 === pomo.settings.roundsPerCycle ? "long" : "short";
-  const automatic = pomo.phase === "focus" && pomo.settings.autoStartBreak;
-  const endingHint = automatic
-    ? `即将自动${phases[nextBreak]} ${pomo.settings[phaseDurationKey(nextBreak)]} 分钟`
-    : pomo.phase === "focus" ? "专注即将结束，准备休息" : "休息即将结束，下一轮手动开始";
-  const noticeClass = ending ? " is-ending" : completionAlert || breakStarted ? " is-phase-change" : "";
+  const nextBreak: PomodoroPhase =
+    isGrace || isFlow
+      ? pomo.todayCompletedCount % rounds === 0
+        ? "long"
+        : "short"
+      : (roundPos + 1) % rounds === 0
+        ? "long"
+        : "short";
+  const nextBreakMins = pomo.settings[phaseDurationKey(nextBreak)];
+  const endingHint =
+    pomo.phase === "focus"
+      ? afterFocus === "flow"
+        ? "归零 3 秒无操作自动进心流"
+        : afterFocus === "break"
+          ? `即将自动${phases[nextBreak]} ${nextBreakMins} 分钟`
+          : "专注即将结束，准备休息"
+      : "休息即将结束，下一轮手动开始";
+  const noticeClass = ending
+    ? " is-ending"
+    : completionAlert || isGrace || breakStarted
+      ? " is-phase-change"
+      : "";
   const waitingForBreak = pomo.phase !== "focus" && pomo.status === "idle";
   const completedLabel = completionAlert?.completedPhase === "focus" ? "专注完成" : "休息结束";
-  const curPhaseKey = phaseDurationKey(pomo.phase);
-  const curMins = pomo.settings[curPhaseKey];
-  const bounds = phaseBounds(pomo.phase);
-  const idleRulerPct = Math.min(100, Math.max(0, ((curMins - bounds.min) / (bounds.max - bounds.min)) * 100));
-
   const quickOptions = quickDurationOptions(pomo.phase);
 
   const adjustIdleMinutes = (delta: number) => {
@@ -1154,31 +1507,39 @@ export function PomodoroWindowApp() {
     if (next !== curMins) savePomoSettings({ [curPhaseKey]: next });
   };
 
-  const rounds = pomo.settings.roundsPerCycle;
   const done = pomo.phase === "long" && roundPos === 0 && pomo.todayCompletedCount > 0 ? rounds : roundPos;
   const dots = (
-    <span className="dw-pw-dots" aria-hidden="true" data-dense={rounds > 8}>
+    <span className="dw-pw-dots" aria-hidden="true" data-dense={rounds > 6}>
       {Array.from({ length: rounds }, (_, i) => (
         <i key={i} className={i < done ? "is-done" : i === done && pomo.phase === "focus" ? "is-current" : ""} />
       ))}
     </span>
   );
-  const statusText = completionAlert ? completedLabel : running ? `${phaseLabel}中`
-    : pomo.status === "paused" ? `${phaseLabel}已暂停` : phaseLabel;
-  const track = (
-    <span className="dw-pw-track" aria-hidden="true">
-      <i style={{ height: `${completionAlert ? 100 : 100 - progress}%` }} />
-    </span>
-  );
+
+  const statusText = isFlow
+    ? "心流延续中"
+    : isGrace
+      ? "专注完成"
+      : completionAlert
+        ? completedLabel
+        : running
+          ? `${phaseLabel}中`
+          : paused
+            ? `${phaseLabel}已暂停`
+            : `${phaseLabel}就绪`;
+
   const rootProps = {
     "data-theme": effectiveTheme,
     "data-phase": pomo.phase,
     "data-edge": winState.dockedEdge,
     "data-dodging": winState.dodging,
-    "data-running": running,
-    "data-complete": !!completionAlert,
+    "data-running": running || isFlow,
+    "data-complete": !!(completionAlert || isGrace),
+    "data-flow": isFlow,
     ...dockEvents,
   };
+
+  // FORM 3: Edge-Docked Tab (120x68px, Flush Screen Edge Geometry + Clear Horizontal Progress Gauge)
   if (collapsed) {
     return (
       <div className="dw-pw-root is-dock-tab" {...rootProps}>
@@ -1187,10 +1548,12 @@ export function PomodoroWindowApp() {
             className={`dw-pw-edge-tab${noticeClass}`}
             role="button"
             tabIndex={0}
-            aria-label={`${statusText}，展开番茄时钟`}
+            aria-label={`${statusText}，进度 ${progressPct}%，展开番茄时钟`}
             title="悬停展开，沿边拖动调整位置，向内拖动取消吸附"
             onPointerDown={handleDragPointerDown}
-            onClick={() => { if (!dragMovedRef.current) void handleToggleMini(false); }}
+            onClick={() => {
+              if (!dragMovedRef.current) void handleToggleMini(false);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
@@ -1198,11 +1561,16 @@ export function PomodoroWindowApp() {
               }
             }}
           >
-            {track}
-            <span className="dw-pw-edge-time">
-              <i className="dw-pw-live-dot" />
-              <span role="timer">{completionAlert ? "00:00" : timerText(pomo.remainingSeconds)}</span>
-            </span>
+            <div className="dw-pw-edge-top">
+              <span className="dw-pw-edge-time dw-pw-tabular">
+                {(running || isFlow) && <i className="dw-pw-live-dot" aria-hidden="true" />}
+                <span role="timer">
+                  {isFlow ? flowTimerText(flowSecs) : completionAlert || isGrace ? "00:00" : timerText(pomo.remainingSeconds)}
+                </span>
+              </span>
+              <span className="dw-pw-edge-pct dw-pw-tabular">{progressPct}%</span>
+            </div>
+            {renderGauge("dw-pw-edge-gauge", `${phaseLabel}进度`)}
             {dots}
           </div>
         </div>
@@ -1210,57 +1578,66 @@ export function PomodoroWindowApp() {
     );
   }
 
-  // Free-floating capsule keeps its independent, user-adjustable size.
+  // FORM 2: Redesigned Precision Mini Floating Capsule (Integrated Graduated Progress Bar, No Theme Toggle Icon)
   if (winState.mini) {
-    const circ = 2 * Math.PI * 11;
-    const dashOffset = circ * (1 - (ending ? pomo.remainingSeconds / 10 : progress / 100));
+    const desktop = isDesktopRuntime();
     const isCustom = Boolean(winState.miniCustomSize || miniLiveCardSize);
     const isResizing = miniResizingEdge !== null;
-    const miniThemeIconMode = pomodoroTheme === "follow_main" ? "system" : pomodoroTheme;
-    const nextMiniTheme = nextFloatingTheme(pomodoroTheme);
-    const miniThemeCurrentText =
-      pomodoroTheme === "follow_main"
-        ? `跟随主应用 · ${effectiveTheme === "dark" ? "暗色" : "浅色"}`
-        : FLOATING_THEME_LABELS[pomodoroTheme];
-    const miniThemeLabel = `切换为${FLOATING_THEME_LABELS[nextMiniTheme]}（当前：${miniThemeCurrentText}）`;
-    const customW = miniLiveCardSize
-      ? miniLiveCardSize.w
-      : winState.miniCustomSize && winState.miniWidth
-        ? Math.max(MINI_CUSTOM_MIN_CARD_WIDTH, Math.round(winState.miniWidth - WINDOW_OUTER_PAD))
-        : null;
-    const customH = miniLiveCardSize
-      ? miniLiveCardSize.h
-      : winState.miniCustomSize && winState.miniHeight
-        ? Math.max(MINI_MIN_CARD_HEIGHT, Math.round(winState.miniHeight - WINDOW_OUTER_PAD))
-        : null;
     const miniStyle: CSSProperties | undefined =
-      isResizing && miniNativeResizedRef.current
-        ? { width: "calc(100vw - 24px)", height: "calc(100vh - 24px)" }
-        : customW !== null && customH !== null
-          ? {
-              width: `min(${customW}px, calc(100vw - 24px))`,
-              height: `min(${customH}px, calc(100vh - 24px))`,
-            }
-          : undefined;
-    const miniAction = running ? "暂停" : pomo.status === "paused" ? "继续" : `开始${phaseLabel}`;
-    const miniSubtitle = completionAlert
-      ? `可开始${phaseLabel}`
-      : ending
-        ? automatic ? `即将自动${phases[nextBreak]}` : `${phaseLabel}即将结束`
-        : breakStarted ? "专注已完成" : boundLabel;
+      !desktop && miniLiveCardSize
+        ? {
+            width: `${miniLiveCardSize.w}px`,
+            height: `${miniLiveCardSize.h}px`,
+          }
+        : undefined;
+    const miniAction = isFlow
+      ? `结束心流并${phases[nextBreak]}`
+      : running
+        ? "暂停"
+        : paused
+          ? "继续"
+          : `开始${phaseLabel}`;
+    const miniSubtitle = isFlow
+      ? `累计 ${flowAccumulatedMins} 分 ${boundLabel}`
+      : isGrace
+        ? `${graceLeft} 秒后自动进心流`
+        : completionAlert
+          ? `可开始${phaseLabel}`
+          : ending
+            ? afterFocus === "flow" && pomo.phase === "focus"
+              ? "即将进入心流"
+              : afterFocus === "break" && pomo.phase === "focus"
+                ? `即将自动${phases[nextBreak]}`
+                : `${phaseLabel}即将结束`
+            : breakStarted
+              ? "专注已完成"
+              : boundLabel;
+    const miniPctLabel = isPhaseFinished ? "100%" : idle ? "0%" : `${progressPct}%`;
+
     return (
-      <div className="dw-pw-root is-mini" data-theme={effectiveTheme} data-phase={pomo.phase}>
+      <div
+        className="dw-pw-root is-mini"
+        data-desktop={desktop || undefined}
+        data-theme={effectiveTheme}
+        data-phase={pomo.phase}
+        data-complete={!!(completionAlert || isGrace)}
+        data-flow={isFlow}
+      >
         <span ref={miniProbeRef} className="dw-pw-mini-probe" aria-hidden="true">
-          {boundLabel}
+          {miniSubtitle}
         </span>
         <div className="dw-pw-frame" key="clock">
           <div
             ref={miniPillRef}
-            className={`dw-pw-mini${noticeClass}${completionAlert ? " is-completed-alert" : ""}${isCustom ? " is-custom-size" : ""}${isResizing ? " is-resizing" : ""}`}
+            className={`dw-pw-mini${noticeClass}${completionAlert || isGrace ? " is-completed-alert" : ""}${isCustom ? " is-custom-size" : ""}${isResizing ? " is-resizing" : ""}`}
             style={miniStyle}
             onPointerDown={handleDragPointerDown}
             onClick={(e) => {
-              if (!completionAlert || dragMovedRef.current || (e.target as HTMLElement).closest("button, [data-resize-edge]")) {
+              if (
+                !(completionAlert || isGrace) ||
+                dragMovedRef.current ||
+                (e.target as HTMLElement).closest("button, [data-resize-edge]")
+              ) {
                 return;
               }
               void handleToggleMini(false);
@@ -1270,72 +1647,54 @@ export function PomodoroWindowApp() {
               void handleToggleMini(false);
             }}
           >
-            <div className="dw-pw-mini-ring" aria-hidden="true">
-              <svg width="28" height="28" viewBox="0 0 28 28">
-                <circle cx="14" cy="14" r="11" fill="none" stroke="var(--p-soft)" strokeWidth="2.5" />
-                <circle
-                  cx="14"
-                  cy="14"
-                  r="11"
-                  fill="none"
-                  stroke="var(--p-color)"
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                  strokeDasharray={circ.toFixed(1)}
-                  strokeDashoffset={dashOffset.toFixed(1)}
-                />
-              </svg>
-              <span className="dw-pw-mini-core" />
-            </div>
-
-            <div ref={miniStackRef} className="dw-pw-mini-stack">
-              <div ref={miniTimeRowRef} className="dw-pw-mini-time-row">
-                {completionAlert ? (
-                  <span className="dw-pw-mini-complete-badge" role="status">{completedLabel}</span>
-                ) : (
-                  <>
-                    <span className={`dw-pw-mini-time dw-pw-tabular${ending ? " is-ending" : ""}`} role="timer">
-                      {timerText(pomo.remainingSeconds)}
+            <div className="dw-pw-mini-top">
+              <div ref={miniStackRef} className="dw-pw-mini-stack">
+                <div ref={miniTimeRowRef} className="dw-pw-mini-time-row">
+                  {(running || isFlow) && <i className="dw-pw-live-dot" aria-hidden="true" />}
+                  {completionAlert || isGrace ? (
+                    <span className="dw-pw-mini-complete-badge" role="status">
+                      {isGrace ? "专注完成" : completedLabel}
                     </span>
-                    <span className="dw-pw-mini-phase">{phaseLabel}</span>
-                  </>
-                )}
+                  ) : (
+                    <>
+                      <span className={`dw-pw-mini-time dw-pw-tabular${ending ? " is-ending" : ""}`} role="timer">
+                        {isFlow ? flowTimerText(flowSecs) : timerText(pomo.remainingSeconds)}
+                      </span>
+                      <span className="dw-pw-mini-phase">
+                        {isFlow ? "心流" : paused ? "暂停" : phaseLabel}
+                      </span>
+                    </>
+                  )}
+                  <span className="dw-pw-mini-pct dw-pw-tabular">{miniPctLabel}</span>
+                </div>
+                <span className="dw-pw-mini-task" role="status" title={miniSubtitle}>
+                  {miniSubtitle}
+                </span>
               </div>
-              <span className="dw-pw-mini-task" role="status" title={miniSubtitle}>
-                {miniSubtitle}
-              </span>
+
+              <div className="dw-pw-mini-ctrl" data-no-drag="true">
+                <button
+                  type="button"
+                  className={`dw-pw-mini-play${running ? " is-running" : ""}`}
+                  aria-label={miniAction}
+                  title={miniAction}
+                  onClick={() => (isFlow || isGrace ? handleFinishFlow(true) : handleToggleRun())}
+                >
+                  <InstrumentIcon name={isFlow ? "stop" : running ? "pause" : "play"} />
+                </button>
+                <button
+                  type="button"
+                  className="dw-pw-mini-exp"
+                  aria-label="展开专注卡"
+                  title="展开专注卡"
+                  onClick={() => void handleToggleMini(false)}
+                >
+                  <InstrumentIcon name="expand" />
+                </button>
+              </div>
             </div>
 
-            <div className="dw-pw-mini-ctrl" data-no-drag="true">
-              <button
-                type="button"
-                className={`dw-pw-mini-play${running ? " is-running" : ""}`}
-                aria-label={miniAction}
-                title={miniAction}
-                onClick={handleToggleRun}
-              >
-                <MonolithIcon name={running ? "pause" : "play"} />
-              </button>
-              <button
-                type="button"
-                className="dw-pw-mini-theme"
-                aria-label={miniThemeLabel}
-                title={miniThemeLabel}
-                data-theme-mode={pomodoroTheme}
-                onClick={handleCycleMiniTheme}
-              >
-                <ThemeModeIcon mode={miniThemeIconMode} size={14} />
-              </button>
-              <button
-                type="button"
-                className="dw-pw-mini-exp"
-                aria-label="展开专注卡"
-                title="展开专注卡"
-                onClick={() => void handleToggleMini(false)}
-              >
-                <MonolithIcon name="expand" />
-              </button>
-            </div>
+            {renderGauge("dw-pw-mini-gauge", `${phaseLabel}进度`)}
           </div>
 
           {MINI_RESIZE_EDGES.map((edge) => (
@@ -1358,35 +1717,17 @@ export function PomodoroWindowApp() {
     );
   }
 
+  // FORM 1: Precision Expanded Chronometer (344px, Zero Nested Cards)
   const pinned = docked ? pomo.settings.keepDockedVisible : pomo.settings.alwaysOnTop;
-  const pinLabel = docked ? (pinned ? "恢复自动收起" : "固定展开") : (pinned ? "取消置顶" : "置顶浮窗");
+  const pinLabel = docked ? (pinned ? "恢复自动收起" : "固定展开") : pinned ? "取消置顶" : "置顶浮窗";
   const foldLabel = docked ? "收起到屏幕边缘" : "收起为迷你胶囊";
-  const dragHint = docked ? "上下拖动调整位置，向内拖动取消吸附" : "拖动到屏幕左侧或右侧吸附";
+  const dragHint = docked ? "上下拖动调整位置，向内拖动取消吸附" : "拖动至屏幕左右边缘即可自动吸附";
   const toggleTasks = () => {
-    setInlineConfirm(null);
-    setTools(null);
+    clearConfirm();
     setView(view === "tasks" ? "timer" : "tasks");
     setKbdIndex(-1);
   };
-  const taskSlot = (
-    <div className="dw-pw-task-slot">
-      {boundEntry && (
-        <input
-          type="checkbox"
-          className="dw-checkbox"
-          checked={boundEntry.done}
-          aria-label="完成当前任务"
-          title="直接完成当前任务"
-          onChange={() => void handleToggleEntryDone(boundEntry)}
-        />
-      )}
-      <button type="button" onClick={toggleTasks} aria-expanded={view === "tasks"}
-        title={`${boundLabel} · 切换今日任务`}>
-        <span className={boundEntry?.done ? "is-done" : undefined}>{boundLabel}</span>
-        <MonolithIcon name={view === "tasks" ? "chevronUp" : "chevronDown"} />
-      </button>
-    </div>
-  );
+
   const activePreset = RHYTHM_PRESETS.find(
     (p) =>
       p.focusMinutes === pomo.settings.focusMinutes &&
@@ -1395,57 +1736,58 @@ export function PomodoroWindowApp() {
       p.roundsPerCycle === pomo.settings.roundsPerCycle,
   );
 
-  const alertTargetEntry = completionAlert?.boundTaskId === pomo.boundTaskId ? boundEntry : null;
-  const confirmRow = inlineConfirm && (
-    <div className="dw-pw-inline-confirm" role="alertdialog" aria-label="操作确认">
-      <span className="dw-pw-inline-confirm-text" title={inlineConfirm.text}>{inlineConfirm.text}</span>
-      <div className="dw-pw-inline-confirm-btns">
-        <button type="button" className="dw-pw-ic-btn" onClick={() => setInlineConfirm(null)}>取消</button>
-        <button type="button" className="dw-pw-ic-btn is-ok" onClick={() => {
-          setInlineConfirm(null);
-          void inlineConfirm.action();
-        }}>{inlineConfirm.confirmLabel}</button>
+  const alertTargetEntry =
+    (completionAlert?.boundTaskId === pomo.boundTaskId || isGrace || isFlow) ? boundEntry : null;
+
+  const confirmDeck = inlineConfirm && (
+    <div className="dw-pw-confirm-deck" role="alertdialog" aria-label="操作确认">
+      <span className="dw-pw-confirm-msg" title={inlineConfirm.text}>
+        {inlineConfirm.text}
+      </span>
+      <div className="dw-pw-confirm-actions">
+        <button type="button" className="dw-pw-ic-btn" onClick={clearConfirm}>
+          取消
+        </button>
+        <button
+          type="button"
+          className="dw-pw-ic-btn is-ok"
+          onClick={() => {
+            clearConfirm();
+            void inlineConfirm.action();
+          }}
+        >
+          {inlineConfirm.confirmLabel}
+        </button>
       </div>
     </div>
   );
-  const cycle = (
-    <div className="dw-pw-cycle" title={`今日完成 ${pomo.todayCompletedCount} 轮 · 共 ${pomo.todayFocusMinutes} 分钟`}>
-      {dots}
-      <span>
-        {pomo.phase === "focus" ? `第 ${roundPos + 1} / ${rounds} 轮` : `已完成 ${done} / ${rounds} 轮`}
-        <span className="dw-pw-divider">·</span>
-        {waitingForBreak && completionAlert
-          ? `建议${phaseLabel} ${curMins} 分钟`
-          : pomo.phase === "focus" && nextBreak === "long"
-            ? "完成后长休" : `今日专注 ${pomo.todayFocusMinutes} 分钟`}
-      </span>
+
+  const miniHeaderReadout = isFlow
+    ? `${flowTimerText(flowSecs)} 心流`
+    : `${timerText(pomo.remainingSeconds)} ${phaseLabel}`;
+  const drawerProgressRail = (
+    <div className="dw-pw-drawer-rail" aria-hidden="true">
+      <span style={{ transform: `scaleX(${Math.max(0, Math.min(1, progressRatio)).toFixed(4)})` }} />
     </div>
   );
-  const idle = pomo.status === "idle";
-
 
   return (
     <div className="dw-pw-root" {...rootProps}>
       <div className="dw-pw-frame" key="clock">
-        <div
-          ref={cardRef}
-          className={`dw-pw-win${noticeClass}`}
-          data-view={view}
-        >
-          {track}
+        <div ref={cardRef} className={`dw-pw-win${noticeClass}`} data-view={view}>
           {view === "settings" ? (
             <>
-              <header className="dw-pw-settings-head" onPointerDown={handleDragPointerDown}>
-                <button
-                  type="button"
-                  className="dw-pw-back-btn"
-                  data-no-drag="true"
-                  onClick={() => setView("timer")}
-                >
-                  <MonolithIcon name="back" />
+              <header className="dw-pw-drawer-head dw-pw-settings-head" onPointerDown={handleDragPointerDown}>
+                <button type="button" className="dw-pw-back-btn" data-no-drag="true" onClick={() => setView("timer")}>
+                  <InstrumentIcon name="back" />
                   <span>节奏设置</span>
                 </button>
+                <span className="dw-pw-drawer-clock dw-pw-tabular">
+                  <span>{miniHeaderReadout}</span>
+                  {(!idle || isPhaseFinished) && <span className="dw-pw-drawer-pct">{progressPct}%</span>}
+                </span>
               </header>
+              {drawerProgressRail}
 
               <div className="dw-pw-settings-body">
                 <div className="dw-pw-preset-seg" role="tablist" aria-label="节奏预设">
@@ -1465,19 +1807,19 @@ export function PomodoroWindowApp() {
                         })
                       }
                     >
-                      {preset.name}
-                      <span className="dw-pw-tabular">
+                      <span>{preset.name}</span>
+                      <span className="dw-pw-preset-sub dw-pw-tabular">
                         {preset.focusMinutes}/{preset.shortBreakMinutes}
                       </span>
                     </button>
                   ))}
                 </div>
 
-                <div className="dw-pw-group-card">
+                <div className="dw-pw-ledger">
                   {SETTING_STEPPER_ROWS.map(({ key, label, min, max, step, unit }) => {
                     const value = pomo.settings[key];
                     return (
-                      <div key={key} className="dw-pw-group-row">
+                      <div key={key} className="dw-pw-ledger-row">
                         <span className="dw-pw-row-label">{label}</span>
                         <div className="dw-pw-stepper-inline">
                           <button
@@ -1506,10 +1848,31 @@ export function PomodoroWindowApp() {
                       </div>
                     );
                   })}
-                </div>
 
-                <div className="dw-pw-group-card">
-                  <div className="dw-pw-group-row is-control">
+                  <div className="dw-pw-ledger-row is-section-break">
+                    <span className="dw-pw-row-label">专注结束后</span>
+                    <div className="dw-pw-end-seg" role="radiogroup" aria-label="专注结束后动作">
+                      {AFTER_FOCUS_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={afterFocus === opt.value}
+                          className={`dw-pw-theme-opt${afterFocus === opt.value ? " is-active" : ""}`}
+                          onClick={() =>
+                            savePomoSettings({
+                              afterFocus: opt.value,
+                              autoStartBreak: opt.value === "break",
+                            })
+                          }
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="dw-pw-ledger-row">
                     <span className="dw-pw-row-label">浮窗外观</span>
                     <div className="dw-pw-theme-seg" role="radiogroup" aria-label="番茄浮窗外观">
                       {POMODORO_THEME_OPTIONS.map((opt) => (
@@ -1527,7 +1890,7 @@ export function PomodoroWindowApp() {
                     </div>
                   </div>
 
-                  <div className="dw-pw-group-row is-control">
+                  <div className="dw-pw-ledger-row">
                     <span className="dw-pw-row-label">窗口始终置顶</span>
                     <button
                       type="button"
@@ -1540,21 +1903,8 @@ export function PomodoroWindowApp() {
                       <span className="sw-thumb" />
                     </button>
                   </div>
-                  <div className="dw-pw-group-row is-control">
-                    <span className="dw-pw-row-label">专注后自动休息</span>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-label="专注后自动休息"
-                      aria-checked={pomo.settings.autoStartBreak}
-                      className={`sw-track${pomo.settings.autoStartBreak ? " on" : ""}`}
-                      onClick={() => savePomoSettings({ autoStartBreak: !pomo.settings.autoStartBreak })}
-                    >
-                      <span className="sw-thumb" />
-                    </button>
-                  </div>
 
-                  <div className="dw-pw-group-row is-control">
+                  <div className="dw-pw-ledger-row">
                     <span className="dw-pw-row-label">
                       <span>结束提示音</span>
                       <button
@@ -1582,153 +1932,142 @@ export function PomodoroWindowApp() {
 
                 <div className="dw-pw-settings-foot">
                   <span>{dragHint}</span>
-                  <button
-                    type="button"
-                    className="dw-pw-hide-link"
-                    onClick={() => void handleCloseWindow()}
-                  >
+                  <button type="button" className="dw-pw-hide-link" onClick={() => void handleCloseWindow()}>
                     隐藏浮窗
                   </button>
                 </div>
               </div>
             </>
-          ) : (
+          ) : view === "tasks" ? (
             <>
-              <header className="dw-pw-head" onPointerDown={handleDragPointerDown}>
+              <header className="dw-pw-drawer-head" onPointerDown={handleDragPointerDown}>
                 <button
                   type="button"
-                  className="dw-pw-mode"
-                  aria-label="切换计时阶段"
-                  aria-expanded={tools === "phase"}
-                  disabled={!!completionAlert}
+                  className="dw-pw-back-btn"
+                  data-no-drag="true"
                   onClick={() => {
-                    setInlineConfirm(null);
+                    clearConfirm();
                     setView("timer");
-                    setTools(tools === "phase" ? null : "phase");
                   }}
                 >
-                  <i className="dw-pw-live-dot" />
-                  <span className={completionAlert ? "dw-pw-inflow-title" : undefined}>{statusText}</span>
-                  {!completionAlert && <MonolithIcon name="chevronDown" />}
+                  <InstrumentIcon name="back" />
+                  <span>切换专注任务</span>
                 </button>
-                <span className="dw-pw-grip" title={dragHint} aria-hidden="true">
-                  <svg width="18" height="10" viewBox="0 0 18 10" fill="currentColor">
-                    {[3, 9, 15].map((x) => <g key={x}><circle cx={x} cy="2" r="1.25" /><circle cx={x} cy="8" r="1.25" /></g>)}
-                  </svg>
+                <span className="dw-pw-drawer-clock dw-pw-tabular">
+                  <span>{miniHeaderReadout}</span>
+                  {(!idle || isPhaseFinished) && <span className="dw-pw-drawer-pct">{progressPct}%</span>}
                 </span>
-                <div className="dw-pw-head-actions" data-no-drag="true">
-                  <button
-                    type="button"
-                    className={`dw-pw-icon-btn${pinned ? " is-active" : ""}`}
-                    aria-label={pinLabel}
-                    aria-pressed={pinned}
-                    {...tip(pinLabel, { side: "bottom" })}
-                    onClick={() => savePomoSettings(docked ? { keepDockedVisible: !pinned } : { alwaysOnTop: !pinned })}
-                  >
-                    <MonolithIcon name="pin" />
-                  </button>
-                  <button
-                    type="button"
-                    className="dw-pw-icon-btn"
-                    aria-label="节奏设置"
-                    {...tip("节奏设置", { side: "bottom" })}
-                    onClick={() => {
-                      setInlineConfirm(null);
-                      setTools(null);
-                      setView("settings");
-                    }}
-                  >
-                    <MonolithIcon name="sliders" />
-                  </button>
-                  <button
-                    type="button"
-                    className="dw-pw-icon-btn"
-                    aria-label={foldLabel}
-                    {...tip(foldLabel, { side: "bottom" })}
-                    onClick={() => void handleToggleMini(true)}
-                  >
-                    <MonolithIcon name="minimize" />
-                  </button>
-                </div>
               </header>
+              {drawerProgressRail}
 
-              {view === "tasks" ? (
-                <div className="dw-pw-sheet">
-                  {taskSlot}
-                  <div className="dw-pw-search">
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => {
-                        setSearchQuery(e.target.value);
+              <div className="dw-pw-sheet">
+                <div className="dw-pw-current-bar" aria-label="当前专注目标">
+                  <span className="dw-pw-current-label">当前</span>
+                  <span
+                    className="dw-pw-task-bar"
+                    style={{ background: boundEntry ? boundEntry.color : "var(--p-color)" }}
+                    aria-hidden="true"
+                  />
+                  <span className="dw-pw-current-title" title={boundLabel}>
+                    {boundLabel}
+                  </span>
+                  <span className="dw-pw-current-state">
+                    {isFlow ? "心流中" : running ? "专注中" : paused ? "已暂停" : "已选"}
+                  </span>
+                </div>
+
+                <div className="dw-pw-search">
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setKbdIndex(-1);
+                    }}
+                    placeholder="搜索今日任务"
+                    aria-label="搜索今日任务"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      className="dw-pw-search-clear"
+                      aria-label="清空搜索"
+                      onClick={() => {
+                        setSearchQuery("");
                         setKbdIndex(-1);
                       }}
-                      placeholder="搜索今日任务…"
-                      aria-label="搜索今日任务"
-                    />
-                    {searchQuery && (
-                      <button
-                        type="button"
-                        className="dw-pw-search-clear"
-                        aria-label="清空搜索"
-                        onClick={() => {
-                          setSearchQuery("");
-                          setKbdIndex(-1);
-                        }}
-                      >
-                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-                          <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
-                        </svg>
-                      </button>
-                    )}
-                  </div>
+                    >
+                      <InstrumentIcon name="close" />
+                    </button>
+                  )}
+                </div>
 
+                {workspaceError ? (
+                  <div className="dw-pw-error-box" role="alert">
+                    <span className="dw-pw-error-title">无法读取今日任务列表</span>
+                    <span className="dw-pw-error-desc">本地工作区读取失败，可立即重试或先开始自由专注。</span>
+                    <div>
+                      <button type="button" className="dw-pw-ic-btn" onClick={() => void refreshWorkspace()}>
+                        重新加载
+                      </button>
+                    </div>
+                  </div>
+                ) : (
                   <div className="dw-pw-list win-scroll">
                     {filteredQueue.map((item, idx) => {
                       const isSel = item === boundEntry;
+                      const isPending = pendingSwitchId === item.id;
                       return (
                         <div
                           key={item.id}
-                          className={`dw-pw-list-item${isSel ? " is-selected" : ""}${
-                            idx === kbdIndex ? " is-kbd-focus" : ""
-                          }${item.done ? " is-done" : ""}`}
-                          onClick={() =>
-                            void requestBindTask(
-                              {
-                                taskId: item.taskId,
-                                subtaskId: item.subtaskId,
-                                title: item.title,
-                                meta: item.meta,
-                              },
-                              true,
-                            )
-                          }
+                          className={`dw-pw-list-item${isSel ? " is-selected" : ""}${isPending ? " is-pending" : ""}${idx === kbdIndex ? " is-kbd-focus" : ""}${item.done ? " is-done" : ""}`}
                         >
                           <input
                             type="checkbox"
                             className="dw-checkbox"
                             checked={item.done}
                             aria-label={`完成 ${item.title}`}
-                            onClick={(e) => e.stopPropagation()}
                             onChange={() => void handleToggleEntryDone(item)}
                           />
-                          <div className="dw-pw-li-main">
-                            <div className="dw-pw-li-title-row">
-                              <span className="dw-pw-task-tag-dot" style={{ background: item.color }} />
+                          <span className="dw-pw-task-bar" style={{ background: item.color }} aria-hidden="true" />
+                          <button
+                            type="button"
+                            className="dw-pw-li-btn"
+                            onClick={() =>
+                              void requestBindTask(
+                                {
+                                  taskId: item.taskId,
+                                  subtaskId: item.subtaskId,
+                                  title: item.title,
+                                  meta: item.meta,
+                                },
+                                true,
+                                item.id,
+                              )
+                            }
+                          >
+                            <span className="dw-pw-li-main">
                               <span className="dw-pw-li-title" title={item.title}>
                                 {item.title}
                               </span>
-                            </div>
-                            <div className="dw-pw-li-meta">
-                              {item.priority && (
-                                <span className={`dw-pw-prio is-${item.priority.toLowerCase()}`}>
-                                  {item.priority}
-                                </span>
-                              )}
-                              <span className="dw-pw-tabular">{item.meta}</span>
-                            </div>
-                          </div>
-                          {isSel && <span className="dw-pw-li-current">{running ? "专注中" : "当前"}</span>}
+                              <span className="dw-pw-li-meta">
+                                {item.priority && (
+                                  <span className={`dw-pw-prio is-${item.priority.toLowerCase()}`}>{item.priority}</span>
+                                )}
+                                <span className="dw-pw-tabular">{item.meta}</span>
+                              </span>
+                            </span>
+                            {isSel ? (
+                              <span className="dw-pw-li-current">
+                                <InstrumentIcon name="check" />
+                                <span>{isFlow ? "心流中" : running ? "专注中" : "当前"}</span>
+                              </span>
+                            ) : isPending ? (
+                              <span className="dw-pw-li-pending">待切换</span>
+                            ) : (
+                              <span className="dw-pw-li-cue">切换</span>
+                            )}
+                          </button>
                         </div>
                       );
                     })}
@@ -1740,158 +2079,390 @@ export function PomodoroWindowApp() {
                       </div>
                     )}
                   </div>
+                )}
 
-                  {confirmRow ?? (
-                    <div className="dw-pw-sheet-foot">
-                      <span className="dw-pw-sheet-mini-timer">
-                        <i className="dw-pw-live-dot" />
-                        <strong className="dw-pw-tabular">{timerText(pomo.remainingSeconds)}</strong>
-                        <span>{phaseLabel}</span>
-                      </span>
-                      <button
-                        type="button"
-                        className={`dw-pw-free-link${!pomo.boundTaskId ? " is-active" : ""}`}
-                        onClick={() => void requestBindTask({ title: "自由专注" }, true)}
-                      >
-                        自由专注
-                      </button>
-                    </div>
-                  )}
+                {!inlineConfirm && (
+                  <div className="dw-pw-sheet-foot">
+                    <span className="dw-pw-sheet-hint">点击任务即可切换并累计今日专注</span>
+                    <button
+                      type="button"
+                      className={`dw-pw-free-link${!pomo.boundTaskId ? " is-active" : ""}${pendingSwitchId === "__free__" ? " is-pending" : ""}`}
+                      onClick={() => void requestBindTask({ title: "自由专注" }, true, "__free__")}
+                    >
+                      {!pomo.boundTaskId && <InstrumentIcon name="check" />}
+                      <span>自由专注</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {confirmDeck}
+            </>
+          ) : (
+            <>
+              <header className="dw-pw-head" onPointerDown={handleDragPointerDown}>
+                <div className="dw-pw-phase-seg" role="tablist" aria-label="计时阶段" data-no-drag="true">
+                  {(["focus", "short", "long"] as const).map((key) => (
+                    <button
+                      key={key}
+                      type="button"
+                      role="tab"
+                      aria-selected={pomo.phase === key}
+                      disabled={!!completionAlert || isGrace}
+                      className={`dw-pw-phase-tab${pomo.phase === key ? " is-active" : ""}`}
+                      onClick={() => requestPhaseSwitch(key)}
+                    >
+                      {phases[key]}
+                    </button>
+                  ))}
                 </div>
-              ) : (
-                <div className="dw-pw-body">
-                  <div className="dw-pw-clock-block">
-                    <div className="dw-pw-clock-row" onPointerDown={handleDragPointerDown}>
-                      {!completionAlert && (idle ? [-5, 5] : [5, 10]).map((minutes, index) => (
-                        <button
-                          key={minutes}
-                          type="button"
-                          className={`dw-pw-chip dw-pw-flank-btn is-${index === 0 ? "left" : "right"}`}
-                          aria-label={`${minutes < 0 ? "减少" : "增加"} ${Math.abs(minutes)} 分钟`}
-                          onClick={() => idle ? adjustIdleMinutes(minutes) : void run(pomodoroAddMinutes(minutes, pomo.generation))}
-                        >
-                          {minutes < 0 ? "−" : "+"}{Math.abs(minutes)}
-                        </button>
-                      ))}
-                      <div ref={liveClockRef} className="dw-pw-clock-num dw-pw-tabular" role="timer">
-                        {completionAlert ? "00:00" : timerText(pomo.remainingSeconds)}
-                      </div>
+
+                <div className="dw-pw-head-actions" data-no-drag="true">
+                  <button
+                    type="button"
+                    className={`dw-pw-icon-btn${pinned ? " is-active" : ""}`}
+                    aria-label={pinLabel}
+                    aria-pressed={pinned}
+                    {...tip(pinLabel, { side: "bottom" })}
+                    onClick={() =>
+                      savePomoSettings(docked ? { keepDockedVisible: !pinned } : { alwaysOnTop: !pinned })
+                    }
+                  >
+                    <InstrumentIcon name="pin" />
+                  </button>
+                  <button
+                    type="button"
+                    className="dw-pw-icon-btn"
+                    aria-label="节奏设置"
+                    {...tip("节奏设置", { side: "bottom" })}
+                    onClick={() => {
+                      setInlineConfirm(null);
+                      setView("settings");
+                    }}
+                  >
+                    <InstrumentIcon name="sliders" />
+                  </button>
+                  <button
+                    type="button"
+                    className="dw-pw-icon-btn"
+                    aria-label={foldLabel}
+                    {...tip(foldLabel, { side: "bottom" })}
+                    onClick={() => void handleToggleMini(true)}
+                  >
+                    <InstrumentIcon name="minimize" />
+                  </button>
+                </div>
+              </header>
+
+              <section className="dw-pw-readout-deck" aria-label="计时仪表区">
+                <div className="dw-pw-readout-row" onPointerDown={handleDragPointerDown}>
+                  <div ref={liveClockRef} className="dw-pw-clock-num dw-pw-tabular" role="timer">
+                    {isFlow
+                      ? flowTimerText(flowSecs)
+                      : completionAlert || isGrace
+                        ? "00:00"
+                        : timerText(pomo.remainingSeconds)}
+                  </div>
+                  <div className="dw-pw-telemetry">
+                    <div className="dw-pw-state-line">
+                      {(running || isFlow) && <i className="dw-pw-live-dot" aria-hidden="true" />}
+                      <span className={completionAlert || isGrace ? "dw-pw-inflow-title" : undefined}>
+                        {statusText}
+                      </span>
                     </div>
-                    <div className="dw-pw-clock-sub">
-                      {ending ? (
-                        <span className="dw-pw-ending-pill" role="status">
-                          <span className="dw-pw-ending-steps" aria-hidden="true">
-                            {Array.from({ length: 10 }, (_, i) => (
-                              <i key={i} className={i < pomo.remainingSeconds ? "is-left" : ""} />
-                            ))}
-                          </span>
-                          {endingHint}
+                    <div className="dw-pw-eta dw-pw-tabular">
+                      {isFlow
+                        ? `本次累计 ${flowAccumulatedMins} 分钟`
+                        : isGrace
+                          ? hovered
+                            ? "悬停暂缓进心流"
+                            : `${graceLeft} 秒后自动进心流`
+                          : running
+                            ? `预计 ${formatEta(pomo.remainingSeconds)} 结束`
+                            : idle
+                              ? `设定 ${curMins} 分钟`
+                              : "按空格继续"}
+                    </div>
+                    <div className="dw-pw-rounds-block">
+                      {dots}
+                      <div className="dw-pw-meta-pair dw-pw-tabular">
+                        <span>
+                          第 {Math.min(rounds, roundPos + 1)}/{rounds} 轮
                         </span>
-                      ) : breakStarted ? (
-                        <span className="dw-pw-break-started" role="status">
-                          已专注 {completion.minutes} 分钟 · {phaseLabel}已开始
-                        </span>
-                      ) : completionAlert ? (
-                        waitingForBreak && alertTargetEntry ? (
-                          <label className="dw-pw-inflow-task">
-                            <input type="checkbox" className="dw-checkbox" checked={alertTargetEntry.done}
-                              onChange={() => void handleToggleEntryDone(alertTargetEntry)} />
-                            <span title={alertTargetEntry.title}>完成「{alertTargetEntry.title}」</span>
-                          </label>
-                        ) : waitingForBreak ? `已专注 ${completionAlert.minutes} 分钟，休息一下吧` : "准备好开始下一轮了吗？"
-                      ) : (
-                        <>
-                          {taskSlot}
-                          {running && <span className="dw-pw-eta">预计 {formatEta(pomo.remainingSeconds)} 结束</span>}
-                        </>
-                      )}
+                        <span>今日 {pomo.todayFocusMinutes} 分</span>
+                      </div>
                     </div>
                   </div>
+                </div>
 
-                  {tools === "phase" ? (
-                    <div className="dw-pw-phase-tools">
-                      <div className="dw-pw-phase-seg" role="group" aria-label="阶段切换">
-                        {(["focus", "short", "long"] as const).map((key) => (
-                          <button key={key} type="button" aria-pressed={pomo.phase === key}
-                            className={`dw-pw-phase-tab${pomo.phase === key ? " is-active" : ""}`}
-                            onClick={() => { setTools(null); requestPhaseSwitch(key); }}>
-                            {phases[key]}
-                          </button>
-                        ))}
-                      </div>
-                      <button type="button" className="dw-pw-phase-tab" onClick={() => { setTools(null); requestReset(); }}>
-                        <MonolithIcon name="reset" />重置
-                      </button>
+                {idle && !completionAlert ? (
+                  <div className="dw-pw-scale-wrap">
+                    <div className="dw-pw-vernier-meta dw-pw-tabular">
+                      <span>{bounds.min} 分</span>
+                      <span ref={vernierTargetRef} className="dw-pw-vernier-current">目标 {curMins} 分钟</span>
+                      <span>{bounds.max} 分</span>
                     </div>
-                  ) : tools === "duration" && idle ? (
-                    <div className="dw-pw-scale-wrap">
+                    <div className="dw-pw-vernier-row">
                       <div
                         ref={rulerRef}
                         className="dw-pw-ruler is-interactive"
                         role="slider"
                         tabIndex={0}
-                        aria-label="调节时长（分钟）"
+                        aria-label={`拖动或滚轮调节${phaseLabel}时长`}
                         aria-valuemin={bounds.min}
                         aria-valuemax={bounds.max}
                         aria-valuenow={curMins}
-                        title="拖动或滚轮调节时长"
+                        title="拖动或滚轮微调时长"
                         onPointerDown={handleRulerPointerDown}
                         onKeyDown={(e) => {
-                          if (e.key === "ArrowRight" || e.key === "ArrowUp") adjustIdleMinutes(1);
-                          if (e.key === "ArrowLeft" || e.key === "ArrowDown") adjustIdleMinutes(-1);
+                          if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+                            e.preventDefault();
+                            adjustIdleMinutes(1);
+                          }
+                          if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+                            e.preventDefault();
+                            adjustIdleMinutes(-1);
+                          }
                         }}
                       >
-                        <div ref={rulerFillRef} className="dw-pw-ruler-fill" style={{ width: `${idleRulerPct}%` }} />
-                        <div ref={rulerNeedleRef} className="dw-pw-ruler-needle"
-                          style={{ left: `${Math.min(98.5, Math.max(1.5, idleRulerPct))}%` }} />
+                        <div ref={rulerFillRef} className="dw-pw-ruler-fill" />
+                        <div ref={rulerNeedleRef} className="dw-pw-ruler-needle" />
                         {RULER_TICKS.map((idx) => (
-                          <i key={idx} className={`dw-pw-tick${idx % 6 === 0 ? " is-major" : ""}`} />
+                          <i key={idx} className={`dw-pw-tick${idx % 6 === 0 ? " is-major" : ""}`} aria-hidden="true" />
                         ))}
                       </div>
-                      <div ref={chipRowRef} className="dw-pw-preset-pills">
+                    </div>
+
+                    <div ref={chipRowRef} className="dw-pw-preset-pills">
+                      <div className="dw-pw-quick-chips" role="group" aria-label="快捷时长">
                         {quickOptions.map((m) => (
-                          <button key={m} type="button" data-quick-min={m}
+                          <button
+                            key={m}
+                            type="button"
+                            data-quick-min={m}
                             className={`dw-pw-chip dw-pw-tabular${curMins === m ? " is-selected" : ""}`}
-                            onClick={() => savePomoSettings({ [curPhaseKey]: m })}>
+                            onClick={() => savePomoSettings({ [curPhaseKey]: m })}
+                          >
                             {m} 分
                           </button>
                         ))}
                       </div>
+                      <span className="dw-pw-vernier-hint">拖动或滚轮微调</span>
                     </div>
-                  ) : confirmRow ?? cycle}
+                  </div>
+                ) : (
+                  <div className="dw-pw-progress-deck">
+                    <div className="dw-pw-progress-head">
+                      <span className="dw-pw-progress-elapsed dw-pw-tabular">
+                        {isFlow
+                          ? `基础 ${pomo.settings.focusMinutes}:00 已达标`
+                          : isGrace || completionAlert
+                            ? `本段 ${timerText(pomo.totalSeconds)} 已完成`
+                            : `已进行 ${timerText(elapsedSeconds)} / ${timerText(pomo.totalSeconds)}`}
+                      </span>
+                      <span className="dw-pw-progress-pct dw-pw-tabular">{progressPct}%</span>
+                    </div>
 
-                  {completionAlert ? (
-                    <div className="dw-pw-footer dw-pw-inflow-card" role="status">
-                      <button type="button" className="dw-pw-inflow-btn"
-                        onClick={waitingForBreak ? requestSkip : () => setLastCompletion(null)}>
-                        {waitingForBreak ? "跳过休息" : "稍后"}
-                      </button>
-                      <button type="button" className="dw-pw-inflow-btn is-primary" onClick={handleToggleRun}>
-                        <MonolithIcon name="play" />
-                        {waitingForBreak ? "开始休息" : "开始专注"}
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="dw-pw-footer">
-                      <button type="button" className={`dw-pw-main-cta${running ? " is-running" : ""}`}
-                        title="快捷键：空格" onClick={handleToggleRun}>
-                        <MonolithIcon name={running ? "pause" : "play"} />
-                        {running ? "暂停" : idle ? `开始${phaseLabel}` : `继续${phaseLabel}`}
-                      </button>
-                      {idle && tools !== "phase" && !(waitingForBreak && pomo.ready) ? (
-                        <button type="button" aria-expanded={tools === "duration"}
-                          onClick={() => setTools(tools === "duration" ? null : "duration")}>
-                          {tools === "duration" ? "完成调整" : "调整时长"}
-                        </button>
-                      ) : (
-                        <button type="button" onClick={() => { setTools(null); requestSkip(); }}>
-                          {pomo.phase === "focus" ? "跳过本轮" : "跳过休息"}
+                    <div className="dw-pw-progress-row">
+                      {renderGauge("dw-pw-main-gauge", `${phaseLabel}时间进度`)}
+                      {!idle && !isPhaseFinished && (
+                        <button
+                          type="button"
+                          className="dw-pw-chip dw-pw-extend-btn dw-pw-tabular"
+                          aria-label="延长 5 分钟"
+                          onClick={() => void run(pomodoroAddMinutes(5, pomo.generation))}
+                        >
+                          +5 分
                         </button>
                       )}
                     </div>
+
+                    <div className="dw-pw-progress-scale dw-pw-tabular" aria-hidden="true">
+                      <span>00:00</span>
+                      <span>
+                        {isFlow ? `已进入心流` : timerText(Math.round(pomo.totalSeconds / 2))}
+                      </span>
+                      <span>
+                        {isFlow ? `累计 ${flowAccumulatedMins} 分` : timerText(pomo.totalSeconds)}
+                      </span>
+                    </div>
+
+                    {isFlow ? (
+                      <div className="dw-pw-flow-bar" role="status">
+                        <span>
+                          {docked && flowPendingCollapse && !hovered
+                            ? "已进心流，稍后自动收起"
+                            : `基础 ${pomo.settings.focusMinutes} 分钟已完成，持续记录心流`}
+                        </span>
+                        <span className="dw-pw-flow-total dw-pw-tabular">总计 {flowAccumulatedMins} 分</span>
+                      </div>
+                    ) : ending ? (
+                      <div className="dw-pw-ending-row">
+                        <span className="dw-pw-ending-pill" role="status">
+                          <span className="dw-pw-ending-steps" aria-hidden="true">
+                            {Array.from({ length: ENDING_WARNING_SECONDS }, (_, i) => (
+                              <i key={i} className={i < pomo.remainingSeconds ? "is-left" : ""} />
+                            ))}
+                          </span>
+                          <span>{endingHint}</span>
+                        </span>
+                      </div>
+                    ) : breakStarted ? (
+                      <div className="dw-pw-break-started" role="status">
+                        <span>
+                          已专注 {completion.minutes} 分钟，{phaseLabel}已开始
+                        </span>
+                      </div>
+                    ) : isGrace ? (
+                      <div className="dw-pw-status-strip" role="status">
+                        <span>
+                          本轮 {pomo.settings.focusMinutes} 分钟已完成，{hovered ? "移出后 3 秒进心流" : `${graceLeft} 秒后自动进心流`}
+                        </span>
+                        <span className="dw-pw-tabular">{graceLeft}s</span>
+                      </div>
+                    ) : completionAlert ? (
+                      <div className="dw-pw-status-strip" role="status">
+                        <span>
+                          {waitingForBreak
+                            ? `已专注 ${completionAlert.minutes} 分钟，休息一下吧`
+                            : "休息已结束，准备好开始下一轮了吗？"}
+                        </span>
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+              </section>
+
+              <div className="dw-pw-task-band">
+                <div className="dw-pw-task-slot">
+                  {(completionAlert || isGrace || isFlow) && alertTargetEntry ? (
+                    <label className="dw-pw-inflow-task">
+                      <input
+                        type="checkbox"
+                        className="dw-checkbox"
+                        checked={alertTargetEntry.done}
+                        aria-label="完成当前任务"
+                        onChange={() => void handleToggleEntryDone(alertTargetEntry)}
+                      />
+                      <span
+                        className={alertTargetEntry.done ? "is-done" : undefined}
+                        title={alertTargetEntry.title}
+                      >
+                        {isFlow ? `进行中：${alertTargetEntry.title}` : `完成「${alertTargetEntry.title}」`}
+                      </span>
+                    </label>
+                  ) : (
+                    <>
+                      {boundEntry && (
+                        <input
+                          type="checkbox"
+                          className="dw-checkbox"
+                          checked={boundEntry.done}
+                          aria-label="完成当前任务"
+                          title="直接完成当前任务"
+                          onChange={() => void handleToggleEntryDone(boundEntry)}
+                        />
+                      )}
+                      <button
+                        type="button"
+                        className={`dw-pw-task-trigger${justSwitchedTask ? " is-just-switched" : ""}${boundEntry ? " is-bound" : ""}`}
+                        onClick={toggleTasks}
+                        aria-expanded={false}
+                        title={`${boundLabel}（点击切换今日任务）`}
+                      >
+                        <span
+                          className="dw-pw-task-bar"
+                          style={{ background: boundEntry ? boundEntry.color : "var(--p-color)" }}
+                          aria-hidden="true"
+                        />
+                        <span className={`dw-pw-task-name${boundEntry?.done ? " is-done" : ""}`}>
+                          {boundLabel}
+                        </span>
+                        <span className={`dw-pw-task-switch-pill${justSwitchedTask ? " is-confirmed" : ""}`}>
+                          <InstrumentIcon name={justSwitchedTask ? "check" : "swap"} />
+                          <span>{justSwitchedTask ? "已切换" : boundEntry ? "切换" : queue.length > 0 ? "选任务" : "切换"}</span>
+                        </span>
+                      </button>
+                    </>
                   )}
                 </div>
-              )}
+              </div>
+
+              {confirmDeck ??
+                (isFlow ? (
+                  <div className="dw-pw-footer dw-pw-inflow-card" role="status">
+                    <button
+                      type="button"
+                      className="dw-pw-inflow-btn is-primary"
+                      onClick={() => handleFinishFlow(true)}
+                    >
+                      <InstrumentIcon name="play" />
+                      <span>
+                        结束并{phases[nextBreak]} {nextBreakMins} 分
+                      </span>
+                    </button>
+                    <button type="button" className="dw-pw-inflow-btn" onClick={() => handleFinishFlow(false)}>
+                      <InstrumentIcon name="stop" />
+                      <span>完成本轮</span>
+                    </button>
+                  </div>
+                ) : isGrace ? (
+                  <div className="dw-pw-footer dw-pw-inflow-card" role="status">
+                    <button
+                      type="button"
+                      className="dw-pw-inflow-btn is-primary"
+                      onClick={() => handleFinishFlow(true)}
+                    >
+                      <InstrumentIcon name="play" />
+                      <span>
+                        开始{phases[nextBreak]} {nextBreakMins} 分
+                      </span>
+                    </button>
+                    <button type="button" className="dw-pw-inflow-btn" onClick={handleEnterFlowNow}>
+                      直接进心流
+                    </button>
+                  </div>
+                ) : completionAlert ? (
+                  <div className="dw-pw-footer dw-pw-inflow-card" role="status">
+                    <button
+                      type="button"
+                      className="dw-pw-inflow-btn"
+                      onClick={waitingForBreak ? requestSkip : () => setLastCompletion(null)}
+                    >
+                      {waitingForBreak ? "跳过休息" : "稍后"}
+                    </button>
+                    <button type="button" className="dw-pw-inflow-btn is-primary" onClick={handleToggleRun}>
+                      <InstrumentIcon name="play" />
+                      <span>{waitingForBreak ? "开始休息" : "开始专注"}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="dw-pw-footer">
+                    <button
+                      type="button"
+                      className={`dw-pw-main-cta${running ? " is-running" : ""}`}
+                      title="快捷键：空格"
+                      onClick={handleToggleRun}
+                    >
+                      <InstrumentIcon name={running ? "pause" : "play"} />
+                      <span>{running ? "暂停" : idle ? `开始${phaseLabel}` : `继续${phaseLabel}`}</span>
+                    </button>
+                    <button type="button" className="dw-pw-ghost-btn" onClick={requestSkip}>
+                      <InstrumentIcon name="skip" />
+                      <span>跳过</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="dw-pw-ghost-btn dw-pw-square-btn"
+                      aria-label="重置当前阶段"
+                      disabled={idle}
+                      {...tip("重置当前阶段", { side: "top" })}
+                      onClick={requestReset}
+                    >
+                      <InstrumentIcon name="reset" />
+                    </button>
+                  </div>
+                ))}
             </>
           )}
 

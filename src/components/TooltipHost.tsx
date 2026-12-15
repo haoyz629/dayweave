@@ -29,6 +29,10 @@ export function tip(content: string | undefined | null, opts?: TooltipOptions): 
   return attrs;
 }
 
+export function noteTip(note: string, sub?: string) {
+  return { ...tip(note, { sub, side: "top" }), "data-dw-tip-note": "" };
+}
+
 export interface TaskTooltipFields {
   title: string;
   parent?: string;
@@ -43,6 +47,8 @@ export interface TaskTooltipFields {
 }
 
 export function taskTip(fields: TaskTooltipFields, side: TooltipSide = "top"): TooltipDataAttrs {
+  // Newlines separate metadata rows. Keep the entire note in its own clamped row.
+  const note = fields.note?.trim().replace(/[\r\n]+/g, " ");
   const lines = [
     fields.parent ? `所属：${fields.parent}` : "",
     fields.schedule ? `安排：${fields.schedule}` : "",
@@ -50,7 +56,7 @@ export function taskTip(fields: TaskTooltipFields, side: TooltipSide = "top"): T
     fields.priority ? `优先：${fields.priority}` : "",
     fields.tagName ? `标签：${fields.tagName}` : "",
     fields.subtasks ? `进度：${fields.subtasks}` : "",
-    fields.note?.trim() ? `备注：${fields.note.trim()}` : "",
+    note ? `备注：${note}` : "",
     fields.completedText
       ? `完成：${fields.completedText}`
       : fields.done
@@ -63,7 +69,7 @@ export function taskTip(fields: TaskTooltipFields, side: TooltipSide = "top"): T
   });
 }
 
-const STRUCTURED_ROW_RE = /^(所属|安排|周期|优先|标签|进度|备注|完成)：/;
+const STRUCTURED_ROW_RE = /^(所属|安排|周期|优先|标签|进度|专注|备注|完成)：/;
 
 interface ActiveTooltip {
   text: string;
@@ -152,7 +158,10 @@ export function TooltipHost() {
 
     const scheduleShow = (target: HTMLElement, immediate: boolean) => {
       const text = target.getAttribute("data-dw-tip");
-      if (!text) return;
+      if (!text) {
+        hide(false);
+        return;
+      }
       clearTimer();
       pendingTargetRef.current = target;
 
@@ -165,7 +174,11 @@ export function TooltipHost() {
       const commit = () => {
         if (pendingTargetRef.current !== target || !target.isConnected) return;
         visibleRef.current = true;
-        setActive({ text, sub, kbd, side, target });
+        const fallback = target.querySelector<HTMLElement>("[data-dw-tip-fallback]");
+        const detail = fallback && !fallback.offsetWidth
+          ? [sub, fallback.dataset.dwTipFallback].filter(Boolean).join("\n")
+          : sub;
+        setActive({ text, sub: detail, kbd, side, target });
       };
 
       if (delay === 0) commit();
@@ -234,14 +247,17 @@ export function TooltipHost() {
     };
   }, []);
 
+  const notePreview = active?.target.hasAttribute("data-dw-tip-note");
   useEffect(() => {
     if (!active || !tipRef.current) return;
     if (!active.target.isConnected) {
       setActive(null);
       return;
     }
-    setCoords(computePosition(active.target, tipRef.current, active.side));
-  }, [active]);
+    // Place note previews outside the whole block, clear of its subtask controls.
+    const block = notePreview && active.target.closest<HTMLElement>(".dw-event-block");
+    setCoords(computePosition(block || active.target, tipRef.current, active.side));
+  }, [active, notePreview]);
 
   if (!active || typeof document === "undefined") return null;
 
@@ -252,7 +268,7 @@ export function TooltipHost() {
       className={`dw-tooltip${coords ? " is-visible" : ""}`}
       style={coords ? { left: `${coords.left}px`, top: `${coords.top}px` } : { left: 0, top: 0 }}
     >
-      <span className="dw-tooltip-text">{active.text}</span>
+      <span className={`dw-tooltip-text${notePreview ? " is-note" : ""}`}>{active.text}</span>
       {active.sub && (
         active.sub.includes("\n") || STRUCTURED_ROW_RE.test(active.sub) ? (
           <div className="dw-tooltip-rows">
@@ -274,7 +290,7 @@ export function TooltipHost() {
                           : ""
                       : label === "备注"
                         ? " is-note"
-                        : label === "安排" || label === "周期" || label === "进度"
+                        : label === "安排" || label === "周期" || label === "进度" || label === "专注"
                           ? " tabular-nums"
                           : "";
               return (

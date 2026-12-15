@@ -8,10 +8,21 @@ export const THEME_MODE_LABELS: Record<ThemeMode, string> = {
   light: "浅色模式",
   dark: "暗色模式",
 };
+export const FLOATING_THEME_CYCLE_ORDER: readonly FloatingTheme[] = ["follow_main", "light", "dark"];
+export const FLOATING_THEME_LABELS: Record<FloatingTheme, string> = {
+  follow_main: "跟随主应用",
+  light: "浅色模式",
+  dark: "暗色模式",
+};
 
 export function nextThemeMode(mode: ThemeMode): ThemeMode {
   const index = THEME_CYCLE_ORDER.indexOf(mode);
   return THEME_CYCLE_ORDER[(index === -1 ? 0 : index + 1) % THEME_CYCLE_ORDER.length];
+}
+
+export function nextFloatingTheme(theme: FloatingTheme): FloatingTheme {
+  const index = FLOATING_THEME_CYCLE_ORDER.indexOf(theme);
+  return FLOATING_THEME_CYCLE_ORDER[(index === -1 ? 0 : index + 1) % FLOATING_THEME_CYCLE_ORDER.length];
 }
 
 export function normalizeThemeMode(raw: unknown): ThemeMode {

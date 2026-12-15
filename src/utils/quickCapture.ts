@@ -1,11 +1,11 @@
 import type { Priority, ScheduleMode, Tag } from "../types/dayweave";
 
-export type RelativeDateToken = "今天" | "明天" | "后天";
+export type RelativeDateToken = "今天" | "明天" | "后天" | "大后天" | "今日" | "明日";
 
 export interface QuickCaptureOptions {
-  /** Beijing today (YYYY-MM-DD), used to resolve relative prefixes like 明天/后天. */
+  /** Beijing today (YYYY-MM-DD), used to resolve relative prefixes like 明天/下周五/12月25日. */
   todayDate?: string;
-  /** Fallback date (YYYY-MM-DD) when no explicit relative date prefix is entered. */
+  /** Fallback date (YYYY-MM-DD) when no explicit date token is entered. */
   defaultDate?: string;
 }
 
@@ -17,20 +17,46 @@ export interface ParsedQuickCapture {
   duration: number;
   priority: Priority;
   tagId: string;
-  datePrefix: RelativeDateToken | null;
+  datePrefix: string | null;
   targetDate: string | null;
   hasExplicitTime: boolean;
 }
 
-const RELATIVE_DATE_OFFSETS: Record<RelativeDateToken, number> = {
+const RELATIVE_DATE_OFFSETS: Record<string, number> = {
   今天: 0,
+  今日: 0,
   明天: 1,
+  明日: 1,
   后天: 2,
+  大后天: 3,
+};
+
+const WEEKDAY_CHAR_MAP: Record<string, number> = {
+  一: 1,
+  二: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  日: 7,
+  天: 7,
+  "1": 1,
+  "2": 2,
+  "3": 3,
+  "4": 4,
+  "5": 5,
+  "6": 6,
+  "7": 7,
 };
 
 export type QuickDirectiveKind = "time" | "duration" | "priority" | "flex" | "tag";
 
-const LEADING_DATE_RE = /^(今天|明天|后天)(?=\s|$)/;
+const WEEKDAY_TOKEN_RE = /^(本|这|下下|下)?(?:周|星期|礼拜)([一二三四五六日天1-7])$/;
+const FULL_DATE_SEP_RE = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/;
+const FULL_DATE_CN_RE = /^(\d{4})年(\d{1,2})月(\d{1,2})[日号]?$/;
+const MONTH_DAY_CN_RE = /^(\d{1,2})月(\d{1,2})[日号]?$/;
+const MONTH_DAY_SEP_RE = /^(\d{1,2})[/-](\d{1,2})$/;
+
 const TIME_TOKEN_RE = /(?:^|\s)([01]?\d|2[0-3])[:：]([0-5]\d)(?=\s|$)/;
 const TIME_TOKEN_GLOBAL_RE = /(?:^|\s)(?:[01]?\d|2[0-3])[:：][0-5]\d(?=\s|$)/g;
 const DURATION_H_RE = /(?:^|\s)(\d+(?:\.\d+)?)\s*h(?=\s|$)/i;
@@ -51,24 +77,157 @@ function stripTrailingTrigger(rawText: string, stripHash: boolean): string {
   return trimmedEnd;
 }
 
+function formatYmd(year: number, month: number, day: number): string {
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function isValidYmd(year: number, month: number, day: number): boolean {
+  if (year < 1900 || year > 2199 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
 function shiftYmd(dateStr: string, deltaDays: number): string {
   const [y, m, d] = dateStr.split("-").map(Number);
   if (!y || !m || !d) return dateStr;
   const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+  return formatYmd(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
 }
 
-export function replaceQuickDatePrefix(rawText: string, token: RelativeDateToken): string {
+function weekdayMon1(dateStr: string): number | null {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  if (!y || !m || !d) return null;
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return dow === 0 ? 7 : dow;
+}
+
+interface ParsedDateToken {
+  token: string;
+  targetDate: string | null;
+  index: number;
+  length: number;
+}
+
+function resolveMonthDay(month: number, day: number, todayDate?: string, defaultDate?: string): string | null | undefined {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return undefined;
+  // Reject impossible month/day combinations regardless of year (e.g. 2/30, 4/31).
+  if (!isValidYmd(2024, month, day)) return undefined;
+
+  const refDate = todayDate ?? defaultDate;
+  if (!refDate) return null;
+  const refYear = Number(refDate.slice(0, 4));
+  if (!Number.isFinite(refYear) || refYear < 1900) return null;
+
+  for (let offset = 0; offset <= 4; offset++) {
+    const year = refYear + offset;
+    if (!isValidYmd(year, month, day)) continue;
+    const candidate = formatYmd(year, month, day);
+    if (!todayDate || candidate >= todayDate) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+function parseSingleDateToken(
+  tok: string,
+  todayDate?: string,
+  defaultDate?: string,
+): { matched: true; targetDate: string | null } | { matched: false } {
+  if (Object.prototype.hasOwnProperty.call(RELATIVE_DATE_OFFSETS, tok)) {
+    const offset = RELATIVE_DATE_OFFSETS[tok];
+    return { matched: true, targetDate: todayDate ? shiftYmd(todayDate, offset) : null };
+  }
+
+  const wdMatch = WEEKDAY_TOKEN_RE.exec(tok);
+  if (wdMatch) {
+    const qualifier = wdMatch[1] ?? "";
+    const targetDow = WEEKDAY_CHAR_MAP[wdMatch[2]];
+    if (!targetDow) return { matched: false };
+    if (!todayDate) return { matched: true, targetDate: null };
+    const todayDow = weekdayMon1(todayDate);
+    if (!todayDow) return { matched: true, targetDate: null };
+    let delta: number;
+    if (qualifier === "本" || qualifier === "这") {
+      delta = targetDow - todayDow;
+    } else if (qualifier === "下") {
+      delta = targetDow - todayDow + 7;
+    } else if (qualifier === "下下") {
+      delta = targetDow - todayDow + 14;
+    } else {
+      delta = (targetDow - todayDow + 7) % 7;
+    }
+    return { matched: true, targetDate: shiftYmd(todayDate, delta) };
+  }
+
+  const fullMatch = FULL_DATE_SEP_RE.exec(tok) ?? FULL_DATE_CN_RE.exec(tok);
+  if (fullMatch) {
+    const y = Number(fullMatch[1]);
+    const m = Number(fullMatch[2]);
+    const d = Number(fullMatch[3]);
+    if (!isValidYmd(y, m, d)) return { matched: false };
+    return { matched: true, targetDate: formatYmd(y, m, d) };
+  }
+
+  const mdMatch = MONTH_DAY_CN_RE.exec(tok) ?? MONTH_DAY_SEP_RE.exec(tok);
+  if (mdMatch) {
+    const m = Number(mdMatch[1]);
+    const d = Number(mdMatch[2]);
+    const resolved = resolveMonthDay(m, d, todayDate, defaultDate);
+    if (resolved === undefined) return { matched: false };
+    return { matched: true, targetDate: resolved };
+  }
+
+  return { matched: false };
+}
+
+export function extractDateFromText(
+  text: string,
+  options?: QuickCaptureOptions,
+): { datePrefix: string | null; targetDate: string | null; cleaned: string } {
+  let found: ParsedDateToken | null = null;
+  const tokenRe = /\S+/g;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(text)) !== null) {
+    const tok = m[0];
+    if (tok.startsWith("#")) continue;
+    const res = parseSingleDateToken(tok, options?.todayDate, options?.defaultDate);
+    if (res.matched) {
+      found = {
+        token: tok,
+        targetDate: res.targetDate,
+        index: m.index,
+        length: tok.length,
+      };
+      break;
+    }
+  }
+  if (!found) {
+    return { datePrefix: null, targetDate: null, cleaned: text };
+  }
+  const cleaned = normalizeWhitespace(`${text.slice(0, found.index)} ${text.slice(found.index + found.length)}`);
+  return {
+    datePrefix: found.token,
+    targetDate: found.targetDate,
+    cleaned,
+  };
+}
+
+export function replaceQuickDatePrefix(rawText: string, token: string): string {
   const cleaned = rawText.endsWith("/") ? rawText.slice(0, -1).trimEnd() : rawText.trimStart();
-  const rest = cleaned.replace(/^(今天|明天|后天)(?=\s|$)\s*/, "");
+  const rest = extractDateFromText(cleaned).cleaned;
   return rest ? `${token} ${rest}` : `${token} `;
 }
 
-export function toggleQuickDatePrefix(rawText: string, token: RelativeDateToken): string {
+export function toggleQuickDatePrefix(rawText: string, token: string): string {
   const cleaned = stripTrailingTrigger(rawText, false).trimStart();
-  const current = LEADING_DATE_RE.exec(cleaned)?.[1] as RelativeDateToken | undefined;
-  if (current === token) {
-    return cleaned.slice(token.length).trimStart();
+  const extracted = extractDateFromText(cleaned);
+  if (extracted.datePrefix === token) {
+    return extracted.cleaned;
   }
   return replaceQuickDatePrefix(cleaned, token);
 }
@@ -77,7 +236,7 @@ export function getActiveQuickDirectives(
   rawText: string,
   tags: Tag[],
 ): {
-  datePrefix: RelativeDateToken | null;
+  datePrefix: string | null;
   timeToken: string | null;
   durationToken: string | null;
   isP1: boolean;
@@ -85,8 +244,7 @@ export function getActiveQuickDirectives(
   tagId: string;
 } {
   const raw = rawText.trim();
-  const datePrefix = (LEADING_DATE_RE.exec(raw)?.[1] as RelativeDateToken | undefined) ?? null;
-  const withoutDate = datePrefix ? raw.slice(datePrefix.length).trimStart() : raw;
+  const { datePrefix, cleaned: withoutDate } = extractDateFromText(raw);
   const timeMatch = TIME_TOKEN_RE.exec(withoutDate);
   const timeToken = timeMatch ? `${timeMatch[1].padStart(2, "0")}:${timeMatch[2]}` : null;
   const durH = withoutDate.match(DURATION_H_RE);
@@ -179,9 +337,7 @@ export function parseQuickCapture(
   options?: QuickCaptureOptions,
 ): ParsedQuickCapture {
   const raw = rawInput.trim();
-  const dateMatch = LEADING_DATE_RE.exec(raw);
-  const datePrefix = (dateMatch?.[1] as RelativeDateToken | undefined) ?? null;
-  const withoutDate = datePrefix ? raw.slice(datePrefix.length).trimStart() : raw;
+  const { datePrefix, targetDate: parsedDate, cleaned: withoutDate } = extractDateFromText(raw, options);
 
   const timeMatch = TIME_TOKEN_RE.exec(withoutDate);
   const durH = withoutDate.match(/(?:^|\s)(\d+(?:\.\d+)?)\s*h(?=\s|$)/i);
@@ -223,7 +379,7 @@ export function parseQuickCapture(
   }
 
   const targetDate = datePrefix
-    ? (options?.todayDate ? shiftYmd(options.todayDate, RELATIVE_DATE_OFFSETS[datePrefix]) : null)
+    ? parsedDate
     : (options?.defaultDate ?? options?.todayDate ?? null);
 
   return {

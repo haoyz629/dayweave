@@ -13,15 +13,16 @@ const sampleSections = [
   { id: "tags", top: 372, bottom: 626 },
   { id: "timeline", top: 646, bottom: 930 },
   { id: "floating", top: 950, bottom: 1394 },
-  { id: "notifications", top: 1414, bottom: 1608 },
-  { id: "system", top: 1628, bottom: 1802 },
-  { id: "mcp", top: 1822, bottom: 2076 },
-  { id: "data", top: 2096, bottom: 2210 },
-  { id: "about", top: 2230, bottom: 2464 },
+  { id: "pomodoro", top: 1414, bottom: 1810 },
+  { id: "notifications", top: 1830, bottom: 2024 },
+  { id: "system", top: 2044, bottom: 2218 },
+  { id: "mcp", top: 2238, bottom: 2492 },
+  { id: "data", top: 2512, bottom: 2626 },
+  { id: "about", top: 2646, bottom: 2880 },
 ];
 
-test("resolveSettingsSection validates all 10 nodes and maps legacy schedule alias", () => {
-  assert.equal(SETTINGS_SECTION_ORDER.length, 10);
+test("resolveSettingsSection validates all 11 nodes and maps legacy schedule alias", () => {
+  assert.equal(SETTINGS_SECTION_ORDER.length, 11);
   for (const id of SETTINGS_SECTION_ORDER) {
     assert.equal(resolveSettingsSection(id), id);
   }
@@ -74,7 +75,7 @@ test("computeSectionTargetScrollTop aligns section top cleanly and detects botto
 
 test("computeActiveSettingsSection advances monotonically across full scroll range", () => {
   const clientHeight = 600;
-  const scrollHeight = 2528;
+  const scrollHeight = 2944;
   const alignOffset = 16;
 
   assert.equal(
@@ -112,7 +113,7 @@ test("computeActiveSettingsSection advances monotonically across full scroll ran
     }),
     "about",
   );
-  for (const id of ["appearance", "holidays", "tags", "timeline", "floating", "notifications", "system", "about"]) {
+  for (const id of ["appearance", "holidays", "tags", "timeline", "floating", "pomodoro", "notifications", "system", "about"]) {
     assert.ok(seen.has(id), `expected scroll-spy to visit section ${id}`);
   }
 });

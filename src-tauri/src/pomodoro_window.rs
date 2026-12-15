@@ -1,0 +1,1432 @@
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Mutex,
+};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow};
+
+use crate::{floating_window, pomodoro::PomodoroRuntime, AppState};
+
+pub const POMODORO_LABEL: &str = "pomodoro";
+
+const KEY_MINI: &str = "pomodoro.window.mini";
+const KEY_DOCK: &str = "pomodoro.window.dock";
+const KEY_POS_X: &str = "pomodoro.window.pos_x";
+const KEY_POS_Y: &str = "pomodoro.window.pos_y";
+const KEY_MINI_WIDTH: &str = "pomodoro.window.mini_width";
+const KEY_MINI_HEIGHT: &str = "pomodoro.window.mini_height";
+const KEY_MINI_CUSTOM: &str = "pomodoro.window.mini_custom";
+
+// 344px card. The docked side has no transparent margin.
+pub const EXPANDED_WIDTH: f64 = 368.0;
+pub const EXPANDED_DEFAULT_HEIGHT: f64 = 312.0;
+const EXPANDED_MIN_HEIGHT: f64 = 300.0;
+const EXPANDED_MAX_HEIGHT: f64 = 480.0;
+const DOCK_WIDTH: f64 = 124.0;
+const DOCK_HEIGHT: f64 = 84.0;
+const DOCK_SNAP: f64 = 16.0;
+const DOCK_RELEASE: f64 = 40.0;
+
+// Visual mini capsule + 12px transparent shadow/beam padding per side (24px total)
+const WINDOW_OUTER_PAD: f64 = 24.0;
+pub const MINI_MIN_WIDTH: f64 = 252.0; // auto-fit min (228 + 24)
+pub const MINI_DEFAULT_WIDTH: f64 = 280.0;
+pub const MINI_MAX_WIDTH: f64 = 384.0; // auto-fit max (360 + 24)
+pub const MINI_CUSTOM_MIN_CARD_WIDTH: f64 = 208.0;
+pub const MINI_CUSTOM_MAX_WIDTH: f64 = 544.0; // 520 + 24
+pub const MINI_MIN_HEIGHT: f64 = 66.0; // 42 + 24
+pub const MINI_HEIGHT: f64 = 74.0; // default 50 + 24
+pub const MINI_MAX_HEIGHT: f64 = 98.0; // 74 + 24
+
+const SIDEBAR_AVOID_GAP_LOGICAL: f64 = 12.0;
+const DODGE_ANIM_DURATION_MS: u64 = 170;
+const DODGE_ANIM_FRAME_MS: u64 = 12;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PomodoroWindowStateDto {
+    pub visible: bool,
+    pub mini: bool,
+    pub docked_edge: Option<DockEdge>,
+    pub dock_collapsed: bool,
+    pub always_on_top: bool,
+    pub avoid_sidebar: bool,
+    pub dodging: bool,
+    pub mini_width: f64,
+    pub mini_height: f64,
+    pub mini_custom_size: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DockEdge {
+    Left,
+    Right,
+}
+
+// Store a point on the chosen monitor, independent of the expanded card's size
+// and any temporary displacement caused by the task sidebar.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct DockPosition {
+    edge: DockEdge,
+    x: i32,
+    center_y: i32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DragSession {
+    start_cursor_x: i32,
+    start_cursor_y: i32,
+    start_win_x: i32,
+    start_win_y: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeEdge {
+    N,
+    S,
+    E,
+    W,
+    NW,
+    NE,
+    SW,
+    SE,
+}
+
+impl ResizeEdge {
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "n" => Some(Self::N),
+            "s" => Some(Self::S),
+            "e" => Some(Self::E),
+            "w" => Some(Self::W),
+            "nw" => Some(Self::NW),
+            "ne" => Some(Self::NE),
+            "sw" => Some(Self::SW),
+            "se" => Some(Self::SE),
+            _ => None,
+        }
+    }
+
+    fn has_n(self) -> bool {
+        matches!(self, Self::N | Self::NW | Self::NE)
+    }
+    fn has_s(self) -> bool {
+        matches!(self, Self::S | Self::SW | Self::SE)
+    }
+    fn has_w(self) -> bool {
+        matches!(self, Self::W | Self::NW | Self::SW)
+    }
+    fn has_e(self) -> bool {
+        matches!(self, Self::E | Self::NE | Self::SE)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ResizeSession {
+    edge: ResizeEdge,
+    start_cursor_x: i32,
+    start_cursor_y: i32,
+    start_x: i32,
+    start_y: i32,
+    start_w: i32,
+    start_h: i32,
+    scale: f64,
+    work_rect: (i32, i32, i32, i32),
+}
+
+pub struct PomodoroWindowRuntime {
+    create_lock: Mutex<()>,
+    drag_session: Mutex<Option<DragSession>>,
+    resize_session: Mutex<Option<ResizeSession>>,
+    drag_active: AtomicBool,
+    dock: Mutex<Option<DockPosition>>,
+    dock_collapsed: AtomicBool,
+    expanded_height: Mutex<f64>,
+    mini_width: Mutex<f64>,
+    mini_height: Mutex<f64>,
+    mini_custom_loaded: AtomicBool,
+    mini_custom_size: AtomicBool,
+    anchor_pos: Mutex<Option<(i32, i32)>>,
+    dodging: AtomicBool,
+    anim_gen: AtomicU64,
+}
+
+impl PomodoroWindowRuntime {
+    pub fn new() -> Self {
+        Self {
+            create_lock: Mutex::new(()),
+            drag_session: Mutex::new(None),
+            resize_session: Mutex::new(None),
+            drag_active: AtomicBool::new(false),
+            dock: Mutex::new(None),
+            dock_collapsed: AtomicBool::new(false),
+            expanded_height: Mutex::new(EXPANDED_DEFAULT_HEIGHT),
+            mini_width: Mutex::new(MINI_DEFAULT_WIDTH),
+            mini_height: Mutex::new(MINI_HEIGHT),
+            mini_custom_loaded: AtomicBool::new(false),
+            mini_custom_size: AtomicBool::new(false),
+            anchor_pos: Mutex::new(None),
+            dodging: AtomicBool::new(false),
+            anim_gen: AtomicU64::new(0),
+        }
+    }
+}
+
+fn read_setting(app: &AppHandle, key: &str) -> Option<String> {
+    app.try_state::<AppState>()?
+        .database
+        .lock()
+        .ok()?
+        .get_ui_setting(key)
+        .ok()
+        .flatten()
+}
+
+fn write_setting(app: &AppHandle, key: &str, value: &str) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut db = state.database.lock().map_err(|_| "数据库锁不可用".to_string())?;
+    db.set_ui_setting(key, value).map_err(|e| e.to_string())
+}
+
+fn read_saved_position(app: &AppHandle) -> Option<(i32, i32)> {
+    let x = read_setting(app, KEY_POS_X)?.parse::<i32>().ok()?;
+    let y = read_setting(app, KEY_POS_Y)?.parse::<i32>().ok()?;
+    Some((x, y))
+}
+
+fn save_anchor_position(app: &AppHandle, x: i32, y: i32) {
+    if let Some(rt) = app.try_state::<PomodoroWindowRuntime>() {
+        if let Ok(mut guard) = rt.anchor_pos.lock() {
+            *guard = Some((x, y));
+        }
+    }
+    let _ = write_setting(app, KEY_POS_X, &x.to_string());
+    let _ = write_setting(app, KEY_POS_Y, &y.to_string());
+}
+
+fn current_anchor_position(app: &AppHandle) -> Option<(i32, i32)> {
+    if let Some(rt) = app.try_state::<PomodoroWindowRuntime>() {
+        if let Ok(guard) = rt.anchor_pos.lock() {
+            if let Some(pos) = *guard {
+                return Some(pos);
+            }
+        }
+    }
+    read_saved_position(app)
+}
+
+fn read_mini(app: &AppHandle) -> bool {
+    current_dock(app).is_none() && read_setting(app, KEY_MINI).is_some_and(|v| v == "true")
+}
+
+fn current_dock(app: &AppHandle) -> Option<DockPosition> {
+    app.try_state::<PomodoroWindowRuntime>()?.dock.lock().ok().and_then(|g| *g)
+}
+
+fn dock_collapsed(app: &AppHandle) -> bool {
+    app.state::<PomodoroWindowRuntime>().dock_collapsed.load(Ordering::SeqCst)
+}
+
+fn read_prefs(app: &AppHandle) -> (bool, bool) {
+    app.try_state::<PomodoroRuntime>()
+        .map(|rt| rt.window_prefs())
+        .unwrap_or((true, true))
+}
+
+fn current_expanded_height(app: &AppHandle) -> f64 {
+    app.try_state::<PomodoroWindowRuntime>()
+        .and_then(|rt| rt.expanded_height.lock().ok().map(|h| *h))
+        .unwrap_or(EXPANDED_DEFAULT_HEIGHT)
+}
+
+pub fn min_mini_window_width_for_height(win_h_log: f64) -> f64 {
+    let card_h = (win_h_log - WINDOW_OUTER_PAD).clamp(42.0, 74.0);
+    let min_card_w = (216.0 * (card_h / 50.0)).round().max(MINI_CUSTOM_MIN_CARD_WIDTH);
+    min_card_w + WINDOW_OUTER_PAD
+}
+
+fn ensure_mini_size_loaded(app: &AppHandle) {
+    let Some(rt) = app.try_state::<PomodoroWindowRuntime>() else {
+        return;
+    };
+    if rt.mini_custom_loaded.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let custom = read_setting(app, KEY_MINI_CUSTOM).is_some_and(|v| v == "true");
+    rt.mini_custom_size.store(custom, Ordering::SeqCst);
+    if custom {
+        let saved_h = read_setting(app, KEY_MINI_HEIGHT)
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|h| h.clamp(MINI_MIN_HEIGHT, MINI_MAX_HEIGHT).round())
+            .unwrap_or(MINI_HEIGHT);
+        let min_w = min_mini_window_width_for_height(saved_h);
+        let saved_w = read_setting(app, KEY_MINI_WIDTH)
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|w| w.clamp(min_w, MINI_CUSTOM_MAX_WIDTH).round())
+            .unwrap_or(MINI_DEFAULT_WIDTH);
+        if let Ok(mut guard) = rt.mini_height.lock() {
+            *guard = saved_h;
+        }
+        if let Ok(mut guard) = rt.mini_width.lock() {
+            *guard = saved_w;
+        }
+    }
+}
+
+fn is_mini_custom_size(app: &AppHandle) -> bool {
+    ensure_mini_size_loaded(app);
+    app.try_state::<PomodoroWindowRuntime>()
+        .is_some_and(|rt| rt.mini_custom_size.load(Ordering::Relaxed))
+}
+
+fn current_mini_width(app: &AppHandle) -> f64 {
+    ensure_mini_size_loaded(app);
+    app.try_state::<PomodoroWindowRuntime>()
+        .and_then(|rt| rt.mini_width.lock().ok().map(|w| *w))
+        .unwrap_or(MINI_DEFAULT_WIDTH)
+}
+
+fn current_mini_height(app: &AppHandle) -> f64 {
+    ensure_mini_size_loaded(app);
+    app.try_state::<PomodoroWindowRuntime>()
+        .and_then(|rt| rt.mini_height.lock().ok().map(|h| *h))
+        .unwrap_or(MINI_HEIGHT)
+}
+
+fn logical_size_for_mode(app: &AppHandle, mini: bool) -> (f64, f64) {
+    if current_dock(app).is_some() {
+        if dock_collapsed(app) {
+            (DOCK_WIDTH, DOCK_HEIGHT)
+        } else {
+            (EXPANDED_WIDTH - WINDOW_OUTER_PAD / 2.0, current_expanded_height(app))
+        }
+    } else if mini {
+        (current_mini_width(app), current_mini_height(app))
+    } else {
+        (EXPANDED_WIDTH, current_expanded_height(app))
+    }
+}
+
+pub fn read_state(app: &AppHandle) -> PomodoroWindowStateDto {
+    let (always_on_top, avoid_sidebar) = read_prefs(app);
+    let visible = app
+        .get_webview_window(POMODORO_LABEL)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    let dodging = app
+        .try_state::<PomodoroWindowRuntime>()
+        .is_some_and(|rt| rt.dodging.load(Ordering::Relaxed));
+    PomodoroWindowStateDto {
+        visible,
+        mini: read_mini(app),
+        docked_edge: current_dock(app).map(|d| d.edge),
+        dock_collapsed: dock_collapsed(app),
+        always_on_top,
+        avoid_sidebar,
+        dodging,
+        mini_width: current_mini_width(app),
+        mini_height: current_mini_height(app),
+        mini_custom_size: is_mini_custom_size(app),
+    }
+}
+
+fn emit_state(app: &AppHandle) {
+    let state = read_state(app);
+    let _ = app.emit("pomodoro-window-state-updated", &state);
+}
+
+fn dock_edge_at(
+    x: i32,
+    width: i32,
+    work: (i32, i32, i32, i32),
+    scale: f64,
+    previous: Option<DockEdge>,
+) -> Option<DockEdge> {
+    let left = x - work.0;
+    let right = work.2 - (x + width);
+    let edge = if left < right { DockEdge::Left } else { DockEdge::Right };
+    let threshold = if previous == Some(edge) { DOCK_RELEASE } else { DOCK_SNAP };
+    (left.min(right) <= (threshold * scale).round() as i32).then_some(edge)
+}
+
+impl DockPosition {
+    fn origin(self, w: i32, h: i32, work: (i32, i32, i32, i32)) -> (i32, i32) {
+        let x = match self.edge {
+            DockEdge::Left => work.0,
+            DockEdge::Right => (work.2 - w).max(work.0),
+        };
+        let y = (self.center_y - h / 2).clamp(work.1, (work.3 - h).max(work.1));
+        (x, y)
+    }
+}
+
+/// Pure geometry: compute default top-center initial position inside `work_rect`,
+/// shifting away if an expanded sidebar overlaps it.
+pub fn compute_default_pos(
+    w: i32,
+    h: i32,
+    work_rect: (i32, i32, i32, i32),
+    sidebar_rect: Option<(i32, i32, i32, i32)>,
+    gap_px: i32,
+) -> (i32, i32) {
+    let (wl, wt, wr, wb) = work_rect;
+    let margin_y = gap_px.max(18);
+    let base_x = wl + ((wr - wl - w).max(0)) / 2;
+    let base_y = (wt + margin_y).min((wb - h - 8).max(wt));
+    let (x, y, _) = compute_avoidance_pos(base_x, base_y, w, h, work_rect, sidebar_rect, true, gap_px);
+    (x, y)
+}
+
+/// Pure geometry: given the user's resting anchor `(anchor_x, anchor_y)` and current size `(w, h)`,
+/// shift horizontally out of `sidebar_rect` when overlapping and `avoid_sidebar` is true.
+/// Returns `(effective_x, effective_y, is_dodging)`.
+pub fn compute_avoidance_pos(
+    anchor_x: i32,
+    anchor_y: i32,
+    w: i32,
+    h: i32,
+    work_rect: (i32, i32, i32, i32),
+    sidebar_rect: Option<(i32, i32, i32, i32)>,
+    avoid_sidebar: bool,
+    gap_px: i32,
+) -> (i32, i32, bool) {
+    let (wl, wt, wr, wb) = work_rect;
+    let max_x = (wr - w).max(wl);
+    let max_y = (wb - h).max(wt);
+    let x = anchor_x.clamp(wl, max_x);
+    let y = anchor_y.clamp(wt, max_y);
+
+    if !avoid_sidebar {
+        return (x, y, false);
+    }
+    let Some((sl, st, sr, sb)) = sidebar_rect else {
+        return (x, y, false);
+    };
+
+    // Only dodge if on the same horizontal/vertical neighborhood (overlapping with gap).
+    let overlaps_y = y + h > st && y < sb;
+    let overlaps_x = x + w > sl - gap_px && x < sr + gap_px;
+    if !(overlaps_x && overlaps_y) {
+        return (x, y, false);
+    }
+
+    let work_mid = wl + (wr - wl) / 2;
+    let sb_mid = sl + (sr - sl) / 2;
+
+    // Prefer moving to the open side opposite the sidebar's dock half.
+    let left_candidate = sl - gap_px - w;
+    let right_candidate = sr + gap_px;
+
+    let shifted_x = if sb_mid >= work_mid {
+        if left_candidate >= wl {
+            left_candidate
+        } else if right_candidate + w <= wr {
+            right_candidate
+        } else {
+            left_candidate.clamp(wl, max_x)
+        }
+    } else if right_candidate + w <= wr {
+        right_candidate
+    } else if left_candidate >= wl {
+        left_candidate
+    } else {
+        right_candidate.clamp(wl, max_x)
+    };
+
+    (shifted_x, y, shifted_x != x)
+}
+
+/// Pure geometry: when switching between mini pill and expanded card, keep the right edge
+/// anchored if the window sits on the right half (or near a right-side sidebar) so expanding
+/// grows leftward and never punches into the sidebar or off-screen.
+pub fn compute_resize_anchor_pos(
+    cur_x: i32,
+    cur_y: i32,
+    prev_w: i32,
+    next_w: i32,
+    next_h: i32,
+    work_rect: (i32, i32, i32, i32),
+) -> (i32, i32) {
+    let (wl, wt, wr, wb) = work_rect;
+    let work_mid = wl + (wr - wl) / 2;
+    let cur_mid = cur_x + prev_w / 2;
+    let raw_x = if cur_mid >= work_mid {
+        cur_x + prev_w - next_w
+    } else {
+        cur_x
+    };
+    let max_x = (wr - next_w).max(wl);
+    let max_y = (wb - next_h).max(wt);
+    (raw_x.clamp(wl, max_x), cur_y.clamp(wt, max_y))
+}
+
+fn active_probe_point(app: &AppHandle) -> (i32, i32) {
+    if let Some((ax, ay)) = current_anchor_position(app) {
+        if floating_window::win_is_point_on_any_monitor(ax, ay) {
+            return (ax, ay);
+        }
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        if main_win.is_visible().unwrap_or(false) {
+            if let (Ok(pos), Ok(size)) = (main_win.outer_position(), main_win.outer_size()) {
+                return (pos.x + size.width as i32 / 2, pos.y + size.height as i32 / 2);
+            }
+        }
+    }
+    if let Some((cx, cy)) = floating_window::win_get_cursor_pos() {
+        return (cx, cy);
+    }
+    (120, 120)
+}
+
+fn animate_window_to(app: &AppHandle, win: &WebviewWindow, target_x: i32, target_y: i32) {
+    let rt = app.state::<PomodoroWindowRuntime>();
+    let gen = rt.anim_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let Ok(cur) = win.outer_position() else {
+        let _ = win.set_position(PhysicalPosition::new(target_x, target_y));
+        return;
+    };
+    if (cur.x - target_x).abs() <= 2 && (cur.y - target_y).abs() <= 2 {
+        let _ = win.set_position(PhysicalPosition::new(target_x, target_y));
+        return;
+    }
+
+    let app_clone = app.clone();
+    let start_x = cur.x as f64;
+    let start_y = cur.y as f64;
+    let dx = target_x as f64 - start_x;
+    let dy = target_y as f64 - start_y;
+
+    std::thread::spawn(move || {
+        let steps = (DODGE_ANIM_DURATION_MS / DODGE_ANIM_FRAME_MS).max(1);
+        for step in 1..=steps {
+            if let Some(rt) = app_clone.try_state::<PomodoroWindowRuntime>() {
+                if rt.anim_gen.load(Ordering::SeqCst) != gen || rt.drag_active.load(Ordering::SeqCst) {
+                    return;
+                }
+            } else {
+                return;
+            }
+            let t = step as f64 / steps as f64;
+            let eased = 1.0 - (1.0 - t).powi(3);
+            let x = (start_x + dx * eased).round() as i32;
+            let y = (start_y + dy * eased).round() as i32;
+            if let Some(w) = app_clone.get_webview_window(POMODORO_LABEL) {
+                let _ = w.set_position(PhysicalPosition::new(x, y));
+            } else {
+                return;
+            }
+            if step < steps {
+                std::thread::sleep(Duration::from_millis(DODGE_ANIM_FRAME_MS));
+            }
+        }
+    });
+}
+
+fn ensure_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    if let Some(existing) = app.get_webview_window(POMODORO_LABEL) {
+        return Ok(existing);
+    }
+
+    let rt = app.state::<PomodoroWindowRuntime>();
+    let _guard = rt
+        .create_lock
+        .lock()
+        .map_err(|_| "番茄浮窗创建锁不可用".to_string())?;
+    if let Some(existing) = app.get_webview_window(POMODORO_LABEL) {
+        return Ok(existing);
+    }
+
+    let dock = read_setting(app, KEY_DOCK)
+        .and_then(|value| serde_json::from_str::<DockPosition>(&value).ok())
+        .filter(|d| floating_window::win_is_point_on_any_monitor(d.x, d.center_y));
+    if let Ok(mut saved) = rt.dock.lock() {
+        *saved = dock;
+    }
+    let pinned = read_setting(app, "pomodoro.keep_docked_visible").is_some_and(|s| s == "true");
+    rt.dock_collapsed.store(dock.is_some() && !pinned, Ordering::SeqCst);
+    let mini = read_mini(app);
+    let (always_on_top, avoid_sidebar) = read_prefs(app);
+    let (w_log, h_log) = logical_size_for_mode(app, mini);
+
+    let window = tauri::WebviewWindowBuilder::new(
+        app,
+        POMODORO_LABEL,
+        WebviewUrl::App("index.html?window=pomodoro".into()),
+    )
+    .title("今序 · 番茄专注")
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .skip_taskbar(true)
+    .resizable(false)
+    .inner_size(w_log, h_log)
+    .always_on_top(always_on_top)
+    .visible(false)
+    .focused(false)
+    .initialization_script(concat!(
+        "window.__DAYWEAVE_POMODORO_WINDOW__ = true;\n",
+        "window.addEventListener('contextmenu', function (e) { e.preventDefault(); }, true);"
+    ))
+    .build()
+    .map_err(|e| format!("创建独立番茄浮窗失败：{e}"))?;
+
+    let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+
+    if let Some(dock) = dock {
+        let work = floating_window::win_monitor_work_rect(dock.x, dock.center_y);
+        let scale = window.scale_factor().unwrap_or(1.0);
+        let (x, y) = dock.origin((w_log * scale).round() as i32, (h_log * scale).round() as i32, work);
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+        return Ok(window);
+    }
+
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let w_phys = (w_log * scale).round() as i32;
+    let h_phys = (h_log * scale).round() as i32;
+    let gap_px = (SIDEBAR_AVOID_GAP_LOGICAL * scale).round() as i32;
+
+    let probe = active_probe_point(app);
+    let work_rect = floating_window::win_monitor_work_rect(probe.0, probe.1);
+    let sidebar_rect = floating_window::active_sidebar_rect(app);
+
+    let (anchor_x, anchor_y) = match current_anchor_position(app) {
+        Some((ax, ay)) if floating_window::win_is_point_on_any_monitor(ax, ay) => {
+            floating_window::win_clamp_to_work_area(ax, ay, w_phys, h_phys)
+        }
+        _ => compute_default_pos(w_phys, h_phys, work_rect, sidebar_rect, gap_px),
+    };
+    save_anchor_position(app, anchor_x, anchor_y);
+
+    let (eff_x, eff_y, dodging) = compute_avoidance_pos(
+        anchor_x,
+        anchor_y,
+        w_phys,
+        h_phys,
+        work_rect,
+        sidebar_rect,
+        avoid_sidebar,
+        gap_px,
+    );
+    rt.dodging.store(dodging, Ordering::SeqCst);
+    let _ = window.set_position(PhysicalPosition::new(eff_x, eff_y));
+    Ok(window)
+}
+
+pub fn open_window(app: &AppHandle, expand_if_mini: bool) -> Result<PomodoroWindowStateDto, String> {
+    if expand_if_mini && read_mini(app) {
+        let _ = write_setting(app, KEY_MINI, "false");
+    }
+    let win = ensure_window(app)?;
+    if expand_if_mini {
+        app.state::<PomodoroWindowRuntime>().dock_collapsed.store(false, Ordering::SeqCst);
+    }
+    let mini = read_mini(app);
+    let (w_log, h_log) = logical_size_for_mode(app, mini);
+    let _ = win.set_size(LogicalSize::new(w_log, h_log));
+    sync_sidebar_avoidance_internal(app, false);
+    let _ = win.unminimize();
+    let _ = win.show();
+    let (always_on_top, _) = read_prefs(app);
+    let _ = win.set_always_on_top(always_on_top);
+    let _ = win.set_focus();
+    let state = read_state(app);
+    emit_state(app);
+    Ok(state)
+}
+
+pub fn close_window(app: &AppHandle) -> Result<PomodoroWindowStateDto, String> {
+    if let Some(rt) = app.try_state::<PomodoroWindowRuntime>() {
+        rt.anim_gen.fetch_add(1, Ordering::SeqCst);
+        rt.dodging.store(false, Ordering::SeqCst);
+    }
+    if let Some(win) = app.get_webview_window(POMODORO_LABEL) {
+        let _ = win.hide();
+    }
+    let state = read_state(app);
+    emit_state(app);
+    Ok(state)
+}
+
+pub fn toggle_window(app: &AppHandle) -> Result<PomodoroWindowStateDto, String> {
+    let is_visible = app
+        .get_webview_window(POMODORO_LABEL)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    if is_visible {
+        close_window(app)
+    } else {
+        open_window(app, false)
+    }
+}
+
+/// Reveal the final countdown without taking keyboard focus.
+pub fn reveal_for_ending(app: &AppHandle) {
+    reveal_timer(app, false, false);
+}
+
+pub fn show_phase_notice(app: &AppHandle, waiting_for_user: bool) -> bool {
+    reveal_timer(app, true, waiting_for_user)
+}
+
+fn reveal_timer(app: &AppHandle, completed: bool, waiting_for_user: bool) -> bool {
+    let Ok(win) = ensure_window(app) else {
+        return false;
+    };
+    let (always_on_top, _) = read_prefs(app);
+    let _ = win.set_always_on_top(always_on_top);
+    let rt = app.state::<PomodoroWindowRuntime>();
+    if completed && !rt.drag_active.load(Ordering::SeqCst) {
+        rt.dock_collapsed.store(false, Ordering::SeqCst);
+    }
+    sync_sidebar_avoidance_internal(app, false);
+    floating_window::win_raise_no_activate(&win, always_on_top);
+    if waiting_for_user {
+        if let Some(main) = app.get_webview_window("main").filter(|w| w.is_visible().unwrap_or(false)) {
+            floating_window::win_flash_taskbar(&main, 1);
+        }
+    }
+    emit_state(app);
+    win.is_visible().unwrap_or(false)
+}
+
+pub fn set_mini(app: &AppHandle, mini: bool) -> Result<PomodoroWindowStateDto, String> {
+    if current_dock(app).is_some() {
+        return set_dock_collapsed(app, mini);
+    }
+    let prev_mini = read_mini(app);
+    write_setting(app, KEY_MINI, if mini { "true" } else { "false" })?;
+    if let Some(win) = app.get_webview_window(POMODORO_LABEL) {
+        let scale = win.scale_factor().unwrap_or(1.0);
+        let (prev_w_log, _) = logical_size_for_mode(app, prev_mini);
+        let (next_w_log, next_h_log) = logical_size_for_mode(app, mini);
+        let prev_w_phys = (prev_w_log * scale).round() as i32;
+        let next_w_phys = (next_w_log * scale).round() as i32;
+        let next_h_phys = (next_h_log * scale).round() as i32;
+
+        if let Some((ax, ay)) = current_anchor_position(app).or_else(|| {
+            win.outer_position().ok().map(|p| (p.x, p.y))
+        }) {
+            let work_rect = floating_window::win_monitor_work_rect(ax + prev_w_phys / 2, ay + 20);
+            let (next_ax, next_ay) =
+                compute_resize_anchor_pos(ax, ay, prev_w_phys, next_w_phys, next_h_phys, work_rect);
+            save_anchor_position(app, next_ax, next_ay);
+        }
+
+        let _ = win.set_size(LogicalSize::new(next_w_log, next_h_log));
+        sync_sidebar_avoidance_internal(app, false);
+    }
+    let state = read_state(app);
+    emit_state(app);
+    Ok(state)
+}
+
+pub fn set_expanded_height(app: &AppHandle, height: f64) -> Result<(), String> {
+    let clamped = height.clamp(EXPANDED_MIN_HEIGHT, EXPANDED_MAX_HEIGHT).round();
+    if let Some(rt) = app.try_state::<PomodoroWindowRuntime>() {
+        if let Ok(mut guard) = rt.expanded_height.lock() {
+            if (*guard - clamped).abs() < 1.0 {
+                return Ok(());
+            }
+            *guard = clamped;
+        }
+    }
+    if !read_mini(app) {
+        if let Some(win) = app.get_webview_window(POMODORO_LABEL) {
+            if current_dock(app).is_none() {
+                let _ = win.set_size(LogicalSize::new(EXPANDED_WIDTH, clamped));
+            }
+            sync_sidebar_avoidance_internal(app, false);
+        }
+    }
+    Ok(())
+}
+
+pub fn set_mini_width(app: &AppHandle, width: f64) -> Result<(), String> {
+    // Respect manual user edge-resize dimensions; auto title-fit only applies in auto mode.
+    if is_mini_custom_size(app) {
+        return Ok(());
+    }
+    let clamped = width.clamp(MINI_MIN_WIDTH, MINI_MAX_WIDTH).round();
+    let prev_width = if let Some(rt) = app.try_state::<PomodoroWindowRuntime>() {
+        if let Ok(mut guard) = rt.mini_width.lock() {
+            let prev = *guard;
+            if (prev - clamped).abs() < 1.0 {
+                return Ok(());
+            }
+            *guard = clamped;
+            prev
+        } else {
+            MINI_DEFAULT_WIDTH
+        }
+    } else {
+        MINI_DEFAULT_WIDTH
+    };
+
+    if read_mini(app) {
+        if let Some(win) = app.get_webview_window(POMODORO_LABEL) {
+            let scale = win.scale_factor().unwrap_or(1.0);
+            let cur_h = current_mini_height(app);
+            let prev_w_phys = (prev_width * scale).round() as i32;
+            let next_w_phys = (clamped * scale).round() as i32;
+            let h_phys = (cur_h * scale).round() as i32;
+
+            if let Some((ax, ay)) = current_anchor_position(app).or_else(|| {
+                win.outer_position().ok().map(|p| (p.x, p.y))
+            }) {
+                let work_rect = floating_window::win_monitor_work_rect(ax + prev_w_phys / 2, ay + h_phys / 2);
+                let (next_ax, next_ay) =
+                    compute_resize_anchor_pos(ax, ay, prev_w_phys, next_w_phys, h_phys, work_rect);
+                save_anchor_position(app, next_ax, next_ay);
+            }
+
+            let _ = win.set_size(LogicalSize::new(clamped, cur_h));
+            sync_sidebar_avoidance_internal(app, false);
+        }
+    }
+    Ok(())
+}
+
+/// Pure geometry for 8-edge/corner capsule resize in physical pixels:
+/// anchors the opposite edge (right when dragging W, bottom when dragging N),
+/// enforces height-proportional minimum width so controls never crush, and clamps inside `work_rect`.
+pub fn compute_edge_resize_rect(
+    edge: ResizeEdge,
+    start_x: i32,
+    start_y: i32,
+    start_w: i32,
+    start_h: i32,
+    dx: i32,
+    dy: i32,
+    scale: f64,
+    work_rect: (i32, i32, i32, i32),
+) -> (i32, i32, i32, i32) {
+    let (wx0, wy0, wx1, wy1) = work_rect;
+    let right = start_x + start_w;
+    let bottom = start_y + start_h;
+
+    let min_h = (MINI_MIN_HEIGHT * scale).round() as i32;
+    let max_h = (MINI_MAX_HEIGHT * scale).round() as i32;
+    let max_w = (MINI_CUSTOM_MAX_WIDTH * scale).round() as i32;
+
+    let (ny, nh) = if edge.has_s() {
+        let bound_h = (wy1 - start_y).min(max_h).max(min_h);
+        let h = (start_h + dy).clamp(min_h, bound_h);
+        (start_y, h)
+    } else if edge.has_n() {
+        let bound_h = (bottom - wy0).min(max_h).max(min_h);
+        let h = (start_h - dy).clamp(min_h, bound_h);
+        (bottom - h, h)
+    } else {
+        (start_y, start_h.clamp(min_h, max_h))
+    };
+
+    let next_h_log = (nh as f64) / scale.max(0.5);
+    let min_w = (min_mini_window_width_for_height(next_h_log) * scale).round() as i32;
+
+    let (nx, nw) = if edge.has_e() {
+        let bound_w = (wx1 - start_x).min(max_w).max(min_w);
+        let w = (start_w + dx).clamp(min_w, bound_w);
+        (start_x, w)
+    } else if edge.has_w() {
+        let bound_w = (right - wx0).min(max_w).max(min_w);
+        let w = (start_w - dx).clamp(min_w, bound_w);
+        (right - w, w)
+    } else if start_w < min_w {
+        let w = min_w.min((wx1 - wx0).max(min_w));
+        let center_x = start_x + start_w / 2;
+        let x = if center_x > (wx0 + wx1) / 2 {
+            (right - w).max(wx0)
+        } else {
+            start_x.min((wx1 - w).max(wx0))
+        };
+        (x, w)
+    } else {
+        (start_x, start_w)
+    };
+
+    let clamped_x = nx.clamp(wx0, (wx1 - nw).max(wx0));
+    let clamped_y = ny.clamp(wy0, (wy1 - nh).max(wy0));
+    (clamped_x, clamped_y, nw, nh)
+}
+
+pub fn begin_mini_resize(app: &AppHandle, edge_str: &str) -> Result<(), String> {
+    if !read_mini(app) {
+        return Ok(());
+    }
+    let Some(edge) = ResizeEdge::parse(edge_str) else {
+        return Err("无效的缩放方向".into());
+    };
+    let Some(win) = app.get_webview_window(POMODORO_LABEL) else {
+        return Ok(());
+    };
+    let Some((cx, cy)) = floating_window::win_get_cursor_pos() else {
+        return Ok(());
+    };
+    let pos = win.outer_position().map_err(|e| e.to_string())?;
+    let size = win.outer_size().map_err(|e| e.to_string())?;
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let work_rect = floating_window::win_monitor_work_rect(
+        pos.x + (size.width as i32) / 2,
+        pos.y + (size.height as i32) / 2,
+    );
+
+    let rt = app.state::<PomodoroWindowRuntime>();
+    rt.anim_gen.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut guard) = rt.resize_session.lock() {
+        *guard = Some(ResizeSession {
+            edge,
+            start_cursor_x: cx,
+            start_cursor_y: cy,
+            start_x: pos.x,
+            start_y: pos.y,
+            start_w: size.width as i32,
+            start_h: size.height as i32,
+            scale,
+            work_rect,
+        });
+        rt.drag_active.store(true, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+pub fn update_mini_resize(app: &AppHandle) -> Result<(), String> {
+    let rt = app.state::<PomodoroWindowRuntime>();
+    let session = rt.resize_session.lock().ok().and_then(|g| *g);
+    let Some(s) = session else {
+        return Ok(());
+    };
+    let Some(win) = app.get_webview_window(POMODORO_LABEL) else {
+        return Ok(());
+    };
+    let Some((cx, cy)) = floating_window::win_get_cursor_pos() else {
+        return Ok(());
+    };
+    let (nx, ny, nw, nh) = compute_edge_resize_rect(
+        s.edge,
+        s.start_x,
+        s.start_y,
+        s.start_w,
+        s.start_h,
+        cx - s.start_cursor_x,
+        cy - s.start_cursor_y,
+        s.scale,
+        s.work_rect,
+    );
+    floating_window::win_set_rect_direct(&win, nx, ny, nw, nh);
+    Ok(())
+}
+
+pub fn end_mini_resize(app: &AppHandle) -> Result<PomodoroWindowStateDto, String> {
+    let rt = app.state::<PomodoroWindowRuntime>();
+    let session = rt.resize_session.lock().ok().and_then(|mut g| g.take());
+    rt.drag_active.store(false, Ordering::SeqCst);
+    if let Some(s) = session {
+        if let Some(win) = app.get_webview_window(POMODORO_LABEL) {
+            if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
+                let scale = s.scale.max(0.5);
+                let h_log = ((size.height as f64) / scale).clamp(MINI_MIN_HEIGHT, MINI_MAX_HEIGHT).round();
+                let min_w_log = min_mini_window_width_for_height(h_log);
+                let w_log = ((size.width as f64) / scale).clamp(min_w_log, MINI_CUSTOM_MAX_WIDTH).round();
+
+                if let Ok(mut g) = rt.mini_width.lock() {
+                    *g = w_log;
+                }
+                if let Ok(mut g) = rt.mini_height.lock() {
+                    *g = h_log;
+                }
+                rt.mini_custom_loaded.store(true, Ordering::SeqCst);
+                rt.mini_custom_size.store(true, Ordering::SeqCst);
+                let _ = write_setting(app, KEY_MINI_CUSTOM, "true");
+                let _ = write_setting(app, KEY_MINI_WIDTH, &w_log.to_string());
+                let _ = write_setting(app, KEY_MINI_HEIGHT, &h_log.to_string());
+
+                let (cx, cy) = floating_window::win_clamp_to_work_area(
+                    pos.x,
+                    pos.y,
+                    size.width as i32,
+                    size.height as i32,
+                );
+                save_anchor_position(app, cx, cy);
+            }
+        }
+        sync_sidebar_avoidance_internal(app, true);
+    }
+    let state = read_state(app);
+    emit_state(app);
+    Ok(state)
+}
+
+pub fn reset_mini_size(app: &AppHandle) -> Result<PomodoroWindowStateDto, String> {
+    let rt = app.state::<PomodoroWindowRuntime>();
+    rt.mini_custom_loaded.store(true, Ordering::SeqCst);
+    rt.mini_custom_size.store(false, Ordering::SeqCst);
+    let prev_w = current_mini_width(app);
+    if let Ok(mut g) = rt.mini_height.lock() {
+        *g = MINI_HEIGHT;
+    }
+    if let Ok(mut g) = rt.mini_width.lock() {
+        *g = MINI_DEFAULT_WIDTH;
+    }
+    let _ = write_setting(app, KEY_MINI_CUSTOM, "false");
+    let _ = write_setting(app, KEY_MINI_HEIGHT, &MINI_HEIGHT.to_string());
+    let _ = write_setting(app, KEY_MINI_WIDTH, &MINI_DEFAULT_WIDTH.to_string());
+
+    if read_mini(app) {
+        if let Some(win) = app.get_webview_window(POMODORO_LABEL) {
+            let scale = win.scale_factor().unwrap_or(1.0);
+            let prev_w_phys = (prev_w * scale).round() as i32;
+            let next_w_phys = (MINI_DEFAULT_WIDTH * scale).round() as i32;
+            let h_phys = (MINI_HEIGHT * scale).round() as i32;
+            if let Some((ax, ay)) = current_anchor_position(app).or_else(|| {
+                win.outer_position().ok().map(|p| (p.x, p.y))
+            }) {
+                let work_rect = floating_window::win_monitor_work_rect(ax + prev_w_phys / 2, ay + h_phys / 2);
+                let (next_ax, next_ay) =
+                    compute_resize_anchor_pos(ax, ay, prev_w_phys, next_w_phys, h_phys, work_rect);
+                save_anchor_position(app, next_ax, next_ay);
+            }
+            let _ = win.set_size(LogicalSize::new(MINI_DEFAULT_WIDTH, MINI_HEIGHT));
+            sync_sidebar_avoidance_internal(app, false);
+        }
+    }
+    let state = read_state(app);
+    emit_state(app);
+    Ok(state)
+}
+
+pub fn apply_settings(app: &AppHandle, always_on_top: bool, _avoid_sidebar: bool) {
+    if let Some(win) = app.get_webview_window(POMODORO_LABEL) {
+        let _ = win.set_always_on_top(always_on_top);
+    }
+    sync_sidebar_avoidance_internal(app, true);
+    emit_state(app);
+}
+
+pub fn sync_sidebar_avoidance(app: &AppHandle) {
+    sync_sidebar_avoidance_internal(app, true);
+}
+
+fn set_dock_collapsed(app: &AppHandle, collapsed: bool) -> Result<PomodoroWindowStateDto, String> {
+    let rt = app.state::<PomodoroWindowRuntime>();
+    if current_dock(app).is_some() && !rt.drag_active.load(Ordering::SeqCst)
+        && rt.dock_collapsed.swap(collapsed, Ordering::SeqCst) != collapsed
+    {
+        sync_sidebar_avoidance_internal(app, false);
+        emit_state(app);
+    }
+    Ok(read_state(app))
+}
+
+fn sync_sidebar_avoidance_internal(app: &AppHandle, animate: bool) {
+    let Some(rt) = app.try_state::<PomodoroWindowRuntime>() else {
+        return;
+    };
+    if rt.drag_active.load(Ordering::SeqCst) {
+        return;
+    }
+    let Some(win) = app.get_webview_window(POMODORO_LABEL) else {
+        return;
+    };
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let mini = read_mini(app);
+    let (w_log, h_log) = logical_size_for_mode(app, mini);
+    let w_phys = (w_log * scale).round() as i32;
+    let h_phys = (h_log * scale).round() as i32;
+    let gap_px = (SIDEBAR_AVOID_GAP_LOGICAL * scale).round() as i32;
+
+    let dock = current_dock(app);
+    let ((anchor_x, anchor_y), work_rect) = if let Some(dock) = dock {
+        let work = floating_window::win_monitor_work_rect(dock.x, dock.center_y);
+        (dock.origin(w_phys, h_phys, work), work)
+    } else {
+        let Some((x, y)) = current_anchor_position(app).or_else(|| {
+            win.outer_position().ok().map(|p| (p.x, p.y))
+        }) else {
+            return;
+        };
+        ((x, y), floating_window::win_monitor_work_rect(x + w_phys / 2, y + h_phys / 2))
+    };
+
+    let (_, avoid_sidebar) = read_prefs(app);
+    let sidebar_rect = floating_window::active_sidebar_rect(app);
+    let (eff_x, eff_y, dodging) = compute_avoidance_pos(
+        anchor_x,
+        anchor_y,
+        w_phys,
+        h_phys,
+        work_rect,
+        sidebar_rect,
+        avoid_sidebar,
+        gap_px,
+    );
+
+    let prev_dodging = rt.dodging.swap(dodging, Ordering::SeqCst);
+    let moved = win
+        .outer_position()
+        .ok()
+        .is_none_or(|p| (p.x - eff_x).abs() > 1 || (p.y - eff_y).abs() > 1);
+    if dock.is_some() && (!animate || win.outer_size().is_ok_and(|s| {
+        (s.width as i32, s.height as i32) != (w_phys, h_phys)
+    })) {
+        // Change the native hit area and position together. A collapsed tab must
+        // never leave a card-sized transparent window over the user's desktop.
+        rt.anim_gen.fetch_add(1, Ordering::SeqCst);
+        floating_window::win_set_rect_direct(&win, eff_x, eff_y, w_phys, h_phys);
+    } else if moved {
+        if animate && win.is_visible().unwrap_or(false) {
+            animate_window_to(app, &win, eff_x, eff_y);
+        } else {
+            rt.anim_gen.fetch_add(1, Ordering::SeqCst);
+            let _ = win.set_position(PhysicalPosition::new(eff_x, eff_y));
+        }
+    }
+    if prev_dodging != dodging {
+        emit_state(app);
+    }
+}
+
+pub fn begin_drag(app: &AppHandle) -> Result<(), String> {
+    let Some(win) = app.get_webview_window(POMODORO_LABEL) else {
+        return Ok(());
+    };
+    let Some((cx, cy)) = floating_window::win_get_cursor_pos() else {
+        return Ok(());
+    };
+    let rt = app.state::<PomodoroWindowRuntime>();
+    rt.anim_gen.fetch_add(1, Ordering::SeqCst);
+    let pos = win.outer_position().map_err(|e| e.to_string())?;
+    if let Ok(mut guard) = rt.drag_session.lock() {
+        *guard = Some(DragSession {
+            start_cursor_x: cx,
+            start_cursor_y: cy,
+            start_win_x: pos.x,
+            start_win_y: pos.y,
+        });
+        rt.drag_active.store(true, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+pub fn update_drag(app: &AppHandle) -> Result<(), String> {
+    let rt = app.state::<PomodoroWindowRuntime>();
+    let session = rt.drag_session.lock().ok().and_then(|g| *g);
+    let Some(session) = session else {
+        return Ok(());
+    };
+    let Some(win) = app.get_webview_window(POMODORO_LABEL) else {
+        return Ok(());
+    };
+    let Some((cx, cy)) = floating_window::win_get_cursor_pos() else {
+        return Ok(());
+    };
+    let dx = cx - session.start_cursor_x;
+    let mut next_x = session.start_win_x + dx;
+    let next_y = session.start_win_y + (cy - session.start_cursor_y);
+    if let Some(dock) = current_dock(app) {
+        let release = (DOCK_RELEASE * win.scale_factor().unwrap_or(1.0)).round() as i32;
+        let inward = if dock.edge == DockEdge::Left { dx } else { -dx };
+        if inward <= release && floating_window::win_monitor_work_rect(cx, cy)
+            == floating_window::win_monitor_work_rect(dock.x, dock.center_y)
+        {
+            next_x = session.start_win_x;
+        }
+    }
+    floating_window::win_move_direct(&win, next_x, next_y);
+    Ok(())
+}
+
+pub fn end_drag(app: &AppHandle) -> Result<(), String> {
+    let rt = app.state::<PomodoroWindowRuntime>();
+    let session = rt.drag_session.lock().ok().and_then(|mut g| g.take());
+    rt.drag_active.store(false, Ordering::SeqCst);
+    let (Some(s), Some(win), Some((cx, cy))) = (
+        session,
+        app.get_webview_window(POMODORO_LABEL),
+        floating_window::win_get_cursor_pos(),
+    ) else {
+        return Ok(());
+    };
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let (dx, dy) = (cx - s.start_cursor_x, cy - s.start_cursor_y);
+    if dx.abs().max(dy.abs()) <= (3.0 * scale).round() as i32 {
+        sync_sidebar_avoidance_internal(app, false);
+        return Ok(());
+    }
+    let size = win.outer_size().map_err(|e| e.to_string())?;
+    let (w, h) = (size.width as i32, size.height as i32);
+    let work = floating_window::win_monitor_work_rect(cx, cy);
+    let (x, y) = (s.start_win_x + dx, s.start_win_y + dy);
+    let previous = current_dock(app);
+    let mut edge = dock_edge_at(x, w, work, scale, previous.map(|d| d.edge));
+    if let Some(old) = previous {
+        // Dragging vertically while temporarily avoiding the sidebar stays docked.
+        if dx.abs() <= (DOCK_RELEASE * scale).round() as i32
+            && work == floating_window::win_monitor_work_rect(old.x, old.center_y)
+        {
+            edge = Some(old.edge);
+        }
+    }
+
+    let compact = dock_collapsed(app) || read_mini(app);
+    if let Some(edge) = edge {
+        let half = (DOCK_HEIGHT * scale / 2.0).round() as i32;
+        let dock = DockPosition {
+            edge,
+            x: if edge == DockEdge::Left { work.0 } else { work.2 - 1 },
+            center_y: (y + h / 2).clamp(work.1 + half, (work.3 - half).max(work.1 + half)),
+        };
+        write_setting(app, KEY_DOCK, &serde_json::to_string(&dock).map_err(|e| e.to_string())?)?;
+        *rt.dock.lock().map_err(|_| "番茄贴边位置不可用")? = Some(dock);
+        let pinned = read_setting(app, "pomodoro.keep_docked_visible").is_some_and(|s| s == "true");
+        rt.dock_collapsed.store(compact && !pinned, Ordering::SeqCst);
+    } else {
+        if previous.is_some() {
+            write_setting(app, KEY_DOCK, "null")?;
+            write_setting(app, KEY_MINI, if compact { "true" } else { "false" })?;
+            *rt.dock.lock().map_err(|_| "番茄贴边位置不可用")? = None;
+            rt.dock_collapsed.store(false, Ordering::SeqCst);
+        }
+        let (width, height) = logical_size_for_mode(app, compact);
+        let (nw, nh) = ((width * scale).round() as i32, (height * scale).round() as i32);
+        let left = if previous.is_some_and(|d| d.edge == DockEdge::Right) { x + w - nw } else { x };
+        let ax = left.clamp(work.0, (work.2 - nw).max(work.0));
+        let ay = y.clamp(work.1, (work.3 - nh).max(work.1));
+        save_anchor_position(app, ax, ay);
+        if previous.is_some() {
+            floating_window::win_set_rect_direct(&win, ax, ay, nw, nh);
+        }
+    }
+    sync_sidebar_avoidance_internal(app, edge.is_none());
+    emit_state(app);
+    Ok(())
+}
+
+// ---- Tauri Commands ----
+
+#[tauri::command]
+pub fn get_pomodoro_window_state(app: AppHandle) -> Result<PomodoroWindowStateDto, String> {
+    Ok(read_state(&app))
+}
+
+#[tauri::command]
+pub async fn open_pomodoro_window(
+    app: AppHandle,
+    expand: Option<bool>,
+) -> Result<PomodoroWindowStateDto, String> {
+    tauri::async_runtime::spawn_blocking(move || open_window(&app, expand.unwrap_or(false)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn close_pomodoro_window(app: AppHandle) -> Result<PomodoroWindowStateDto, String> {
+    tauri::async_runtime::spawn_blocking(move || close_window(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn toggle_pomodoro_window(app: AppHandle) -> Result<PomodoroWindowStateDto, String> {
+    tauri::async_runtime::spawn_blocking(move || toggle_window(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn set_pomodoro_dock_collapsed(
+    app: AppHandle,
+    collapsed: bool,
+) -> Result<PomodoroWindowStateDto, String> {
+    set_dock_collapsed(&app, collapsed)
+}
+
+#[tauri::command]
+pub async fn set_pomodoro_window_mini(
+    app: AppHandle,
+    mini: bool,
+) -> Result<PomodoroWindowStateDto, String> {
+    tauri::async_runtime::spawn_blocking(move || set_mini(&app, mini))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn set_pomodoro_window_height(app: AppHandle, height: f64) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || set_expanded_height(&app, height))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn set_pomodoro_window_mini_width(app: AppHandle, width: f64) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || set_mini_width(&app, width))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn begin_pomodoro_drag(app: AppHandle) -> Result<(), String> {
+    begin_drag(&app)
+}
+
+#[tauri::command]
+pub fn update_pomodoro_drag(app: AppHandle) -> Result<(), String> {
+    update_drag(&app)
+}
+
+#[tauri::command]
+pub fn end_pomodoro_drag(app: AppHandle) -> Result<(), String> {
+    end_drag(&app)
+}
+
+#[tauri::command]
+pub fn begin_pomodoro_mini_resize(app: AppHandle, edge: String) -> Result<(), String> {
+    begin_mini_resize(&app, &edge)
+}
+
+#[tauri::command]
+pub fn update_pomodoro_mini_resize(app: AppHandle) -> Result<(), String> {
+    update_mini_resize(&app)
+}
+
+#[tauri::command]
+pub async fn end_pomodoro_mini_resize(app: AppHandle) -> Result<PomodoroWindowStateDto, String> {
+    tauri::async_runtime::spawn_blocking(move || end_mini_resize(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn reset_pomodoro_mini_size(app: AppHandle) -> Result<PomodoroWindowStateDto, String> {
+    tauri::async_runtime::spawn_blocking(move || reset_mini_size(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snap_has_a_larger_release_threshold_and_supports_negative_monitor_origins() {
+        let work = (-1920, 40, 0, 1080);
+        assert_eq!(dock_edge_at(-1900, 400, work, 1.5, None), Some(DockEdge::Left));
+        assert_eq!(dock_edge_at(-425, 400, work, 1.5, None), None);
+        assert_eq!(dock_edge_at(-425, 400, work, 1.5, Some(DockEdge::Right)), Some(DockEdge::Right));
+        assert_eq!(dock_edge_at(-461, 400, work, 1.5, Some(DockEdge::Right)), None);
+        assert_eq!(dock_edge_at(-1930, 400, work, 1.5, Some(DockEdge::Right)), Some(DockEdge::Left));
+    }
+
+    #[test]
+    fn dock_expansion_preserves_center_and_anchor_near_the_taskbar() {
+        let work = (20, 50, 1920, 1040);
+        let mut dock = DockPosition { edge: DockEdge::Right, x: 1919, center_y: 500 };
+        assert_eq!(dock.origin(124, 84, work), (1796, 458));
+        assert_eq!(dock.origin(356, 312, work), (1564, 344));
+        dock.center_y = 990;
+        assert_eq!(dock.origin(356, 452, work), (1564, 588));
+        assert_eq!(dock.origin(124, 84, work), (1796, 948));
+        dock.edge = DockEdge::Left;
+        dock.center_y = 96;
+        assert_eq!(dock.origin(356, 312, work), (20, 50));
+        assert_eq!(dock.origin(124, 84, work), (20, 54));
+    }
+
+    #[test]
+    fn right_sidebar_overlap_dodges_left_and_restores_when_collapsed() {
+        let work = (0, 0, 1920, 1040);
+        let sidebar = Some((1540, 20, 1904, 800));
+        // User parked the mini pill in the top-right corner inside the sidebar zone
+        let (dx, dy, dodging) = compute_avoidance_pos(1660, 80, 228, 44, work, sidebar, true, 12);
+        assert!(dodging);
+        assert_eq!(dx, 1540 - 12 - 228);
+        assert_eq!(dy, 80);
+
+        // When sidebar collapses (None), window restores to original resting anchor
+        let (rx, ry, dodging_after) = compute_avoidance_pos(1660, 80, 228, 44, work, None, true, 12);
+        assert!(!dodging_after);
+        assert_eq!((rx, ry), (1660, 80));
+    }
+
+    #[test]
+    fn left_sidebar_overlap_dodges_right() {
+        let work = (0, 0, 1920, 1040);
+        let sidebar = Some((16, 20, 380, 800));
+        let (dx, dy, dodging) = compute_avoidance_pos(40, 100, 316, 250, work, sidebar, true, 12);
+        assert!(dodging);
+        assert_eq!(dx, 380 + 12);
+        assert_eq!(dy, 100);
+    }
+
+    #[test]
+    fn avoidance_disabled_keeps_anchor_position() {
+        let work = (0, 0, 1920, 1040);
+        let sidebar = Some((1540, 20, 1904, 800));
+        let (x, y, dodging) = compute_avoidance_pos(1660, 80, 228, 44, work, sidebar, false, 12);
+        assert!(!dodging);
+        assert_eq!((x, y), (1660, 80));
+    }
+
+    #[test]
+    fn default_pos_starts_top_center_away_from_right_sidebar() {
+        let work = (0, 0, 1920, 1040);
+        let sidebar = Some((1540, 20, 1904, 800));
+        let (x, y) = compute_default_pos(316, 250, work, sidebar, 12);
+        assert_eq!(x, (1920 - 316) / 2);
+        assert!(x + 316 < 1540);
+        assert_eq!(y, 18);
+    }
+
+    #[test]
+    fn expanding_from_mini_on_right_half_anchors_right_edge() {
+        let work = (0, 0, 1920, 1040);
+        // Mini pill sits at x=1260..1528 right next to sidebar left=1540
+        let (nx, ny) = compute_resize_anchor_pos(1260, 80, 268, 384, 408, work);
+        assert_eq!(nx + 384, 1528);
+        assert_eq!(ny, 80);
+    }
+
+    #[test]
+    fn dynamic_mini_width_on_right_half_preserves_right_edge() {
+        let work = (0, 0, 1920, 1040);
+        // Mini pill grows from 240 to 360 while parked on the right half
+        let (nx, ny) = compute_resize_anchor_pos(1280, 80, 240, 360, 74, work);
+        assert_eq!(nx + 360, 1520);
+        assert_eq!(ny, 80);
+    }
+
+    #[test]
+    fn edge_resize_left_anchors_right_and_clamps_bounds() {
+        let work = (0, 0, 1920, 1040);
+        // Dragging west edge left by 100px grows width 280 -> 380 while keeping right edge = 1280
+        let (x, y, w, h) = compute_edge_resize_rect(ResizeEdge::W, 1000, 100, 280, 74, -100, 0, 1.0, work);
+        assert_eq!((x, y, w, h), (900, 100, 380, 74));
+        assert_eq!(x + w, 1280);
+
+        // Dragging west edge past minimum clamps cleanly while keeping right edge = 1280
+        let (x2, _, w2, _) = compute_edge_resize_rect(ResizeEdge::W, 1000, 100, 280, 74, 220, 0, 1.0, work);
+        assert_eq!(w2, min_mini_window_width_for_height(74.0) as i32);
+        assert_eq!(x2 + w2, 1280);
+    }
+
+    #[test]
+    fn edge_resize_nw_anchors_bottom_right_and_south_expands_min_width() {
+        let work = (0, 0, 1920, 1040);
+        // Dragging NW corner up-left anchors bottom-right (1280, 274)
+        let (x, y, w, h) = compute_edge_resize_rect(ResizeEdge::NW, 1000, 200, 280, 74, -80, -24, 1.0, work);
+        assert_eq!(x + w, 1280);
+        assert_eq!(y + h, 274);
+        assert_eq!(w, 360);
+        assert_eq!(h, 98);
+
+        // Pure vertical south drag on a narrow capsule automatically widens to height-safe min width
+        let (_, _, w_tall, h_tall) =
+            compute_edge_resize_rect(ResizeEdge::S, 400, 100, 228, 74, 0, 40, 1.0, work);
+        assert_eq!(h_tall, 98);
+        assert!(w_tall >= min_mini_window_width_for_height(98.0) as i32);
+    }
+}

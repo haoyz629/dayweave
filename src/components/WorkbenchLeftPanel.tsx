@@ -24,6 +24,7 @@ import { FluentSelect } from "./FluentSelect";
 import { taskTip, tip } from "./TooltipHost";
 import { AllTaskSubtasks } from "./AllTaskSubtasks";
 import { PostponeDayButton, PostponeTomorrowIcon } from "./PostponeDayButton";
+import { FocusIcon, type FocusTarget } from "./FloatingPomodoro";
 
 interface WorkbenchLeftPanelProps {
   calendarView: CalendarView;
@@ -68,6 +69,7 @@ interface WorkbenchLeftPanelProps {
     pointerId: number,
   ) => void;
   shouldSuppressSubtaskClick: () => boolean;
+  onStartFocus?: (target: FocusTarget) => void;
 }
 
 const ReturnIcon = () => (
@@ -165,6 +167,7 @@ export function WorkbenchLeftPanel({
   shouldSuppressPoolClick,
   onSubtaskPointerDown,
   shouldSuppressSubtaskClick,
+  onStartFocus,
 }: WorkbenchLeftPanelProps) {
   const [miniExpanded, setMiniExpanded] = useState(() => initialSnapshot?.miniExpanded ?? false);
   const [flexCollapsed, setFlexCollapsed] = useState(() => initialSnapshot?.flexCollapsed ?? false);
@@ -353,6 +356,70 @@ export function WorkbenchLeftPanel({
     () => selectUpcomingTasks(tasks, todayDate),
     [tasks, todayDate],
   );
+
+  // Auto-reveal & scroll newly created / located all-day or pool tasks into view inside the left panel.
+  useEffect(() => {
+    if (!justWovenTaskId) return;
+    const isFlexTarget = flexTasks.some((t) => t.id === justWovenTaskId);
+    const isMonthWovenTarget = isMonth && wovenItems.some((item) => item.id === justWovenTaskId);
+    const poolTarget = !isFlexTarget && !isMonthWovenTarget
+      ? tasks.find((t) => t.id === justWovenTaskId && t.mode === "pool" && !t.done)
+      : undefined;
+
+    if (!isFlexTarget && !isMonthWovenTarget && !poolTarget) return;
+
+    if (isFlexTarget && !isMonth && flexCollapsed) {
+      setFlexCollapsed(false);
+    }
+    if (poolTarget) {
+      if (bottomTab !== "pool") setBottomTab("pool");
+      if (
+        (poolFilter === "P1" && poolTarget.priority !== "P1") ||
+        (poolFilter === "short" && poolTarget.duration > SHORT_TASK_MAX_MINUTES)
+      ) {
+        setPoolFilter("all");
+      }
+      if (effectivePoolTagFilter !== "all" && poolTarget.tagId !== effectivePoolTagFilter) {
+        setPoolTagFilter("all");
+      }
+    }
+
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        const container = isFlexTarget
+          ? (isMonth ? wovenListRef.current : flexListRef.current)
+          : isMonthWovenTarget
+            ? wovenListRef.current
+            : poolListRef.current;
+        if (!container) return;
+        const nodes = container.querySelectorAll<HTMLElement>("[data-locate-task-id]");
+        let targetEl: HTMLElement | null = null;
+        for (const node of nodes) {
+          if (node.dataset.locateTaskId === justWovenTaskId) {
+            targetEl = node;
+            break;
+          }
+        }
+        if (!targetEl) return;
+        const cRect = container.getBoundingClientRect();
+        const tRect = targetEl.getBoundingClientRect();
+        const relativeTop = tRect.top - cRect.top + container.scrollTop;
+        const desiredTop = Math.max(0, relativeTop - (container.clientHeight - tRect.height) / 2);
+        const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+        container.scrollTo({
+          top: desiredTop,
+          behavior: reducedMotion ? "auto" : "smooth",
+        });
+      });
+    });
+
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+    };
+  }, [justWovenTaskId, isMonth, flexTasks, wovenItems, tasks, flexCollapsed, bottomTab, poolFilter, effectivePoolTagFilter]);
 
   function handleStepCalendar(dir: -1 | 1) {
     if (miniExpanded) {
@@ -547,6 +614,8 @@ export function WorkbenchLeftPanel({
                   const tg = getTag(t.tagId);
                   const noteText = t.note.trim();
                   const canPostpone = !t.done && t.dateStart === t.dateEnd;
+                  const hasHover = !t.done && (canPostpone || Boolean(onStartFocus));
+                  const hasDual = !t.done && canPostpone && Boolean(onStartFocus);
                   return (
                     <div
                       key={t.id}
@@ -559,9 +628,10 @@ export function WorkbenchLeftPanel({
                           onOpenInspector(t.id);
                         }
                       }}
-                      className={`dw-woven-item dw-woven-flex-item${canPostpone ? " has-hover-action" : ""} ev-${getTaskColor(t.tagId)}${t.done ? " is-done" : ""}${
+                      className={`dw-woven-item dw-woven-flex-item${hasHover ? " has-hover-action" : ""}${hasDual ? " has-dual-hover-action" : ""} ev-${getTaskColor(t.tagId)}${t.done ? " is-done" : ""}${
                         selectedTaskId === t.id ? " is-selected" : ""
-                      }`}
+                      }${justWovenTaskId === t.id ? " is-just-woven" : ""}`}
+                      data-locate-task-id={t.id}
                     >
                       <div className="dw-woven-flex-top">
                         <input
@@ -605,8 +675,26 @@ export function WorkbenchLeftPanel({
                         onReorderSubtasks={onReorderSubtasks}
                         onCollapse={keepCollapsedCardVisible}
                       />
-                      {canPostpone && (
-                        <PostponeDayButton date={t.dateStart} className="dw-woven-hover-action" onPostpone={() => onPostponeTask(t)} />
+                      {(!t.done && (canPostpone || onStartFocus)) && (
+                        <div className="dw-hover-action-group dw-woven-hover-action is-dual">
+                          {onStartFocus && (
+                            <button
+                              type="button"
+                              className="dw-return-pool-btn is-pomo"
+                              aria-label={`开始专注：${t.title}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onStartFocus({ taskId: t.id, title: t.title, meta: "全天" });
+                              }}
+                              {...tip("开始番茄专注", { side: "top" })}
+                            >
+                              <FocusIcon name="tomato" />
+                            </button>
+                          )}
+                          {canPostpone && (
+                            <PostponeDayButton date={t.dateStart} onPostpone={() => onPostponeTask(t)} />
+                          )}
+                        </div>
                       )}
                     </div>
                   );
@@ -664,6 +752,20 @@ export function WorkbenchLeftPanel({
                       </div>
                       {!occ.done ? (
                         <div className="dw-hover-action-group dw-woven-hover-action is-dual">
+                          {onStartFocus && (
+                            <button
+                              type="button"
+                              className="dw-return-pool-btn is-pomo"
+                              aria-label={`开始专注：${occ.title}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onStartFocus({ taskId: occ.id, title: occ.title, meta: "全天" });
+                              }}
+                              {...tip("开始番茄专注", { side: "top" })}
+                            >
+                              <FocusIcon name="tomato" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="dw-return-pool-btn"
@@ -733,7 +835,8 @@ export function WorkbenchLeftPanel({
                         }}
                         className={`dw-woven-item${!ev.done ? " has-dual-hover-action" : ""} ev-${getTaskColor(ev.tagId)}${ev.done ? " is-done" : ""}${
                           selectedTaskId === ev.id ? " is-selected" : ""
-                        }`}
+                        }${justWovenTaskId === ev.id ? " is-just-woven" : ""}`}
+                        data-locate-task-id={ev.id}
                       >
                         <div className="dw-woven-item-main">
                           <input
@@ -779,6 +882,24 @@ export function WorkbenchLeftPanel({
                         </div>
                         {!ev.done && (
                           <div className="dw-hover-action-group dw-woven-hover-action is-dual">
+                            {onStartFocus && (
+                              <button
+                                type="button"
+                                className="dw-return-pool-btn is-pomo"
+                                aria-label={`开始专注：${ev.title}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onStartFocus({
+                                    taskId: ev.id,
+                                    title: ev.title,
+                                    meta: `${fmtMinutes(ev.startMin)}–${fmtMinutes(ev.startMin + ev.duration)}`,
+                                  });
+                                }}
+                                {...tip("开始番茄专注", { side: "top" })}
+                              >
+                                <FocusIcon name="tomato" />
+                              </button>
+                            )}
                             <PostponeDayButton date={ev.date} onPostpone={() => onPostponeTask(ev)} />
                             <button
                               type="button"
@@ -853,6 +974,24 @@ export function WorkbenchLeftPanel({
                       </div>
                       {!occ.done ? (
                         <div className="dw-hover-action-group dw-woven-hover-action is-dual">
+                          {onStartFocus && (
+                            <button
+                              type="button"
+                              className="dw-return-pool-btn is-pomo"
+                              aria-label={`开始专注：${occ.title}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onStartFocus({
+                                  taskId: occ.id,
+                                  title: occ.title,
+                                  meta: `${fmtMinutes(item.startMin)}–${fmtMinutes(item.startMin + occ.duration)}`,
+                                });
+                              }}
+                              {...tip("开始番茄专注", { side: "top" })}
+                            >
+                              <FocusIcon name="tomato" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="dw-return-pool-btn"
@@ -961,6 +1100,8 @@ export function WorkbenchLeftPanel({
                     const rangeLabel = formatCompactRange(t.dateStart, t.dateEnd);
                     const tagName = tagMap.get(t.tagId)?.name;
                     const canPostpone = !t.done && t.dateStart === t.dateEnd;
+                    const hasHover = !t.done && (canPostpone || Boolean(onStartFocus));
+                    const hasDual = !t.done && canPostpone && Boolean(onStartFocus);
                     const subSummary =
                       t.subtasks.length > 0
                         ? `${t.subtasks.filter((s) => s.done).length}/${t.subtasks.length}`
@@ -977,7 +1118,8 @@ export function WorkbenchLeftPanel({
                             onOpenInspector(t.id);
                           }
                         }}
-                        className={`dw-flex-card${canPostpone ? " has-hover-action" : ""}${selectedTaskId === t.id ? " is-selected" : ""}${justWovenTaskId === t.id ? " is-overdue-carried" : ""}`}
+                        className={`dw-flex-card${hasHover ? " has-hover-action" : ""}${hasDual ? " has-dual-hover-action" : ""}${selectedTaskId === t.id ? " is-selected" : ""}${justWovenTaskId === t.id ? " is-overdue-carried is-just-woven" : ""}`}
+                        data-locate-task-id={t.id}
                         style={{ "--dw-flex-accent": getTaskDotHex(t.tagId) } as CSSProperties}
                         {...taskTip(
                           {
@@ -1014,8 +1156,26 @@ export function WorkbenchLeftPanel({
                           onSubtaskPointerDown={onSubtaskPointerDown} shouldSuppressSubtaskClick={shouldSuppressSubtaskClick}
                           onToggleSubtaskDone={onToggleSubtaskDone} onReorderSubtasks={onReorderSubtasks}
                           onExpand={locateExpandedFlexTask} onCollapse={keepCollapsedCardVisible} />
-                        {canPostpone && (
-                          <PostponeDayButton date={t.dateStart} className="dw-flex-hover-action dw-flex-postpone" onPostpone={() => onPostponeTask(t)} />
+                        {(!t.done && (canPostpone || onStartFocus)) && (
+                          <div className="dw-hover-action-group dw-flex-hover-action is-dual">
+                            {onStartFocus && (
+                              <button
+                                type="button"
+                                className="dw-return-pool-btn is-pomo"
+                                aria-label={`开始专注：${t.title}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onStartFocus({ taskId: t.id, title: t.title, meta: "全天" });
+                                }}
+                                {...tip("开始番茄专注", { side: "top" })}
+                              >
+                                <FocusIcon name="tomato" />
+                              </button>
+                            )}
+                            {canPostpone && (
+                              <PostponeDayButton date={t.dateStart} onPostpone={() => onPostponeTask(t)} />
+                            )}
+                          </div>
                         )}
                       </div>
                     );
@@ -1055,6 +1215,20 @@ export function WorkbenchLeftPanel({
                       </div>
                       {!occ.done ? (
                         <div className="dw-hover-action-group dw-flex-hover-action is-dual">
+                          {onStartFocus && (
+                            <button
+                              type="button"
+                              className="dw-return-pool-btn is-pomo"
+                              aria-label={`开始专注：${occ.title}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onStartFocus({ taskId: occ.id, title: occ.title, meta: "全天" });
+                              }}
+                              {...tip("开始番茄专注", { side: "top" })}
+                            >
+                              <FocusIcon name="tomato" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="dw-return-pool-btn"
@@ -1230,7 +1404,8 @@ export function WorkbenchLeftPanel({
                       }}
                       className={`dw-pool-card${selectedTaskId === t.id ? " is-selected" : ""}${
                         draggingPoolTaskId === t.id ? " is-dragging" : ""
-                      }`}
+                      }${justWovenTaskId === t.id ? " is-just-woven" : ""}`}
+                      data-locate-task-id={t.id}
                     >
                       <div className="dw-pool-card-top">
                         <div className="dw-pool-card-title">{t.title}</div>

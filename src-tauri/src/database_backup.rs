@@ -30,6 +30,7 @@ const TABLES: &[(&str, &str)] = &[
     ("drafts", "id,title,note,mode,tag_id,priority,duration,start_min,date_start,date_end,updated_at"),
     ("recurring_rules", "id,title,note,tag_id,priority,frequency,weekdays_json,month_day,mode,start_min,duration,starts_on,ends_on,active,archived,created_at,updated_at"),
     ("recurring_occurrences", "id,rule_id,occurrence_date,record_json"),
+    ("pomodoro_sessions", "id,date,phase,task_id,subtask_id,task_title_snapshot,planned_minutes,actual_seconds,started_at,ended_at,completed"),
 ];
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -125,11 +126,14 @@ fn read_backup(path: &Path) -> AppResult<Backup> {
 
 fn validate_field(column: &str, value: &Cell) -> AppResult<()> {
     match (column, value) {
-        ("id" | "task_id" | "rule_id", Cell::Text(s)) if s.trim().is_empty() => {
+        ("id" | "task_id" | "subtask_id" | "rule_id", Cell::Text(s)) if s.trim().is_empty() => {
             return Err(invalid("备份含有空的记录编号"));
         }
         ("date" | "date_start" | "date_end" | "starts_on" | "ends_on" | "occurrence_date" | "scheduled_date", Cell::Text(s)) => {
             validate_date(s, "备份中的日期")?;
+        }
+        ("started_at" | "ended_at", Cell::Text(s)) => {
+            chrono::DateTime::parse_from_rfc3339(s).map_err(|_| invalid("备份含有无效的专注时间"))?;
         }
         ("mode", Cell::Text(s)) => { ScheduleMode::parse(s)?; }
         ("priority", Cell::Text(s)) => { Priority::parse(s)?; }
@@ -152,6 +156,12 @@ fn validate_field(column: &str, value: &Cell) -> AppResult<()> {
 
 fn insert_rows(connection: &Connection, backup: &Backup, validate: bool) -> AppResult<()> {
     for &(table, columns) in TABLES {
+        let rows = match backup.data.get(table) {
+            Some(rows) => rows,
+            // Earlier v1 backups predate focus history. Restore has already cleared the table.
+            None if table == "pomodoro_sessions" => continue,
+            None => return Err(invalid("备份缺少必需的数据表")),
+        };
         let names: Vec<_> = columns.split(',').collect();
         let placeholders = vec!["?"; names.len()].join(",");
         let mut stmt = connection.prepare(&format!("INSERT INTO {table} ({columns}) VALUES ({placeholders})"))?;
@@ -164,7 +174,6 @@ fn insert_rows(connection: &Connection, backup: &Backup, validate: bool) -> AppR
         } else {
             None
         };
-        let rows = backup.data.get(table).ok_or_else(|| invalid("备份缺少必需的数据表"))?;
         if table == "tags" && rows.is_empty() {
             return Err(invalid("备份至少需要保留一个任务标签"));
         }
@@ -217,13 +226,17 @@ fn validate_backup(backup: &Backup, file_name: String) -> AppResult<Preview> {
     if backup.version != VERSION {
         return Err(invalid("此版本的今序不支持该备份格式，请使用兼容版本恢复"));
     }
-    if chrono::DateTime::parse_from_rfc3339(&backup.exported_at).is_err() || backup.data.len() != TABLES.len() {
-        return Err(invalid("备份时间或数据表不完整"));
+    if chrono::DateTime::parse_from_rfc3339(&backup.exported_at).is_err() {
+        return Err(invalid("备份时间无效"));
+    }
+    if backup.data.keys().any(|key| !TABLES.iter().any(|&(table, _)| table == key.as_str())) {
+        return Err(invalid("备份含有未知的数据表"));
     }
     let mut conn = Connection::open_in_memory()?;
     conn.execute_batch(BASE_SCHEMA_SQL)?;
     conn.execute_batch(OCCURRENCE_SCHEMA_SQL)?;
     conn.execute_batch(super::database_subtasks::MIGRATION)?;
+    conn.execute_batch(super::database_pomodoro::MIGRATION)?;
     let tx = conn.transaction()?;
     insert_rows(&tx, backup, true)?;
     let tasks = tx.query_row("SELECT count(*) FROM tasks WHERE deleted_at IS NULL", [], |r| r.get(0))?;
@@ -341,6 +354,16 @@ mod tests {
             VALUES('ro:rule:2026-08-10','rule','2026-08-10',
               '{"occurrence":{"id":"ro:rule:2026-08-10","ruleId":"rule","occurrenceDate":"2026-08-10","title":"原标题","note":"原备注","tagId":"work","priority":"P2","mode":"timeline","startMin":600,"duration":60,"done":true,"skipped":false},"override_start_min":630,"override_duration":30}');
         "#).unwrap();
+        db.insert_pomodoro_session(&crate::database::PomodoroSession {
+            date: "2026-08-10".into(),
+            task_id: Some("deleted-task".into()),
+            subtask_id: Some("deleted-subtask".into()),
+            task_title_snapshot: Some("已删除的任务".into()),
+            planned_minutes: 25,
+            actual_seconds: 1500,
+            started_at: "2026-08-10T10:00:00+08:00".into(),
+            ended_at: "2026-08-10T10:25:00+08:00".into(),
+        }).unwrap();
     }
 
     #[test]
@@ -355,6 +378,8 @@ mod tests {
         source.export_backup(&file).unwrap();
         assert!(!fs::read_to_string(&file).unwrap().contains("never-export-this"));
         let payload = read_backup(&file).unwrap();
+        assert_eq!(payload.data["pomodoro_sessions"].len(), 1);
+        assert_eq!(payload.data["pomodoro_sessions"][0][5], Cell::Text("已删除的任务".into()));
         let preview = validate_backup(&payload, "sample".into()).unwrap();
         assert_eq!((preview.tasks, preview.trash, preview.drafts, preview.recurring_rules), (1, 1, 1, 1));
         assert_eq!(payload.data, capture(&source.connection).unwrap().data);
@@ -362,6 +387,7 @@ mod tests {
         let path = dir.path().join("target.sqlite3");
         let mut target = Database::open(&path).unwrap();
         target.set_ui_setting("mcp.token", "destination-only").unwrap();
+        target.set_ui_setting("pomodoro.focus_minutes", "40").unwrap();
         target.connection.execute_batch("UPDATE tags SET name='本机标签' WHERE id='work';
             INSERT INTO task_reminder_sent VALUES ('stale', 'now');
             INSERT INTO task_reminder_snoozes (id,reminder_key,payload,fire_at) VALUES ('id','old','{}','now');").unwrap();
@@ -375,12 +401,49 @@ mod tests {
         let mut target = Database::open(&path).unwrap();
         assert_eq!(capture(&target.connection).unwrap().data, payload.data);
         assert_eq!(target.get_ui_setting("mcp.token").unwrap().as_deref(), Some("destination-only"));
+        assert_eq!(target.get_ui_setting("pomodoro.focus_minutes").unwrap().as_deref(), Some("40"));
+        let stats = target.list_pomodoro_daily_stats("2026-08-10", "2026-08-10").unwrap();
+        assert_eq!((stats[0].completed_count, stats[0].focus_minutes), (1, 25));
         assert_eq!(serde_json::to_value(target.get_holiday_calendar()).unwrap(), holiday_before);
         for table in ["task_reminder_snoozes", "task_reminder_sent"] {
             assert_eq!(target.connection.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap(), 0);
         }
         target.restore_backup(&recovered, &dir.path().join("recovery")).unwrap();
         assert_eq!(capture(&target.connection).unwrap().data, before.data);
+    }
+
+    #[test]
+    fn legacy_v1_backup_replaces_focus_history_with_empty_and_preserves_recovery_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut target = Database::in_memory().unwrap();
+        populate(&target);
+        let before = capture(&target.connection).unwrap();
+        let mut legacy = capture(&Database::in_memory().unwrap().connection).unwrap();
+        legacy.data.remove("pomodoro_sessions");
+        let path = dir.path().join("legacy.dayweave-backup");
+        write_backup(&path, &legacy, false).unwrap();
+        let legacy = read_backup(&path).unwrap();
+        validate_backup(&legacy, "legacy".into()).unwrap();
+        let recovery = target.restore_backup(&legacy, dir.path()).unwrap();
+        assert_eq!(read_backup(&recovery).unwrap().data, before.data);
+        let restored = capture(&target.connection).unwrap();
+        assert!(restored.data["pomodoro_sessions"].is_empty());
+        assert!(restored.data["tasks"].is_empty());
+    }
+
+    #[test]
+    fn backup_rejects_invalid_sessions_unknown_tables_and_missing_required_tables() {
+        let db = Database::in_memory().unwrap();
+        populate(&db);
+        let mut payload = capture(&db.connection).unwrap();
+        payload.data.get_mut("pomodoro_sessions").unwrap()[0][7] = Cell::Integer(-1);
+        assert!(validate_backup(&payload, "invalid-duration".into()).is_err());
+        payload.data.remove("pomodoro_sessions");
+        payload.data.insert("unknown".into(), vec![]);
+        assert!(validate_backup(&payload, "unknown-table".into()).is_err());
+        payload.data.remove("unknown");
+        payload.data.remove("drafts");
+        assert!(validate_backup(&payload, "missing-table".into()).is_err());
     }
 
     #[test]

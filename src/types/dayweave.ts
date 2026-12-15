@@ -7,6 +7,70 @@ export type AppModule = "workbench" | "tasks" | "insights" | "recurring" | "tras
 export type CalendarView = "day" | "month";
 export type FloatingExpandedView = "today" | "month-compact" | "month-board";
 export type FloatingView = FloatingExpandedView | "capsule";
+
+export type PomodoroPhase = "focus" | "short" | "long";
+export interface PomodoroSettings {
+  focusMinutes: number;
+  shortBreakMinutes: number;
+  longBreakMinutes: number;
+  roundsPerCycle: number;
+  autoStartBreak: boolean;
+  keepDockedVisible: boolean;
+  alwaysOnTop: boolean;
+  avoidSidebar: boolean;
+  soundEnabled: boolean;
+  muteScheduleReminder: boolean;
+  theme?: FloatingTheme;
+}
+export interface PomodoroWindowState {
+  visible: boolean;
+  mini: boolean;
+  dockedEdge?: "left" | "right" | null;
+  dockCollapsed?: boolean;
+  alwaysOnTop: boolean;
+  avoidSidebar: boolean;
+  dodging: boolean;
+  miniWidth?: number;
+  miniHeight?: number;
+  miniCustomSize?: boolean;
+}
+export interface PomodoroBinding {
+  taskId?: string;
+  subtaskId?: string;
+  title?: string;
+  meta?: string;
+}
+export interface PomodoroState {
+  revision: number;
+  generation: number;
+  phaseId: number;
+  ready: boolean;
+  phase: PomodoroPhase;
+  status: "idle" | "running" | "paused";
+  totalSeconds: number;
+  remainingSeconds: number;
+  boundTaskId: string | null;
+  boundSubtaskId: string | null;
+  boundTitle: string | null;
+  boundMeta: string | null;
+  todayCompletedCount: number;
+  todayFocusMinutes: number;
+  settings: PomodoroSettings;
+}
+export interface PomodoroDailyStat {
+  date: string;
+  completedCount: number;
+  focusMinutes: number;
+}
+export interface PomodoroCompleted {
+  minutes: number;
+  completedPhase: PomodoroPhase;
+  nextPhase: PomodoroPhase;
+  nextPhaseId: number;
+  boundTaskId: string | null;
+  boundTitle: string | null;
+  soundEnabled: boolean;
+}
 export type FloatingLayer = "top" | "desktop";
 export type FloatingTheme = "light" | "dark" | "follow_main";
 export type ThemeMode = "system" | "light" | "dark";

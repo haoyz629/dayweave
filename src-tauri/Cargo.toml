@@ -1,6 +1,6 @@
 [package]
 name = "dayweave"
-version = "0.2.13"
+version = "0.2.14"
 description = "今序 · Dayweave — Windows 本地优先任务管理"
 authors = ["今序开发者"]
 license = "MIT"
@@ -41,6 +41,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
+  "Win32_Media_Audio",
   "Win32_System_LibraryLoader",
   "Win32_System_Power",
   "Win32_System_SystemServices",

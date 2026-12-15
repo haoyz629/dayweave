@@ -1,24 +1,33 @@
-import { type Dispatch, FormEvent, type SetStateAction, useEffect, useMemo, useRef, useState } from "react";
+import { type Dispatch, FormEvent, type ReactNode, type SetStateAction, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Logo } from "../logo";
 import { isDesktopRuntime } from "../tauri";
 import { TAG_COLOR_CSS } from "../types/dayweave";
 import type { AppModule, CalendarView, Tag } from "../types/dayweave";
-import { fmtMinutes, formatDateShortCn, weekdayIndexSun0 } from "../utils/dateUtils";
+import { fmtMinutes, formatDateLongCn, formatDateShortCn, weekdayIndexSun0 } from "../utils/dateUtils";
 import {
   getActiveQuickDirectives,
   parseQuickCapture,
   toggleQuickDatePrefix,
   toggleQuickDirective,
   type QuickDirectiveKind,
-  type RelativeDateToken,
 } from "../utils/quickCapture";
 import { snapMinutes } from "../utils/timelineLayout";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
 import { tip } from "./TooltipHost";
 
 const WEEKDAY_SHORT_PREFIX = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
-const DATE_PREFIX_TOKENS: readonly RelativeDateToken[] = ["今天", "明天", "后天"];
+const DATE_PREFIX_TOKENS: readonly string[] = ["今天", "明天", "后天", "下周一"];
+
+function formatQuickPreviewDateText(datePrefix: string | null, targetDate: string, todayDate: string): string {
+  const sameYear = targetDate.slice(0, 4) === todayDate.slice(0, 4);
+  const dateText = sameYear ? formatDateShortCn(targetDate) : formatDateLongCn(targetDate);
+  const weekday = WEEKDAY_SHORT_PREFIX[weekdayIndexSun0(targetDate)];
+  if (!datePrefix || /\d/.test(datePrefix)) {
+    return `${dateText} ${weekday}`;
+  }
+  return `${datePrefix} · ${dateText} ${weekday}`;
+}
 
 interface TitleBarProps {
   activeModule: AppModule;
@@ -39,6 +48,7 @@ interface TitleBarProps {
   onQuickTextChange: Dispatch<SetStateAction<string>>;
   onOpenCreateModal: () => void;
   onError: (message: string) => void;
+  pomodoroWidget?: ReactNode;
 }
 
 export function TitleBar({
@@ -60,6 +70,7 @@ export function TitleBar({
   onQuickTextChange: setQuickText,
   onOpenCreateModal,
   onError,
+  pomodoroWidget,
 }: TitleBarProps) {
   const { pending, saving, save } = useSaveAttempt();
   const [hintsOpen, setHintsOpen] = useState(false);
@@ -157,7 +168,7 @@ export function TitleBar({
     window.setTimeout(() => inputRef.current?.focus(), 10);
   }
 
-  function applyDateToken(token: RelativeDateToken) {
+  function applyDateToken(token: string) {
     if (pending.current) return;
     setPreviewDismissed(false);
     setQuickText((prev) => toggleQuickDatePrefix(prev, token));
@@ -180,7 +191,7 @@ export function TitleBar({
       onMouseDown={(e) => {
         if (
           e.button !== 0 ||
-          (e.target as HTMLElement).closest("button, input, form, [role='group']")
+          (e.target as HTMLElement).closest("button, input, form, [role='group'], .dw-tb-pomo-wrap")
         ) {
           return;
         }
@@ -249,7 +260,7 @@ export function TitleBar({
                 e.preventDefault();
               }
             }}
-            placeholder="快速新建，支持 明天 / 14:30 / #标签（/ 看指令，回车创建）"
+            placeholder="快速新建，支持 下周五 / 12月25日 / 14:30 / #标签（/ 看指令，回车创建）"
             className="dw-quick-input"
             aria-label="快速新建输入框"
           />
@@ -291,8 +302,7 @@ export function TitleBar({
                 <path d="M8 2.5v3M16 2.5v3M3 9.5h18" />
               </svg>
               <span>
-                {quickPreview.datePrefix} · {formatDateShortCn(quickPreview.targetDate)}{" "}
-                {WEEKDAY_SHORT_PREFIX[weekdayIndexSun0(quickPreview.targetDate)]}
+                {formatQuickPreviewDateText(quickPreview.datePrefix, quickPreview.targetDate, todayDate)}
               </span>
             </span>
             <span className="dw-quick-preview-slot font-mono tabular-nums">
@@ -367,7 +377,7 @@ export function TitleBar({
               </button>
             </div>
             <div className="dw-quick-hint-row">
-              <span className="dw-quick-hint-label">日期前缀</span>
+              <span className="dw-quick-hint-label">日期与周几</span>
               {DATE_PREFIX_TOKENS.map((token) => {
                 const isActive = activeDirectives.datePrefix === token;
                 return (
@@ -382,6 +392,7 @@ export function TitleBar({
                   </button>
                 );
               })}
+              <span className="dw-quick-hint-note">也支持 周三 / 下周五 / 12月25日 / 12/25</span>
             </div>
             {tags.length > 0 && (
               <div className="dw-quick-hint-row">
@@ -415,9 +426,7 @@ export function TitleBar({
                       <path d="M8 2.5v3M16 2.5v3M3 9.5h18" />
                     </svg>
                     <span>
-                      {quickPreview.datePrefix ? `${quickPreview.datePrefix} · ` : ""}
-                      {formatDateShortCn(quickPreview.targetDate)}{" "}
-                      {WEEKDAY_SHORT_PREFIX[weekdayIndexSun0(quickPreview.targetDate)]}
+                      {formatQuickPreviewDateText(quickPreview.datePrefix, quickPreview.targetDate, todayDate)}
                     </span>
                   </span>
                 )}
@@ -448,8 +457,9 @@ export function TitleBar({
         )}
       </div>
 
-      {/* Right: [日 | 月] Switcher + Windows Caption Controls */}
+      {/* Right: Mini Pomodoro + [日 | 月] Switcher + Windows Caption Controls */}
       <div className="dw-titlebar-right">
+        {pomodoroWidget}
         {activeModule === "workbench" && (
           <div className="dw-view-switch" role="group" aria-label="日历视图切换">
             <span

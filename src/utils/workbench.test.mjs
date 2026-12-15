@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  extractDateFromText,
   extractTagFromText,
   getActiveQuickDirectives,
   parseQuickCapture,
@@ -17,7 +18,12 @@ import {
   shortcutsEqual,
   validateNewTaskShortcut,
 } from "./newTaskShortcut.ts";
-import { findAvailableSlot, layoutOverlappingItems } from "./timelineLayout.ts";
+import {
+  computeEdgeAutoScrollDelta,
+  computeTimelineDragGeometry,
+  findAvailableSlot,
+  layoutOverlappingItems,
+} from "./timelineLayout.ts";
 import { layoutWeekMultiDayBars } from "./monthSpanLayout.ts";
 import { filterPoolTasks } from "./poolFilter.ts";
 import { buildMiniCalDotMap } from "./miniCalDots.ts";
@@ -26,6 +32,7 @@ import { getMaxVisibleSubtasks, selectSubtaskWindow } from "./timelineSubtasks.t
 import { formatUpcomingWhen, selectUpcomingTasks } from "./floatingUpcoming.ts";
 import { buildFloatingOccurrenceRanges, mergeFloatingOccurrences } from "./floatingOccurrenceRanges.ts";
 import {
+  nextFloatingTheme,
   normalizeFloatingTheme,
   normalizeThemeMode,
   nextThemeMode,
@@ -33,7 +40,11 @@ import {
   resolveThemeMode,
 } from "./theme.ts";
 import { DEFAULT_FLOATING_STATE, getTagColorLabel, parseSettingsMap } from "../types/dayweave.ts";
-import { findConflictingSubtaskSchedules, subtaskCompletionLabel } from "./subtaskSchedule.ts";
+import {
+  findConflictingSubtaskSchedules,
+  formatSubtaskCompletionMeta,
+  subtaskCompletionLabel,
+} from "./subtaskSchedule.ts";
 
 const sampleTags = [
   { id: "work", name: "工作", color: "blue" },
@@ -677,6 +688,10 @@ test("theme mode and floating theme normalization/resolution follow light, dark,
   assert.equal(nextThemeMode("light"), "dark");
   assert.equal(nextThemeMode("dark"), "system");
 
+  assert.equal(nextFloatingTheme("follow_main"), "light");
+  assert.equal(nextFloatingTheme("light"), "dark");
+  assert.equal(nextFloatingTheme("dark"), "follow_main");
+
   assert.equal(parseSettingsMap({}).themeMode, "light");
   assert.equal(parseSettingsMap({ "ui.theme_mode": "dark" }).themeMode, "dark");
   assert.equal(parseSettingsMap({ "ui.theme_mode": "system" }).themeMode, "system");
@@ -736,4 +751,128 @@ test("findConflictingSubtaskSchedules detects out-of-range, mode-change, and rem
     ["s2"],
   );
   assert.equal(subtaskCompletionLabel({ id: "s", text: "a", done: true, completedAt: null }), null);
+});
+
+test("formatSubtaskCompletionMeta formats same-day, cross-day, and cross-year timestamps cleanly", () => {
+  const localIso = (y, m, d, hh, mm) => new Date(y, m - 1, d, hh, mm, 0, 0).toISOString();
+  const sameDay = formatSubtaskCompletionMeta(
+    { id: "s1", text: "a", done: true, completedAt: localIso(2026, 12, 14, 9, 5) },
+    "2026-12-14",
+  );
+  assert.deepEqual(sameDay, { short: "09:05", full: "完成于 2026-12-14 09:05", sameDay: true });
+
+  const diffDaySameYear = formatSubtaskCompletionMeta(
+    { id: "s2", text: "b", done: true, completedAt: localIso(2026, 12, 13, 18, 42) },
+    "2026-12-14",
+  );
+  assert.deepEqual(diffDaySameYear, { short: "12/13 18:42", full: "完成于 2026-12-13 18:42", sameDay: false });
+
+  const diffYear = formatSubtaskCompletionMeta(
+    { id: "s3", text: "c", done: true, completedAt: localIso(2025, 11, 2, 14, 20) },
+    "2026-12-14",
+  );
+  assert.deepEqual(diffYear, { short: "2025/11/02 14:20", full: "完成于 2025-11-02 14:20", sameDay: false });
+
+  assert.equal(formatSubtaskCompletionMeta({ id: "s4", text: "d", done: true, completedAt: null }, "2026-12-14"), null);
+  assert.equal(formatSubtaskCompletionMeta({ id: "s5", text: "e", done: true, completedAt: "not-a-date" }, "2026-12-14"), null);
+});
+
+test("computeTimelineDragGeometry stays synced with scrollTop deltas and computes edge auto-scroll velocity", () => {
+  // Bottom resize extended downward while timeline scrolled +120px with stationary pointer
+  const base = { kind: "resize-bottom", startY: 500, startScrollTop: 400, origStart: 600, origDur: 60, moved: false };
+  const dragged = computeTimelineDragGeometry(base, 530, 520, 15);
+  assert.deepEqual(dragged, { curStart: 600, curDur: 210, moved: true });
+
+  // Move gesture tracks combined pointer + scroll delta
+  const moved = computeTimelineDragGeometry(
+    { kind: "move", startY: 300, startScrollTop: 600, origStart: 720, origDur: 60, moved: true },
+    315,
+    645,
+    15,
+  );
+  assert.deepEqual(moved, { curStart: 780, curDur: 60, moved: true });
+
+  // Top resize tracks upward auto-scroll (negative scroll delta)
+  const topResized = computeTimelineDragGeometry(
+    { kind: "resize-top", startY: 160, startScrollTop: 500, origStart: 600, origDur: 60, moved: true },
+    145,
+    455,
+    15,
+  );
+  assert.deepEqual(topResized, { curStart: 540, curDur: 120, moved: true });
+
+  // Edge auto-scroll velocity: 0 in middle, positive near/past bottom, negative near/above top
+  assert.equal(computeEdgeAutoScrollDelta(300, 100, 700, 56), 0);
+  assert.ok(computeEdgeAutoScrollDelta(680, 100, 700, 56) > 0);
+  assert.ok(computeEdgeAutoScrollDelta(730, 100, 700, 56) > computeEdgeAutoScrollDelta(660, 100, 700, 56));
+  assert.ok(computeEdgeAutoScrollDelta(120, 100, 700, 56) < 0);
+});
+
+test("parseQuickCapture resolves weekdays (周几/本周/下周/星期/礼拜) and calendar dates anywhere in input", () => {
+  // 2026-12-14 is Monday (Mon=1)
+  const monOpts = { todayDate: "2026-12-14", defaultDate: "2026-12-14" };
+  // 2026-12-17 is Thursday (Thu=4)
+  const thuOpts = { todayDate: "2026-12-17", defaultDate: "2026-12-17" };
+
+  // Bare weekday: upcoming (same day -> today; earlier weekday -> next week)
+  const sameDayMon = parseQuickCapture("周一 10:00 晨会 #工作", sampleTags, 0, 15, monOpts);
+  assert.equal(sameDayMon.datePrefix, "周一");
+  assert.equal(sameDayMon.targetDate, "2026-12-14");
+  assert.equal(sameDayMon.title, "晨会");
+  assert.equal(sameDayMon.mode, "timeline");
+  assert.equal(sameDayMon.startMin, 600);
+
+  const upcomingTue = parseQuickCapture("周二 14:30 需求评审", sampleTags, 0, 15, thuOpts);
+  assert.equal(upcomingTue.datePrefix, "周二");
+  assert.equal(upcomingTue.targetDate, "2026-12-22");
+  assert.equal(upcomingTue.title, "需求评审");
+
+  // Qualified weekdays: 本周/这周/下周/下下周 + 星期/礼拜 + numeric
+  assert.equal(parseQuickCapture("本周五 复盘", sampleTags, 0, 15, monOpts).targetDate, "2026-12-18");
+  assert.equal(parseQuickCapture("这周日 休息", sampleTags, 0, 15, monOpts).targetDate, "2026-12-20");
+  assert.equal(parseQuickCapture("下周一 09:30 周会", sampleTags, 0, 15, monOpts).targetDate, "2026-12-21");
+  assert.equal(parseQuickCapture("下星期五 圣诞聚餐", sampleTags, 0, 15, monOpts).targetDate, "2026-12-25");
+  assert.equal(parseQuickCapture("下礼拜天 出行", sampleTags, 0, 15, monOpts).targetDate, "2026-12-27");
+  assert.equal(parseQuickCapture("下下周三 发布", sampleTags, 0, 15, monOpts).targetDate, "2026-12-30");
+  assert.equal(parseQuickCapture("大后天 提交报告", sampleTags, 0, 15, monOpts).targetDate, "2026-12-17");
+
+  // Explicit dates: M月D日 / M月D号 / M/D / M-D / YYYY-MM-DD / YYYY.MM.DD / YYYY年M月D日
+  const cnMd = parseQuickCapture("提交年报 12月25日 16:00 1h #工作 #P1", sampleTags, 0, 15, monOpts);
+  assert.equal(cnMd.datePrefix, "12月25日");
+  assert.equal(cnMd.targetDate, "2026-12-25");
+  assert.equal(cnMd.title, "提交年报");
+  assert.equal(cnMd.startMin, 960);
+  assert.equal(cnMd.duration, 60);
+  assert.equal(cnMd.priority, "P1");
+  assert.equal(cnMd.tagId, "work");
+
+  assert.equal(parseQuickCapture("12月26号 整理材料", sampleTags, 0, 15, monOpts).targetDate, "2026-12-26");
+  assert.equal(parseQuickCapture("12/28 项目收尾", sampleTags, 0, 15, monOpts).targetDate, "2026-12-28");
+  assert.equal(parseQuickCapture("项目收尾 12-29", sampleTags, 0, 15, monOpts).targetDate, "2026-12-29");
+  assert.equal(parseQuickCapture("2027-02-01 开工", sampleTags, 0, 15, monOpts).targetDate, "2027-02-01");
+  assert.equal(parseQuickCapture("2027.03.15 审计", sampleTags, 0, 15, monOpts).targetDate, "2027-03-15");
+  assert.equal(parseQuickCapture("2027年5月1日 放假", sampleTags, 0, 15, monOpts).targetDate, "2027-05-01");
+
+  // Past month/day without year rolls over to next year
+  const rollover = parseQuickCapture("1月5日 10:00 季度规划", sampleTags, 0, 15, monOpts);
+  assert.equal(rollover.targetDate, "2027-01-05");
+  assert.equal(rollover.title, "季度规划");
+
+  // Invalid dates & non-delimited natural sentences & version numbers are left untouched
+  const invalidFeb = parseQuickCapture("2月30日 检查清单", sampleTags, 0, 15, monOpts);
+  assert.equal(invalidFeb.datePrefix, null);
+  assert.equal(invalidFeb.title, "2月30日 检查清单");
+
+  const nonLeap = parseQuickCapture("2026-02-29 无效日期", sampleTags, 0, 15, monOpts);
+  assert.equal(nonLeap.datePrefix, null);
+  assert.equal(nonLeap.title, "2026-02-29 无效日期");
+
+  const prose = parseQuickCapture("周五的例会 修复 2.14 问题", sampleTags, 0, 15, monOpts);
+  assert.equal(prose.datePrefix, null);
+  assert.equal(prose.title, "周五的例会 修复 2.14 问题");
+
+  // Inline date replacement / toggling
+  assert.equal(replaceQuickDatePrefix("评审 下周五 14:30", "明天"), "明天 评审 14:30");
+  assert.equal(toggleQuickDatePrefix("评审 下周一 10:00", "下周一"), "评审 10:00");
+  assert.equal(extractDateFromText("写周报 下周五 #工作", monOpts).cleaned, "写周报 #工作");
 });

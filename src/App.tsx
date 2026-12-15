@@ -13,6 +13,8 @@ import { MonthView } from "./components/MonthView";
 import { RecurringView } from "./components/RecurringView";
 import { SettingsView } from "./components/SettingsView";
 import { TitleBar } from "./components/TitleBar";
+import { PomodoroTitleBarWidget } from "./components/PomodoroTitleBarWidget";
+import { usePomodoro, usePomodoroActions, type FocusTarget } from "./components/FloatingPomodoro";
 import { TooltipHost } from "./components/TooltipHost";
 import { TrashView } from "./components/TrashView";
 import { useSubtaskPointerDrag } from "./components/useTimelineSubtaskDrop";
@@ -27,11 +29,15 @@ import {
   deleteDraft,
   deleteTag,
   emptyTrash,
+  updateTag,
   getFloatingState,
+  getPomodoroWindowState,
   getWorkspaceSnapshot,
+  isDesktopRuntime,
   listRecurringOccurrencesRange,
   onFloatingStateUpdated,
   onMainFocusRequest,
+  onPomodoroWindowState,
   onReminderActivated,
   onWorkspaceUpdated,
   postponeRecurringOccurrence,
@@ -40,6 +46,8 @@ import {
   restoreRecurringRule,
   restoreTask,
   setAppWindowTitle,
+  openPomodoroWindow,
+  togglePomodoroWindow,
   setRecurringOccurrenceState,
   setUiSetting,
   softDeleteTask,
@@ -293,11 +301,62 @@ export default function App() {
     [],
   );
   const appUpdate = useAppUpdate(loaded && !savingSettings, settings, showToast);
+  const { state: pomo, run: runPomo } = usePomodoro(showToast);
+  const pomoActions = usePomodoroActions(pomo, runPomo);
+  const [pomodoroWindowVisible, setPomodoroWindowVisible] = useState(false);
+
+  useEffect(() => {
+    if (!isDesktopRuntime()) return;
+    let disposed = false;
+    void getPomodoroWindowState()
+      .then((s) => {
+        if (!disposed) setPomodoroWindowVisible(Boolean(s.visible));
+      })
+      .catch(() => {});
+    const unlisten = onPomodoroWindowState((s) => {
+      if (!disposed) setPomodoroWindowVisible(Boolean(s.visible));
+    });
+    return () => {
+      disposed = true;
+      void unlisten.then((stop) => stop());
+    };
+  }, []);
+
+  const handleOpenFloatingFocus = useCallback(async () => {
+    try {
+      const next = await openPomodoroWindow();
+      setPomodoroWindowVisible(Boolean(next.visible));
+    } catch (err) {
+      showToast(`打开番茄浮窗失败：${String(err)}`, true);
+    }
+  }, [showToast]);
+
+  const handleToggleFloatingFocus = useCallback(async () => {
+    try {
+      const next = await togglePomodoroWindow();
+      setPomodoroWindowVisible(Boolean(next.visible));
+    } catch (err) {
+      showToast(`切换番茄浮窗失败：${String(err)}`, true);
+    }
+  }, [showToast]);
+
+  const handleStartFocus = useCallback(
+    async (target: FocusTarget) => {
+      const ok = await pomoActions.startFocus({ ...target, openFloating: true });
+      if (ok) {
+        showToast(`已开始专注「${target.title ?? "自由专注"}」`, false, undefined, {
+          label: "查看番茄钟",
+          onClick: handleOpenFloatingFocus,
+        });
+      }
+    },
+    [pomoActions, showToast, handleOpenFloatingFocus],
+  );
 
   const flashWovenTask = useCallback((taskId: string) => {
     setJustWovenTaskId(taskId);
     if (wovenHighlightTimerRef.current) window.clearTimeout(wovenHighlightTimerRef.current);
-    wovenHighlightTimerRef.current = window.setTimeout(() => setJustWovenTaskId(null), 1500);
+    wovenHighlightTimerRef.current = window.setTimeout(() => setJustWovenTaskId(null), 2200);
   }, []);
 
   const refreshWorkspace = useCallback(async () => {
@@ -1164,6 +1223,24 @@ export default function App() {
           subtasks: [],
         });
         setTasks((prev) => [created, ...prev]);
+        const locateCreatedTask = () => {
+          setMonthEntryDate(null);
+          if (created.mode === "timeline") {
+            if (activeModule !== "workbench" || calendarView !== "day" || targetDate !== selectedDate) {
+              navigate({ activeModule: "workbench", calendarView: "day", selectedDate: targetDate });
+            }
+          } else if (created.mode === "flex") {
+            if (activeModule !== "workbench" || targetDate !== selectedDate) {
+              navigate({ activeModule: "workbench", calendarView, selectedDate: targetDate });
+            }
+          } else if (activeModule !== "workbench") {
+            navigate({ activeModule: "workbench", calendarView, selectedDate });
+          }
+          flashWovenTask(created.id);
+        };
+        if (activeModule === "workbench") {
+          locateCreatedTask();
+        }
         const tg = tags.find((t) => t.id === created.tagId);
         const tgHint = tg ? ` · #${tg.name}` : "";
         const datePrefixText = targetDate !== selectedDate ? `${formatDateShortCn(targetDate)} ` : "";
@@ -1173,6 +1250,11 @@ export default function App() {
             : created.mode === "flex"
               ? `已加入${datePrefixText}全天安排${tgHint}`
               : `已加入待安排（${fmtDuration(created.duration)}${tgHint}）`,
+          false,
+          undefined,
+          activeModule !== "workbench"
+            ? { label: "定位查看", onClick: locateCreatedTask }
+            : undefined,
         );
         return true;
       } catch (error) {
@@ -1180,7 +1262,18 @@ export default function App() {
         return false;
       }
     },
-    [createModalOpen, tags, settings.defaultDuration, settings.snapStep, selectedDate, showToast],
+    [
+      createModalOpen,
+      tags,
+      settings.defaultDuration,
+      settings.snapStep,
+      activeModule,
+      calendarView,
+      selectedDate,
+      navigate,
+      flashWovenTask,
+      showToast,
+    ],
   );
 
   const handleCreateFromModal = useCallback(
@@ -1585,6 +1678,22 @@ export default function App() {
     [showToast],
   );
 
+  const handleUpdateTag = useCallback(
+    async (tagId: string, name: string, color: TagColor): Promise<boolean> => {
+      try {
+        const updated = await updateTag(tagId, name, color);
+        setTags((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        showToast(`已更新标签 #${updated.name}`);
+        return true;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        showToast(`更新标签失败：${message}`, true);
+        return false;
+      }
+    },
+    [showToast],
+  );
+
   const handleDeleteTag = useCallback(
     async (tagId: string): Promise<boolean> => {
       try {
@@ -1739,6 +1848,13 @@ export default function App() {
           setCreateModalOpen(true);
         }}
         onError={(msg) => showToast(msg, true)}
+        pomodoroWidget={
+          <PomodoroTitleBarWidget
+            state={pomo}
+            windowVisible={pomodoroWindowVisible}
+            onToggleWindow={handleToggleFloatingFocus}
+          />
+        }
       />
 
       <div className="dw-workspace-body">
@@ -1814,6 +1930,7 @@ export default function App() {
               shouldSuppressPoolClick={shouldSuppressPoolClick}
               onSubtaskPointerDown={subtaskDrag.startDrag}
               shouldSuppressSubtaskClick={subtaskDrag.shouldSuppressClick}
+              onStartFocus={pomo ? (target) => void handleStartFocus(target) : undefined}
             />
 
             <div className="dw-canvas">
@@ -1880,6 +1997,7 @@ export default function App() {
                     onRequestRescheduleOccurrence={handleRequestRescheduleOccurrence}
                     onInlineCreateTask={handleInlineCreateTask}
                     onLocateTodayToast={(msg, isError) => showToast(msg, isError)}
+                    onStartFocus={pomo ? (target) => void handleStartFocus(target) : undefined}
                   />
                 </div>
               ) : (
@@ -1928,6 +2046,7 @@ export default function App() {
             onQuickWeaveTask={(task) => handleQuickWeaveTask(task)}
             onToggleSubtaskDone={handleToggleSubtaskDone}
             onReorderSubtasks={handleReorderSubtasks}
+            onStartFocus={pomo ? (target) => void handleStartFocus(target) : undefined}
           />
         )}
 
@@ -2005,8 +2124,11 @@ export default function App() {
             onUpdateSetting={(k, v) => void handleUpdateSetting(k, v)}
             onFloatingStateChange={setFloatingState}
             onCreateTag={handleCreateTag}
+            onUpdateTag={handleUpdateTag}
             onDeleteTag={handleDeleteTag}
             onNotify={showToast}
+            pomodoroState={pomo}
+            onRunPomodoro={runPomo}
           />
         )}
 
@@ -2030,6 +2152,7 @@ export default function App() {
           onSaveTask={handleSaveInspectorTask}
           onDeleteTask={handleSoftDeleteTask}
           onNotify={showToast}
+          onStartFocus={pomo ? handleStartFocus : undefined}
         />
 
         {/* LEFT SLIDE-OVER DRAFTS DRAWER (336px) */}
@@ -2249,6 +2372,7 @@ export default function App() {
         </div>
       )}
 
+      {pomoActions.dialog}
       {/* UNIFIED WHITE-CARD PORTAL TOOLTIP HOST */}
       <TooltipHost />
     </div>

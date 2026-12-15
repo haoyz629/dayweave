@@ -9,6 +9,9 @@ mod floating_window;
 mod holiday_calendar;
 mod legacy;
 mod mcp;
+mod pomodoro;
+mod pomodoro_sound;
+mod pomodoro_window;
 
 #[cfg(test)]
 mod logo_test;
@@ -138,6 +141,17 @@ fn create_tag(
     color: String,
 ) -> Result<TagDto, String> {
     with_database_emit(&app, &state, |db| db.create_tag(&name, &color))
+}
+
+#[tauri::command]
+fn update_tag(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tag_id: String,
+    name: String,
+    color: String,
+) -> Result<TagDto, String> {
+    with_database_emit(&app, &state, |db| db.update_tag(&tag_id, &name, &color))
 }
 
 #[tauri::command]
@@ -438,8 +452,8 @@ async fn set_floating_view(app: AppHandle, view: String) -> Result<FloatingState
 }
 
 #[tauri::command]
-async fn set_floating_capsule_quick_open(app: AppHandle, open: bool) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || floating_window::set_capsule_quick_open(&app, open))
+async fn set_floating_capsule_quick_open(app: AppHandle, open: bool, menu: Option<bool>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || floating_window::set_capsule_quick_open(&app, open, menu.unwrap_or(false)))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -954,9 +968,10 @@ fn initialize_app_logo(app: AppHandle) -> Result<(), String> {
 fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
     let toggle_main = MenuItem::with_id(app, "main_toggle", "显示 / 隐藏主窗口", true, None::<&str>)?;
     let toggle_floating = MenuItem::with_id(app, "floating_toggle", "显示 / 隐藏桌面浮窗", true, None::<&str>)?;
+    let toggle_pomodoro = MenuItem::with_id(app, "pomodoro_toggle", "显示 / 隐藏番茄浮窗", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&toggle_main, &toggle_floating, &sep, &quit])?;
+    let menu = Menu::with_items(app, &[&toggle_main, &toggle_floating, &toggle_pomodoro, &sep, &quit])?;
     let builder = TrayIconBuilder::with_id("main-tray")
         .icon(tray_logo())
         .menu(&menu)
@@ -968,6 +983,12 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
                 let app_clone = app.clone();
                 tauri::async_runtime::spawn_blocking(move || {
                     let _ = floating_window::toggle_visible(&app_clone);
+                });
+            }
+            "pomodoro_toggle" => {
+                let app_clone = app.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _ = pomodoro_window::toggle_window(&app_clone);
                 });
             }
             "quit" => app.exit(0),
@@ -1035,6 +1056,10 @@ fn launch_reminder_worker(app: AppHandle) {
 }
 
 fn show_task_reminder(app: &AppHandle, block: TaskBlockNotificationDto, is_snoozed: bool) {
+    // Both normal and snoozed reminders have already been claimed; never replay muted ones.
+    if app.state::<pomodoro::PomodoroRuntime>().mutes(&block.task_id, &block.block_id) {
+        return;
+    }
     match desktop_notifications::task_reminder(
         &block.block_id,
         &block.task_id,
@@ -1221,6 +1246,7 @@ pub fn run() {
             fs::create_dir_all(&data_dir)?;
             let mut database = Database::open(data_dir.join(legacy::DATABASE_NAME))?;
             let _ = database.purge_expired_trash();
+            application.manage(pomodoro::PomodoroRuntime::new(&database)?);
             application.manage(AppState {
                 database: Arc::new(Mutex::new(database)),
             });
@@ -1228,6 +1254,7 @@ pub fn run() {
             application.manage(mcp::McpRuntime::new());
             reconcile_autostart_on_startup(application.handle());
             application.manage(floating_window::FloatingRuntime::new());
+            application.manage(pomodoro_window::PomodoroWindowRuntime::new());
             application.manage(app_update::AppUpdateState::default());
             legacy::migrate_local_storage(&application.path().app_local_data_dir()?)?;
             tauri::WebviewWindowBuilder::from_config(
@@ -1253,10 +1280,21 @@ pub fn run() {
                 eprintln!("Windows 通知初始化失败：{error}");
             }
             launch_holiday_worker(app_handle.clone());
+            pomodoro::launch(app_handle.clone());
             launch_reminder_worker(app_handle);
             Ok(())
         })
         .on_window_event(|window: &Window, event: &WindowEvent| {
+            if window.label() == pomodoro_window::POMODORO_LABEL {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let app_clone = window.app_handle().clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _ = pomodoro_window::close_window(&app_clone);
+                    });
+                }
+                return;
+            }
             if window.label() == floating_window::FLOATING_LABEL {
                 match event {
                     WindowEvent::CloseRequested { api, .. } => {
@@ -1316,6 +1354,7 @@ pub fn run() {
             database::backup::cancel_workspace_restore,
             database::backup::restore_workspace_backup,
             create_tag,
+            update_tag,
             delete_tag,
             create_task,
             update_task,
@@ -1356,6 +1395,33 @@ pub fn run() {
             toggle_floating_window,
             set_floating_view,
             set_floating_capsule_quick_open,
+            pomodoro::get_pomodoro_state,
+            pomodoro::pomodoro_start,
+            pomodoro::play_pomodoro_chime,
+            pomodoro::pomodoro_pause,
+            pomodoro::pomodoro_toggle,
+            pomodoro::pomodoro_resume,
+            pomodoro::pomodoro_reset,
+            pomodoro::pomodoro_skip,
+            pomodoro::pomodoro_add_minutes,
+            pomodoro::pomodoro_bind_task,
+            pomodoro::update_pomodoro_settings,
+            pomodoro::list_pomodoro_daily_stats,
+            pomodoro_window::get_pomodoro_window_state,
+            pomodoro_window::open_pomodoro_window,
+            pomodoro_window::close_pomodoro_window,
+            pomodoro_window::toggle_pomodoro_window,
+            pomodoro_window::set_pomodoro_window_mini,
+            pomodoro_window::set_pomodoro_dock_collapsed,
+            pomodoro_window::set_pomodoro_window_height,
+            pomodoro_window::set_pomodoro_window_mini_width,
+            pomodoro_window::begin_pomodoro_drag,
+            pomodoro_window::update_pomodoro_drag,
+            pomodoro_window::end_pomodoro_drag,
+            pomodoro_window::begin_pomodoro_mini_resize,
+            pomodoro_window::update_pomodoro_mini_resize,
+            pomodoro_window::end_pomodoro_mini_resize,
+            pomodoro_window::reset_pomodoro_mini_size,
             set_floating_layer,
             set_floating_locked,
             set_floating_edge_snap,

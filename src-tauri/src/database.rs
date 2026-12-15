@@ -19,6 +19,10 @@ use crate::holiday_calendar::{
 #[path = "database_backup.rs"]
 pub(crate) mod backup;
 
+#[path = "database_pomodoro.rs"]
+mod database_pomodoro;
+pub use database_pomodoro::{PomodoroDailyStatDto, PomodoroSession};
+
 #[path = "database_reminder.rs"]
 mod database_reminder;
 
@@ -26,7 +30,7 @@ mod database_reminder;
 mod database_subtasks;
 
 const BASE_SCHEMA_VERSION: i64 = 2;
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 const TRASH_RETENTION_DAYS: i64 = 30;
 
 pub struct Database {
@@ -584,6 +588,9 @@ impl Database {
         if version < 4 {
             tx.execute_batch(database_subtasks::MIGRATION)?;
         }
+        if version < 5 {
+            tx.execute_batch(database_pomodoro::MIGRATION)?;
+        }
         tx.execute_batch(database_reminder::MIGRATION)?;
         if version < SCHEMA_VERSION {
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -747,6 +754,40 @@ impl Database {
         )?;
         Ok(TagDto {
             id,
+            name: clean_name,
+            color: parsed_color.as_str().to_string(),
+        })
+    }
+
+    pub fn update_tag(&mut self, tag_id: &str, name: &str, color: &str) -> AppResult<TagDto> {
+        let clean_name = validate_tag_name(name)?;
+        let parsed_color = TagColor::parse(color)?;
+        let found: bool = self
+            .connection
+            .query_row("SELECT 1 FROM tags WHERE id = ?1", [tag_id], |_| Ok(true))
+            .optional()?
+            .unwrap_or(false);
+        if !found {
+            return Err(AppError::NotFound("找不到指定标签".into()));
+        }
+        let conflict: bool = self
+            .connection
+            .query_row(
+                "SELECT 1 FROM tags WHERE LOWER(name) = LOWER(?1) AND id != ?2",
+                params![clean_name, tag_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if conflict {
+            return Err(AppError::Domain(format!("标签「{clean_name}」已存在")));
+        }
+        self.connection.execute(
+            "UPDATE tags SET name = ?1, color = ?2 WHERE id = ?3",
+            params![clean_name, parsed_color.as_str(), tag_id],
+        )?;
+        Ok(TagDto {
+            id: tag_id.to_string(),
             name: clean_name,
             color: parsed_color.as_str().to_string(),
         })
@@ -2253,6 +2294,18 @@ mod tests {
             date_end: "2026-10-01".into(),
         }).unwrap();
         assert_eq!(draft.tag_id, tg.id);
+
+        // Rename and recolor keep the same tag id so tasks/drafts automatically reflect changes
+        let updated = db.update_tag(&tg.id, "#独立开发", "indigo").unwrap();
+        assert_eq!((updated.id.as_str(), updated.name.as_str(), updated.color.as_str()), (tg.id.as_str(), "独立开发", "indigo"));
+        // Color-only change with same name is allowed
+        let recolored = db.update_tag(&tg.id, "独立开发", "rose").unwrap();
+        assert_eq!((recolored.name.as_str(), recolored.color.as_str()), ("独立开发", "rose"));
+        // Duplicate against another existing tag is rejected
+        let other = db.create_tag("复盘", "amber").unwrap();
+        assert!(db.update_tag(&tg.id, "复盘", "blue").is_err());
+        assert!(db.update_tag("tg-nonexistent", "任意", "blue").is_err());
+        db.delete_tag(&other.id).unwrap();
 
         db.delete_tag(&tg.id).unwrap();
         let reloaded = db.get_task(&task.id).unwrap();

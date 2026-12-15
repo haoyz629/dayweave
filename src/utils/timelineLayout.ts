@@ -65,6 +65,77 @@ export function snapMinutes(mins: number, step: number): number {
   return Math.round(mins / step) * step;
 }
 
+export interface TimelineDragComputeInput {
+  kind: "move" | "resize-top" | "resize-bottom";
+  startY: number;
+  startScrollTop: number;
+  origStart: number;
+  origDur: number;
+  moved: boolean;
+}
+
+export interface TimelineDragComputeResult {
+  curStart: number;
+  curDur: number;
+  moved: boolean;
+}
+
+/**
+ * Computes live startMin and duration during a timeline move/resize gesture,
+ * incorporating any scroll container offset accrued since mousedown so the
+ * block edge stays locked to the cursor during edge auto-scroll or wheel scroll.
+ */
+export function computeTimelineDragGeometry(
+  input: TimelineDragComputeInput,
+  clientY: number,
+  currentScrollTop: number,
+  step: number,
+  totalMins = 24 * 60,
+): TimelineDragComputeResult {
+  const dy = (clientY - input.startY) + (currentScrollTop - input.startScrollTop);
+  if (!input.moved && Math.abs(dy) <= 3) {
+    return { curStart: input.origStart, curDur: input.origDur, moved: false };
+  }
+  const end = input.origStart + input.origDur;
+  let curStart = input.origStart;
+  let curDur = input.origDur;
+  if (dy !== 0) {
+    const snappedStart = snapMinutes(input.origStart + dy, step);
+    if (input.kind === "resize-bottom") {
+      const snappedEnd = snapMinutes(end + dy, step);
+      curDur = Math.max(15, Math.min(totalMins, snappedEnd) - input.origStart);
+    } else if (input.kind === "resize-top") {
+      curStart = Math.max(0, Math.min(end - 15, snappedStart));
+      curDur = end - curStart;
+    } else {
+      curStart = Math.max(0, Math.min(totalMins - input.origDur, snappedStart));
+    }
+  }
+  return { curStart, curDur, moved: true };
+}
+
+/**
+ * Returns per-frame vertical scroll delta (px) when pointer nears or crosses
+ * the top/bottom edge of the timeline scroll viewport during drag/resize/select.
+ */
+export function computeEdgeAutoScrollDelta(
+  clientY: number,
+  viewportTop: number,
+  viewportBottom: number,
+  zonePx = 56,
+): number {
+  if (viewportBottom <= viewportTop || zonePx <= 0) return 0;
+  if (clientY > viewportBottom - zonePx) {
+    const depth = Math.min(zonePx * 2, clientY - (viewportBottom - zonePx));
+    return Math.round(3 + (depth / zonePx) * 7);
+  }
+  if (clientY < viewportTop + zonePx) {
+    const depth = Math.min(zonePx * 2, (viewportTop + zonePx) - clientY);
+    return -Math.round(3 + (depth / zonePx) * 7);
+  }
+  return 0;
+}
+
 /**
  * Finds the best available timeslot on a day for quick-weave (`织入`) or calendar drop.
  * Prefers slots starting from `preferredStartMin` (e.g. next quarter-hour if today, or 09:30),

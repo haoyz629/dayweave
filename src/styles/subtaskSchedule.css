@@ -5,6 +5,14 @@
   align-items: center;
   gap: 6px;
 }
+.dw-subtask-main {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+.dw-subtask-main > .dw-all-task-subtask,
 .dw-subtask-details > .dw-all-task-subtask { flex: 1 1 auto; min-width: 0; }
 .dw-subtask-facts {
   display: inline-flex;
@@ -16,7 +24,63 @@
   font-variant-numeric: tabular-nums;
   line-height: 1.4;
 }
-.dw-subtask-completion { color: var(--w-success-text); white-space: nowrap; }
+.dw-subtask-completion {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3.5px;
+  height: 17px;
+  padding: 0 5.5px;
+  border-radius: 5px;
+  background: var(--w-success-soft);
+  border: 1px solid var(--w-success-border);
+  color: var(--w-success-text);
+  font-family: var(--w-font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  letter-spacing: -0.01em;
+}
+.dw-subtask-completion svg {
+  flex-shrink: 0;
+  opacity: 0.9;
+}
+.dw-subtask-completion-text {
+  line-height: 1;
+}
+
+/* Narrow left panel: stack completion pill quietly below subtask title so text is never crushed and action buttons stay aligned */
+.dw-left-panel .dw-sortable-subtask-row:has(> .dw-subtask-details.has-completion) {
+  align-items: flex-start;
+  padding-block: 1px;
+}
+.dw-left-panel .dw-sortable-subtask-row:has(> .dw-subtask-details.has-completion) > .dw-subtask-grip {
+  margin-top: -1px;
+}
+.dw-left-panel .dw-subtask-details.has-completion {
+  align-items: flex-start;
+}
+.dw-left-panel .dw-subtask-details.has-completion > .dw-subtask-main {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+.dw-left-panel .dw-subtask-details.has-completion .dw-all-task-subtask {
+  width: 100%;
+  flex: 0 0 auto;
+  line-height: 1.35;
+}
+.dw-left-panel .dw-subtask-details.has-completion .dw-subtask-completion {
+  margin-left: 23px;
+  height: 16px;
+  padding: 0 5px;
+  font-size: 10px;
+}
+.dw-left-panel .dw-subtask-details.has-completion > .dw-subtask-facts {
+  margin-top: -1px;
+}
 .dw-subtask-scheduled-icon.dw-subtask-completion-icon {
   background: transparent;
   color: var(--w-success-text);

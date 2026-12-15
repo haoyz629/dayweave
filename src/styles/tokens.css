@@ -8,6 +8,7 @@
   color-scheme: light;
 
   --w-font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --w-font-clock: "Segoe UI Variable Display", "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
   --w-font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
 
   /* Refined Cool-Skylight Mica Surface Ramp */
@@ -53,6 +54,21 @@
   --w-accent: #2563EB;
   --w-accent-hover: #1D4ED8;
   --w-accent-on: #FFFFFF;
+  --w-tomato: #D93824;
+  --w-tomato-hover: #B92B19;
+  --w-tomato-soft: rgba(217, 56, 36, 0.11);
+  --w-tomato-border: rgba(217, 56, 36, 0.30);
+  --w-tomato-ink: #B92B19;
+  --w-short-break: #047857;
+  --w-short-break-hover: #065F46;
+  --w-short-break-soft: rgba(5, 150, 105, 0.10);
+  --w-short-break-border: rgba(5, 150, 105, 0.28);
+  --w-short-break-ink: #047857;
+  --w-long-break: #684BC4;
+  --w-long-break-hover: #583DAE;
+  --w-long-break-soft: rgba(104, 75, 196, 0.10);
+  --w-long-break-border: rgba(104, 75, 196, 0.28);
+  --w-long-break-ink: #5B3FB3;
   --w-accent-grad: linear-gradient(180deg, #3474F6 0%, #2563EB 100%);
   --w-accent-soft: rgba(37, 99, 235, 0.10);
   --w-accent-border: rgba(37, 99, 235, 0.24);
@@ -162,8 +178,10 @@
   --w-count-pill-bg: rgba(148, 163, 184, 0.16);
   --w-prio-p1-bg: rgba(244, 63, 94, 0.13);
   --w-prio-p1-text: #BE123C;
+  --w-prio-p1-border: rgba(244, 63, 94, 0.28);
   --w-prio-p2-bg: rgba(245, 158, 11, 0.14);
   --w-prio-p2-text: #B45309;
+  --w-prio-p2-border: rgba(245, 158, 11, 0.30);
   --w-return-btn-bg: rgba(255, 255, 255, 0.92);
   --w-return-btn-hover: #FFFFFF;
   --w-woven-note-sep: rgba(15, 23, 42, 0.05);
@@ -303,6 +321,21 @@
   --w-accent: #286DF2;
   --w-accent-hover: #3478FA;
   --w-accent-on: #FFFFFF;
+  --w-tomato: #E04A38;
+  --w-tomato-hover: #EE5A48;
+  --w-tomato-soft: rgba(224, 74, 56, 0.22);
+  --w-tomato-border: rgba(255, 138, 128, 0.40);
+  --w-tomato-ink: #FF9488;
+  --w-short-break: #04825D;
+  --w-short-break-hover: #059669;
+  --w-short-break-soft: rgba(48, 209, 88, 0.16);
+  --w-short-break-border: rgba(48, 209, 88, 0.34);
+  --w-short-break-ink: #6CE58C;
+  --w-long-break: #6D4EC9;
+  --w-long-break-hover: #7D5FD9;
+  --w-long-break-soft: rgba(167, 139, 250, 0.16);
+  --w-long-break-border: rgba(196, 181, 253, 0.34);
+  --w-long-break-ink: #C4B5FD;
   --w-accent-grad: linear-gradient(180deg, #3A82FF 0%, #266CEF 100%);
   --w-accent-soft: rgba(10, 132, 255, 0.18);
   --w-accent-border: rgba(100, 181, 255, 0.36);

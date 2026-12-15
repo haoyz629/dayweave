@@ -5,6 +5,7 @@ import { subtaskCompletionLabel } from "../utils/subtaskSchedule";
 import { MIN_TIMELINE_BLOCK_HEIGHT } from "../utils/timelineLayout";
 import { taskTip, tip } from "./TooltipHost";
 import { PostponeDayButton } from "./PostponeDayButton";
+import { FocusIcon } from "./FloatingPomodoro";
 
 export interface ScheduledChild {
   id: string;
@@ -51,6 +52,7 @@ export function ScheduledSubtaskBlock({
   onToggle,
   onPostpone,
   onQuickRemove,
+  onStartFocus,
 }: {
   item: ScheduledChild;
   startMin: number;
@@ -67,6 +69,7 @@ export function ScheduledSubtaskBlock({
   onToggle: () => void;
   onPostpone: () => void;
   onQuickRemove: () => void;
+  onStartFocus?: () => void;
 }) {
   const { task, subtask } = item;
   const height = Math.max(MIN_TIMELINE_BLOCK_HEIGHT, duration);
@@ -175,6 +178,21 @@ export function ScheduledSubtaskBlock({
 
       {!subtask.done && (
         <div className="dw-hover-action-group dw-event-hover-action is-dual">
+          {onStartFocus && (
+            <button
+              type="button"
+              className="dw-return-pool-btn is-pomo"
+              aria-label={`开始专注：${subtask.text}`}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onStartFocus();
+              }}
+              {...tip("开始番茄专注", { side: "top" })}
+            >
+              <FocusIcon name="tomato" />
+            </button>
+          )}
           <PostponeDayButton date={item.schedule.date} onPostpone={onPostpone} />
           <button
             type="button"

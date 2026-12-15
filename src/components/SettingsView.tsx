@@ -1,4 +1,5 @@
 import {
+  type CSSProperties,
   FormEvent,
   type KeyboardEvent,
   type MutableRefObject,
@@ -35,6 +36,7 @@ import type {
   FloatingTheme,
   FloatingView,
   McpStatus,
+  PomodoroState,
   ResolvedTheme,
   Tag,
   TagColor,
@@ -45,6 +47,8 @@ import type { useAppUpdate } from "../app-update";
 import { AppUpdateSettings } from "./AppUpdateSettings";
 import { McpSettingsCard } from "./McpSettingsCard";
 import { DataBackupSettings } from "./DataBackupSettings";
+import { PomodoroSettingsSection } from "./PomodoroSettingsSection";
+import type { FocusRun } from "./FloatingPomodoro";
 import {
   computeActiveSettingsSection,
   computeSectionTargetScrollTop,
@@ -57,6 +61,7 @@ import { FluentSelect } from "./FluentSelect";
 import { FloatingShortcutSetting } from "./FloatingShortcutSetting";
 import { NewTaskShortcutSetting } from "./NewTaskShortcutSetting";
 import { ThemeModeIcon } from "./ThemeModeIcon";
+import { tip } from "./TooltipHost";
 
 interface SettingsNavItem {
   id: SettingsSection;
@@ -137,6 +142,18 @@ const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <rect x="3" y="4" width="18" height="16" rx="2.5" />
             <rect x="12" y="11" width="6" height="6" rx="1.2" />
+          </svg>
+        ),
+      },
+      {
+        id: "pomodoro",
+        label: "番茄专注",
+        previewTitle: "番茄专注",
+        icon: (
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="13.5" r="7.5" />
+            <path d="M12 10v3.5l2.2 1.4" />
+            <path d="M9.5 3.5h5M12 3.5V6" />
           </svg>
         ),
       },
@@ -239,8 +256,11 @@ interface SettingsViewProps {
   onUpdateSetting: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
   onFloatingStateChange: (next: FloatingState) => void;
   onCreateTag: (name: string, color: TagColor) => Promise<boolean>;
+  onUpdateTag: (tagId: string, name: string, color: TagColor) => Promise<boolean>;
   onDeleteTag: (tagId: string) => Promise<boolean>;
   onNotify: (msg: string, isError?: boolean) => void;
+  pomodoroState?: PomodoroState;
+  onRunPomodoro?: FocusRun;
 }
 
 export function SettingsView({
@@ -257,8 +277,11 @@ export function SettingsView({
   onUpdateSetting,
   onFloatingStateChange,
   onCreateTag,
+  onUpdateTag,
   onDeleteTag,
   onNotify,
+  pomodoroState,
+  onRunPomodoro,
 }: SettingsViewProps) {
   const holidaySnapshot = useHolidayCalendar();
   const scrollBodyRef = useRef<HTMLDivElement>(null);
@@ -315,11 +338,13 @@ export function SettingsView({
 
   const [newTagName, setNewTagName] = useState("");
   const [newTagColor, setNewTagColor] = useState<TagColor>("blue");
+  const [editingTag, setEditingTag] = useState<{ id: string; name: string; color: TagColor } | null>(null);
   const [autostart, setAutostart] = useState(false);
   const deleteDialogRef = useRef<HTMLDialogElement>(null);
   const [deleteTagTarget, setDeleteTagTarget] = useState<{ tag: Tag; count: number } | null>(null);
   const [deleteTagFailed, setDeleteTagFailed] = useState(false);
   const createTagAttempt = useSaveAttempt();
+  const updateTagAttempt = useSaveAttempt();
   const deleteTagAttempt = useSaveAttempt();
 
   const clearScrollLock = useCallback(() => {
@@ -692,6 +717,27 @@ export function SettingsView({
           tone: floatingState.visible && floatingState.shortcut ? undefined : "muted",
         },
       ],
+      pomodoro: [
+        {
+          label: "专注节奏",
+          value: pomodoroState
+            ? `${pomodoroState.settings.focusMinutes}/${pomodoroState.settings.shortBreakMinutes}/${pomodoroState.settings.longBreakMinutes} 分 · ${pomodoroState.settings.roundsPerCycle} 轮`
+            : "读取中…",
+          mono: Boolean(pomodoroState),
+          tone: pomodoroState ? undefined : "muted",
+        },
+        {
+          label: "浮窗外观",
+          value: !pomodoroState
+            ? "—"
+            : pomodoroState.settings.theme === "dark"
+              ? "暗色模式"
+              : pomodoroState.settings.theme === "light"
+                ? "浅色模式"
+                : "跟随主应用",
+          tone: pomodoroState ? undefined : "muted",
+        },
+      ],
       notifications: [
         { label: "桌面通知", value: settings.reminderEnabled ? "已开启" : "已关闭", tone: settings.reminderEnabled ? undefined : "muted" },
         {
@@ -745,6 +791,7 @@ export function SettingsView({
     hasUpdateAttention,
     holidaySnapshot.years,
     mcpStatus,
+    pomodoroState,
     resolvedTheme,
     settings.autoCheckAppUpdates,
     settings.closeToTray,
@@ -777,11 +824,31 @@ export function SettingsView({
   async function handleAddTag(e: FormEvent) {
     e.preventDefault();
     if (createTagAttempt.pending.current) return;
-    const clean = newTagName.trim().replace(/^#/, "");
+    const clean = newTagName.trim().replace(/^#/, "").trim();
     if (!clean) return;
     const created = await createTagAttempt.save(() => onCreateTag(clean, newTagColor));
     if (created) {
       setNewTagName("");
+    }
+  }
+
+  async function handleSaveEditTag(e: FormEvent) {
+    e.preventDefault();
+    if (!editingTag || updateTagAttempt.pending.current) return;
+    const orig = tags.find((t) => t.id === editingTag.id);
+    if (!orig) {
+      setEditingTag(null);
+      return;
+    }
+    const clean = editingTag.name.trim().replace(/^#/, "").trim();
+    if (!clean) return;
+    if (clean === orig.name && editingTag.color === orig.color) {
+      setEditingTag(null);
+      return;
+    }
+    const ok = await updateTagAttempt.save(() => onUpdateTag(editingTag.id, clean, editingTag.color));
+    if (ok) {
+      setEditingTag(null);
     }
   }
 
@@ -1046,9 +1113,96 @@ export function SettingsView({
                   <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                     {tags.map((tg) => {
                       const count = tasks.filter((t) => t.tagId === tg.id).length;
+                      const isEditing = editingTag?.id === tg.id;
+                      if (isEditing && editingTag) {
+                        const cleanDraftName = editingTag.name.trim().replace(/^#/, "").trim();
+                        const hasTagDiff = cleanDraftName !== tg.name || editingTag.color !== tg.color;
+                        const canSaveTag = cleanDraftName.length > 0 && cleanDraftName.length <= 24 && hasTagDiff && !updateTagAttempt.saving;
+                        return (
+                          <form
+                            key={tg.id}
+                            className="dw-tag-mgmt-row is-editing"
+                            onSubmit={handleSaveEditTag}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setEditingTag(null);
+                              }
+                            }}
+                          >
+                            <div className="dw-tag-edit-main">
+                              <input
+                                type="text"
+                                className="dw-input dw-tag-edit-input"
+                                aria-label="标签名称"
+                                maxLength={24}
+                                autoFocus
+                                disabled={updateTagAttempt.saving}
+                                value={editingTag.name}
+                                onChange={(e) =>
+                                  setEditingTag((prev) => (prev ? { ...prev, name: e.target.value } : null))
+                                }
+                                placeholder="输入标签名"
+                              />
+                              <div className="dw-tag-swatch-group" role="radiogroup" aria-label="选择标签颜色">
+                                {(["blue", "indigo", "emerald", "amber", "rose"] as const).map((color) => {
+                                  const selected = editingTag.color === color;
+                                  const colorLabel = getTagColorLabel(color, resolvedTheme, true);
+                                  return (
+                                    <button
+                                      key={color}
+                                      type="button"
+                                      role="radio"
+                                      aria-checked={selected}
+                                      aria-label={`颜色：${colorLabel}`}
+                                      disabled={updateTagAttempt.saving}
+                                      className={`dw-tag-swatch-btn${selected ? " is-selected" : ""}`}
+                                      style={{ "--swatch-color": TAG_COLOR_CSS[color] } as CSSProperties}
+                                      onClick={() =>
+                                        setEditingTag((prev) => (prev ? { ...prev, color } : null))
+                                      }
+                                      {...tip(colorLabel, { side: "top" })}
+                                    >
+                                      {selected && (
+                                        <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                                          <path
+                                            d="M2.4 6.2L4.9 8.7L9.6 3.5"
+                                            stroke="#FFFFFF"
+                                            strokeWidth="2"
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                          />
+                                        </svg>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                            <div className="dw-tag-edit-actions">
+                              <button
+                                type="button"
+                                className="dw-btn-ghost dw-tag-edit-btn-sm"
+                                disabled={updateTagAttempt.saving}
+                                onClick={() => setEditingTag(null)}
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="submit"
+                                className="dw-btn-primary dw-tag-edit-btn-sm"
+                                disabled={!canSaveTag}
+                              >
+                                保存
+                              </button>
+                            </div>
+                          </form>
+                        );
+                      }
                       return (
                         <div key={tg.id} className="dw-tag-mgmt-row">
-                          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
                             <span
                               style={{
                                 width: 10,
@@ -1064,18 +1218,29 @@ export function SettingsView({
                               {getTagColorLabel(tg.color, resolvedTheme)} · {count} 项任务
                             </span>
                           </div>
-                          <button
-                            type="button"
-                            className="dw-btn-text-danger"
-                            disabled={deleteTagAttempt.saving}
-                            onClick={() => {
-                              if (deleteTagAttempt.pending.current) return;
-                              setDeleteTagFailed(false);
-                              setDeleteTagTarget({ tag: tg, count });
-                            }}
-                          >
-                            删除
-                          </button>
+                          <div className="dw-tag-row-actions">
+                            <button
+                              type="button"
+                              className="dw-tag-edit-trigger"
+                              disabled={updateTagAttempt.saving || deleteTagAttempt.saving}
+                              onClick={() => setEditingTag({ id: tg.id, name: tg.name, color: tg.color })}
+                            >
+                              编辑
+                            </button>
+                            <button
+                              type="button"
+                              className="dw-btn-text-danger"
+                              disabled={deleteTagAttempt.saving}
+                              onClick={() => {
+                                if (deleteTagAttempt.pending.current) return;
+                                if (editingTag?.id === tg.id) setEditingTag(null);
+                                setDeleteTagFailed(false);
+                                setDeleteTagTarget({ tag: tg, count });
+                              }}
+                            >
+                              删除
+                            </button>
+                          </div>
                         </div>
                       );
                     })}
@@ -1386,7 +1551,7 @@ export function SettingsView({
                         <div>
                           <div className="dw-settings-row-title">边缘吸附与自动收起</div>
                           <div className="dw-settings-row-sub">
-                            拖至屏幕左、右或顶部外边缘自动吸附；置顶悬浮与贴靠桌面均支持自动收起为细条，鼠标靠边平滑展开
+                            拖至屏幕左、右或顶部外边缘自动吸附；置顶悬浮与贴靠桌面均支持自动收起为紧凑边缘标签，仅悬停或点击标签时平滑展开
                           </div>
                         </div>
                         <button
@@ -1415,6 +1580,36 @@ export function SettingsView({
                         onNotify={onNotify}
                       />
                     </>
+                  )}
+                </div>
+              </section>
+
+              {/* 6. Pomodoro Focus */}
+              <section
+                ref={(el) => {
+                  sectionRefs.current.pomodoro = el;
+                }}
+                id="dw-settings-section-pomodoro"
+                data-settings-section="pomodoro"
+                aria-labelledby="dw-settings-heading-pomodoro"
+                className={`dw-settings-section${pulsedSection === "pomodoro" ? " is-target-pulse" : ""}`}
+              >
+                <div className="dw-settings-card">
+                  {pomodoroState && onRunPomodoro ? (
+                    <PomodoroSettingsSection
+                      headingId="dw-settings-heading-pomodoro"
+                      state={pomodoroState}
+                      run={onRunPomodoro}
+                      onNotify={onNotify}
+                    />
+                  ) : (
+                    <div className="dw-settings-pomo-block" aria-label="番茄专注设置">
+                      <div id="dw-settings-heading-pomodoro" className="dw-settings-card-title">番茄专注</div>
+                      <div className="dw-pomo-loading-skeleton" aria-busy="true">
+                        <span className="dw-pomo-skel-bar is-wide" />
+                        <span className="dw-pomo-skel-bar" />
+                      </div>
+                    </div>
                   )}
                 </div>
               </section>

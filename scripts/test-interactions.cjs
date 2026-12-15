@@ -117,11 +117,11 @@ function fixture(mode) {
     state.floating = {visible:true, shortcut:'Alt+Shift+Space'};
     if (new URLSearchParams(location.search).has('capsule')) {
       Object.assign(state.floating, {view:'capsule', lastExpandedView:'today', layer:'top', edgeSnap:true, dockedEdge:'left', dockCollapsed:false, locked:true, opacity:92});
-      state.events = new Map();
-      state.emit = (event,payload) => {
-        for (const [id,name] of state.events) if (event === name) ls[id-1]({event,id,payload});
-      };
     }
+    state.events = new Map();
+    state.emit = (event,payload) => {
+      for (const [id,name] of state.events) if (event === name) ls[id-1]({event,id,payload});
+    };
     state.snap.tags = [{id:'work',name:'work',color:'blue'}, {id:'shop',name:'workshop',color:'rose'}];
     state.snap.drafts = [{...task,id:'tagged-draft',title:'Tagged draft',mode:'pool',tagId:'work'}];
     state.snap.tasks.push(...['Timeline drop','Mini calendar drop','Month drop'].map(title=>({...task,id:title,title,mode:'pool',startMin:0,duration:45})));
@@ -201,6 +201,100 @@ function fixture(mode) {
         state.emit('workspace-updated', 'restored');
         return 'C:/fake/backups/恢复前.dayweave-backup';
       case 'reveal_exported_file': return null;
+      case 'get_pomodoro_window_state':
+      case 'set_pomodoro_dock_collapsed':
+      case 'set_pomodoro_window_mini':
+      case 'toggle_pomodoro_window':
+      case 'open_pomodoro_window': {
+        const win = state.pomodoroWindow ??= {visible:false,mini:false,alwaysOnTop:true,avoidSidebar:true,dodging:false};
+        if (cmd==='toggle_pomodoro_window') win.visible=!win.visible;
+        if (cmd==='open_pomodoro_window') win.visible=true;
+        if (cmd==='set_pomodoro_window_mini') win.mini=args.mini;
+        if (cmd==='set_pomodoro_dock_collapsed') win.dockCollapsed=args.collapsed;
+        return structuredClone(win);
+      }
+      case 'get_pomodoro_state': {
+        state.pomodoro ??= {
+          revision:0, generation:0, phaseId:0, ready:false, phase:'focus', status:'idle', totalSeconds:1500, remainingSeconds:1500,
+          boundTaskId:null, boundSubtaskId:null, boundTitle:null, boundMeta:null,
+          todayCompletedCount:0, todayFocusMinutes:0,
+          settings:{focusMinutes:25,shortBreakMinutes:5,longBreakMinutes:15,roundsPerCycle:4,autoStartBreak:true,soundEnabled:true,muteScheduleReminder:true,keepDockedVisible:false},
+        };
+        return structuredClone(state.pomodoro);
+      }
+      case 'pomodoro_start':
+      case 'pomodoro_bind_task':
+      case 'pomodoro_toggle':
+      case 'pomodoro_reset':
+      case 'pomodoro_skip':
+      case 'pomodoro_add_minutes':
+      case 'update_pomodoro_settings':
+      case 'play_pomodoro_chime': {
+        if (cmd === 'play_pomodoro_chime') return null;
+        const p = state.pomodoro ??= {
+          revision:0, generation:0, phaseId:0, ready:false, phase:'focus', status:'idle', totalSeconds:1500, remainingSeconds:1500,
+          boundTaskId:null, boundSubtaskId:null, boundTitle:null, boundMeta:null,
+          todayCompletedCount:0, todayFocusMinutes:0,
+          settings:{focusMinutes:25,shortBreakMinutes:5,longBreakMinutes:15,roundsPerCycle:4,autoStartBreak:true,soundEnabled:true,muteScheduleReminder:true,keepDockedVisible:false},
+        };
+        const phaseSecs = (ph) => 60 * (ph==='focus' ? p.settings.focusMinutes : ph==='short' ? p.settings.shortBreakMinutes : p.settings.longBreakMinutes);
+        if (cmd === 'update_pomodoro_settings') {
+          p.settings = {...args.settings};
+          if (p.status === 'idle') { p.totalSeconds = phaseSecs(p.phase); p.remainingSeconds = p.totalSeconds; }
+        } else if (cmd === 'pomodoro_start' || cmd === 'pomodoro_toggle' || cmd === 'pomodoro_bind_task') {
+          const input = args.input ?? {};
+          if (input.expectedGeneration !== undefined && input.expectedGeneration !== p.generation) throw '计时状态已变化';
+          const busy = p.status !== 'idle';
+          const changed = (input.taskId !== undefined || input.title !== undefined)
+            && ((input.taskId ?? null) !== p.boundTaskId || (input.subtaskId ?? null) !== p.boundSubtaskId);
+          if (cmd === 'pomodoro_start' && !input.replace && busy && ((input.phase && input.phase !== p.phase) || changed)) throw '需要确认';
+          if (cmd === 'pomodoro_bind_task' && !input.replace && busy && p.phase === 'focus' && changed) throw '需要确认';
+          if (cmd === 'pomodoro_toggle' && p.status !== 'idle') {
+            p.status = p.status === 'running' ? 'paused' : 'running';
+          } else {
+            if (cmd !== 'pomodoro_bind_task') {
+              const restart = input.replace || p.status === 'idle';
+              if (input.phase && (restart || input.phase !== p.phase)) {
+                p.phase = input.phase;
+                p.totalSeconds = phaseSecs(p.phase);
+                p.remainingSeconds = p.totalSeconds;
+              }
+              p.status = 'running';
+              p.ready = false;
+            }
+            if (input.taskId !== undefined || input.title !== undefined) {
+              p.boundTaskId = input.taskId ?? null;
+              p.boundSubtaskId = input.subtaskId ?? null;
+              p.boundTitle = input.title ?? null;
+              p.boundMeta = input.meta ?? null;
+            }
+          }
+        } else if (cmd === 'pomodoro_reset') {
+          if (args.expectedGeneration !== undefined && args.expectedGeneration !== p.generation) throw '计时状态已变化';
+          p.phaseId++;
+          p.ready = false;
+          p.phase = args.phase ?? p.phase;
+          p.status = 'idle';
+          p.totalSeconds = phaseSecs(p.phase);
+          p.remainingSeconds = p.totalSeconds;
+        } else if (cmd === 'pomodoro_skip') {
+          if (args.expectedGeneration !== undefined && args.expectedGeneration !== p.generation) throw '计时状态已变化';
+          p.phaseId++;
+          p.ready = true;
+          p.phase = p.phase === 'focus' ? ((p.todayCompletedCount + 1) % p.settings.roundsPerCycle === 0 ? 'long' : 'short') : 'focus';
+          p.status = 'idle';
+          p.totalSeconds = phaseSecs(p.phase);
+          p.remainingSeconds = p.totalSeconds;
+        } else if (cmd === 'pomodoro_add_minutes') {
+          p.totalSeconds += args.minutes * 60;
+          p.remainingSeconds += args.minutes * 60;
+        }
+        p.revision += 1;
+        p.generation += 1;
+        const snapPomo = structuredClone(p);
+        state.emit?.('pomodoro:state-updated', snapPomo);
+        return snapPomo;
+      }
       case 'get_floating_state':
         if (mode === 'subtasks') return (state.floating ??= {theme:'dark', view:'today', locked:false});
         return mode === 'consistency' ? structuredClone(state.floating) : null;
@@ -1556,13 +1650,13 @@ async function run() {
       await wait('audit.snap.tasks.some(t=>t.title==="send" && t.tagId==="shop" && t.mode==="flex")');
       await click('.dw-settings-nav-item[data-settings-section="tags"]');
       await wait('document.querySelector(".dw-tag-mgmt-row")');
-      await js(()=>[...document.querySelectorAll('.dw-settings-card span')].find(el=>el.textContent==='#work').parentElement.parentElement.querySelector('button').click());
+      await js(()=>[...document.querySelectorAll('.dw-settings-card span')].find(el=>el.textContent==='#work').parentElement.parentElement.querySelector('.dw-btn-text-danger').click());
       await wait('!!document.querySelector("dialog.dw-modal[open]")');
       assert.equal(await evaluate('document.activeElement?.textContent?.trim()'),'取消');
       await byText('dialog.dw-modal[open] button','取消');
       await wait('!document.querySelector("dialog.dw-modal")');
       assert.equal(await writes('delete_tag'),0);
-      await js(()=>[...document.querySelectorAll('.dw-settings-card span')].find(el=>el.textContent==='#work').parentElement.parentElement.querySelector('button').click());
+      await js(()=>[...document.querySelectorAll('.dw-settings-card span')].find(el=>el.textContent==='#work').parentElement.parentElement.querySelector('.dw-btn-text-danger').click());
       await wait('!!document.querySelector("dialog.dw-modal[open]")');
       await byText('dialog.dw-modal[open] button','确认删除');
       await wait('!document.querySelector("dialog.dw-modal") && audit.snap.tags.every(t=>t.id!=="work")');
@@ -1669,6 +1763,40 @@ async function run() {
       await js(()=>document.querySelector('.dw-quick-form').requestSubmit());
       await wait('audit.snap.tasks.some(t=>t.title==="评审接口文档" && t.date==="2026-10-03" && t.startMin===870 && t.mode==="timeline")');
       log('QUICK_RELATIVE_DATE',{independentOfSelectedDate:true,livePreview:true,timeline:true});
+      // Main window pomodoro: TitleBar widget + task block entry + confirmation cancel/confirm + Settings
+      await wait('document.querySelector(".dw-tb-pomo-icon-btn")');
+      if (await evaluate('!!document.querySelector(".dw-drawer-close")')) await click('.dw-drawer-close');
+      await byText('.dw-step-group button','回到今天');
+      await wait('[...document.querySelectorAll(".dw-event-title")].some(el=>el.textContent==="Audit initial")');
+      await js(() => document.querySelectorAll('.dw-event-block .dw-return-pool-btn.is-pomo')[0].click());
+      await wait('document.querySelector(".dw-tb-pomo-wrap[data-status=running] .dw-tb-pomo-badge") && audit.pomodoro.remainingSeconds===1500');
+      const firstBoundId = await evaluate('audit.pomodoro.boundTaskId');
+      await js(() => {
+        const btns = [...document.querySelectorAll('.dw-event-block .dw-return-pool-btn.is-pomo')];
+        btns[btns.length - 1].click();
+      });
+      await wait('document.querySelector(".dw-pomo-confirm")');
+      await click('.dw-pomo-confirm button:first-child');
+      await wait('!document.querySelector(".dw-pomo-confirm")');
+      assert.equal(await evaluate('audit.pomodoro.boundTaskId'), firstBoundId);
+      await js(() => {
+        const btns = [...document.querySelectorAll('.dw-event-block .dw-return-pool-btn.is-pomo')];
+        btns[btns.length - 1].click();
+      });
+      await wait('document.querySelector(".dw-pomo-confirm")');
+      await click('.dw-pomo-confirm button.is-primary');
+      await wait('!document.querySelector(".dw-pomo-confirm")');
+      assert.notEqual(await evaluate('audit.pomodoro.boundTaskId'), firstBoundId);
+      await click('.dw-tb-pomo-icon-btn');
+      await wait('document.querySelector(".dw-tb-pomo-icon-btn").ariaPressed==="true"');
+      await click('.dw-tb-pomo-icon-btn');
+      await wait('document.querySelector(".dw-tb-pomo-icon-btn").ariaPressed==="false"');
+      assert.equal(await evaluate('audit.pomodoro.status'),'running');
+      await click('button[aria-label="设置"]');
+      await wait('document.querySelector(".dw-settings-pomo-block")');
+      await click('.dw-settings-pomo-chimes button');
+      assert.equal(await evaluate('audit.calls.filter(x=>x.cmd==="play_pomodoro_chime").length'), 1);
+      log('MAIN_POMODORO',{oneClickToggle:true,titleBar:true,blockEntry:true,switchConfirm:true,settingsChime:true});
       await rpc('Emulation.setFocusEmulationEnabled',{enabled:true});
       await rpc('Page.navigate',{url:`http://127.0.0.1:${port}/?window=floating&capsule`});
       const capInput = '.dw-fl-cap-quick input';
@@ -1706,8 +1834,11 @@ async function run() {
       await closed();
       assert.equal(await closes(),1,'repeated blur must shrink native capsule only once');
       assert.equal(await writes('set_floating_visible'),0,'blur must not hide the whole window');
-      const trigger = '.dw-fl-capsule button[aria-label="快速记录"]';
-      await pointerOn(trigger);
+      const openMore = async () => {
+        await pointerOn('.dw-fl-capsule button[aria-label="浮窗设置"]');
+        await wait('document.querySelector(".dw-fl-popover") && audit.calls.filter(x=>x.cmd==="set_floating_capsule_quick_open").at(-1)?.args.menu');
+      };
+      await pointerOn('.dw-fl-capsule button[aria-label="快速记录"]');
       await wait(`${focused} && document.activeElement.value === 'Retained quick draft'`);
       await pointerOn('.dw-fl-cap-time');
       await closed();
@@ -1724,10 +1855,12 @@ async function run() {
       await closed();
       await hotkey();
       assert.equal(await evaluate('document.activeElement.value'),'');
-      await pointerOn('.dw-fl-capsule button[aria-label="隐藏桌面浮窗"]');
+      await openMore();
+      assert.equal(await count('.dw-fl-popover button[aria-label="隐藏桌面浮窗"]'),0);
+      await pointerOn('.dw-fl-cap-time');
       await closed();
-      assert.equal(await writes('set_floating_visible'),1);
-      assert.equal(await closes(),5);
+      assert.equal(await writes('set_floating_visible'),0);
+      assert.equal(await closes(),6,'quick input and its replacement menu must both shrink when closed');
       assert.equal(await writes('create_task'),0);
       await hotkey();
       await type('Capsule click task');
@@ -1739,14 +1872,226 @@ async function run() {
       await press('Enter');
       await closed();
       assert.deepEqual(await evaluate('audit.calls.filter(x=>x.cmd==="create_task").map(x=>x.args.input.title)'),['Capsule click task','Capsule enter task']);
-      assert.equal(await closes(),7);
+      assert.equal(await closes(),8);
       await js(()=>audit.emit('floating-state-updated',{view:'today',lastExpandedView:'today',visible:true,layer:'top',theme:'light',opacity:16,hoverClarify:true,locked:false,edgeSnap:true,dockedEdge:'left',dockCollapsed:false,shortcut:'Alt+Shift+Space',launchOnStart:true}));
       await wait('document.querySelector(".dw-fl-quick-input")');
       await js(()=>audit.emit('floating-quick-capture'));
       await wait(`document.activeElement.matches('.dw-fl-quick-input') && ${lastHold} === true`);
       await js(()=>audit.emit('floating-state-updated',{view:'today',lastExpandedView:'today',visible:true,layer:'top',theme:'light',opacity:16,hoverClarify:true,locked:false,edgeSnap:true,dockedEdge:'left',dockCollapsed:true,shortcut:'Alt+Shift+Space',launchOnStart:true}));
       await wait(`!document.activeElement.matches('.dw-fl-quick-input') && ${lastHold} === false`);
-      log('CAPSULE_QUICK_DISMISSAL',{autoFocus:true,hotkeyDismiss:true,dockCollapseBlur:true,windowBlur:true,outsideClick:true,focusRace:true,draft:true,tab:true,escape:true,hide:true,clickSubmit:true,enterSubmit:true});
+      log('CAPSULE_QUICK_DISMISSAL',{autoFocus:true,hotkeyDismiss:true,dockCollapseBlur:true,windowBlur:true,outsideClick:true,focusRace:true,draft:true,tab:true,escape:true,noHideAction:true,clickSubmit:true,enterSubmit:true});
+      // The timer lives in its own webview. Sidebar entry points must leave the clock alone.
+      for (const theme of ['light','dark']) {
+        for (const [view,width,height] of [['today',364,480],['month-compact',364,540],['month-board',668,496],['capsule',364,46]]) {
+          await rpc('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+          await js((theme,view) => audit.emit('floating-state-updated',{...audit.floating,visible:true,dockCollapsed:false,theme,view}),theme,view);
+          await wait(`document.documentElement.dataset.theme==='${theme}' && document.querySelector('.dw-fl-root[data-view="${view}"]')`);
+          if (view==='capsule') {
+            await wait('document.querySelector(".dw-fl-cap-acts")');
+            assert.ok(await js(() => {
+              const t = document.querySelector('.dw-fl-cap-time').getBoundingClientRect();
+              const title = document.querySelector('.dw-fl-cap-title-btn').getBoundingClientRect();
+              const actions = document.querySelector('.dw-fl-cap-acts').getBoundingClientRect();
+              return t.right <= title.left && title.width>=165 && title.right<=actions.left && actions.right<=innerWidth
+                && document.querySelectorAll('.dw-fl-cap-acts button').length===3;
+            }), `${theme} capsule: title or actions misaligned`);
+            continue;
+          }
+          const entry = '.dw-fl-tools [aria-label="打开番茄浮窗"]';
+          await wait(`document.querySelector('${entry}')`);
+          const opened = await writes('open_pomodoro_window');
+          await click(entry);
+          assert.equal(await writes('open_pomodoro_window'),opened+1);
+          if (view !== 'month-board') assert.ok(await count('.dw-fl-row-hover .dw-pomo-entry'));
+          assert.ok(await js(() => {
+            const header = document.querySelector('.dw-fl-head');
+            const controls = [...header.querySelectorAll('button')];
+            const title = header.querySelector('.dw-fl-title');
+            return controls.length===6 && controls[4].ariaLabel==='浮窗设置' && controls[5].ariaLabel==='收起为精简悬浮条' && title.scrollWidth<=title.clientWidth && controls.every((el,i)=>{
+              const rect = el.getBoundingClientRect();
+              return rect.right<=innerWidth && el.scrollWidth<=el.clientWidth && (!i || controls[i-1].getBoundingClientRect().right<rect.left);
+            });
+          }), `${theme} ${view}: overlapping or truncated header`);
+        }
+      }
+      await rpc('Emulation.setDeviceMetricsOverride',{width:368,height:312,deviceScaleFactor:1,mobile:false});
+      await rpc('Page.navigate',{url:`http://127.0.0.1:${port}/?window=pomodoro`});
+      await wait('document.querySelector(".dw-pw-clock-num") && [...audit.events.values()].includes("pomodoro:phase-completed")');
+      const updateClock = patch => js(patch => {
+        audit.pomodoro = {...audit.pomodoro,revision:audit.pomodoro.revision+1,...patch};
+        audit.emit('pomodoro:state-updated',audit.pomodoro);
+      },patch);
+      const finish = (completedPhase, nextPhaseId, nextPhase, minutes) => js(event => {
+        audit.emit('pomodoro:phase-completed',{...event,boundTaskId:audit.pomodoro.boundTaskId});
+      },{completedPhase,nextPhaseId,nextPhase,minutes});
+      const setMini = async on => {
+        await click(on ? '[aria-label="收起为迷你胶囊"]' : '.dw-pw-mini-exp');
+        await rpc('Emulation.setDeviceMetricsOverride',{width:on?252:368,height:on?74:312,deviceScaleFactor:1,mobile:false});
+        await wait(on ? 'document.querySelector(".dw-pw-mini")' : 'document.querySelector(".dw-pw-win")');
+      };
+      const time = text => wait(`document.querySelector("[role=timer]")?.innerText==="${text}"`);
+      const initial = await evaluate('audit.pomodoro');
+      await updateClock({phaseId:1,status:'running',remainingSeconds:1104,boundTaskId:'audit-task',boundTitle:'Audit initial'});
+      await js(old=>audit.emit('pomodoro:state-updated',old),initial);
+      await time('18:24');
+      await click('.dw-pw-mode');
+      await wait('document.querySelector(".dw-pw-phase-tab.is-active")');
+      await click('.dw-pw-phase-tab.is-active');
+      assert.equal(await count('[role=alertdialog]'),0);
+      await click('[aria-label="节奏设置"]');
+      await wait('document.querySelector(".dw-pw-settings-head")');
+      await press('Escape');
+      await wait('document.querySelector(".dw-pw-clock-num")');
+      await click('.dw-pw-task-slot button');
+      await wait('document.querySelector(".dw-pw-sheet")');
+      await press('Escape');
+      await time('18:24');
+      const checkFlash = async (duration, repeats) => {
+        const flash = await js(() => {
+          const el = document.querySelector('.dw-pw-frame > .is-ending, .dw-pw-frame > .is-phase-change');
+          const pseudo = el.matches('.is-ending') ? '::after' : '::before';
+          const style = getComputedStyle(el,pseudo);
+          const animation = el.getAnimations({subtree:true}).find(a => a.animationName==='dwPwPhaseFlash');
+          if (!animation) return style.animationName;
+          const timing = animation.effect.getTiming();
+          animation.currentTime = timing.duration * 0.35;
+          const peak = Number(style.opacity);
+          animation.currentTime = timing.duration * 0.9;
+          return [timing.duration, String(timing.iterations), peak, Number(style.opacity), style.pointerEvents];
+        });
+        assert.deepEqual(flash,duration ? [duration,String(repeats),1,0,'none'] : 'none');
+      };
+      let id=1;
+      for (const [theme,phase,totalSeconds,todayCompletedCount] of [['light','short',300,0],['dark','long',900,3]]) {
+        const settings = {...initial.settings,theme};
+        await rpc('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
+        await updateClock({settings,phase:'focus',phaseId:++id,status:'running',ready:false,remainingSeconds:11,totalSeconds:1500,todayCompletedCount});
+        await time('00:11');
+        assert.equal(await count('.dw-pw-root .is-ending'),0);
+        await updateClock({remainingSeconds:10});
+        await time('00:10');
+        assert.equal(await count('.dw-pw-ending-steps .is-left'),10);
+        assert.ok(await evaluate(`document.querySelector('.dw-pw-ending-pill').innerText.includes('${phase==='short'?'自动短休':'自动长休'}')`));
+        await checkFlash(1250,Infinity);
+        assert.equal(await evaluate('document.querySelector(".dw-pw-clock-num").getAnimations().length'),0);
+        await updateClock({remainingSeconds:3});
+        await time('00:03');
+        assert.equal(await count('.dw-pw-ending-steps .is-left'),3);
+        await click('.dw-pw-main-cta');
+        await wait('!document.querySelector(".dw-pw-ending-pill") && audit.pomodoro.status==="paused"');
+        await click('.dw-pw-main-cta');
+        await wait('document.querySelector(".dw-pw-ending-pill")');
+        await setMini(true);
+        await time('00:03');
+        await checkFlash(1250,Infinity);
+        assert.equal(await count('.dw-pw-root canvas,.dw-pw-flash-overlay'),0);
+        assert.ok(await js(() => {
+          const hint = document.querySelector('.dw-pw-mini-task');
+          const timer = document.querySelector('.dw-pw-mini-time-row');
+          const controls = document.querySelector('.dw-pw-mini-ctrl');
+          return hint.scrollWidth <= hint.clientWidth && timer.getBoundingClientRect().right <= controls.getBoundingClientRect().left;
+        }), 'the final countdown must fit the narrow capsule');
+        await rpc('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+        await checkFlash();
+        await rpc('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
+        const toggles = await writes('pomodoro_toggle');
+        await updateClock({phase,phaseId:++id,remainingSeconds:totalSeconds,totalSeconds});
+        await finish('focus',id,phase,25);
+        await wait('document.querySelector(".dw-pw-mini-task").innerText==="专注已完成"');
+        await time(phase==='short'?'05:00':'15:00');
+        assert.equal(await count('.dw-pw-mini-complete-badge,.is-ending'),0);
+        await checkFlash(1000,2);
+        await setMini(false);
+        await wait('document.querySelector(".dw-pw-break-started") && document.querySelector(".dw-pw-main-cta.is-running")');
+        assert.equal(await count('.dw-pw-inflow-card,[role=alertdialog]'),0);
+        assert.equal(await writes('pomodoro_toggle'),toggles);
+        await checkFlash(1000,2);
+        await updateClock({remainingSeconds:totalSeconds-5});
+        await wait('!document.querySelector(".dw-pw-break-started")');
+        await updateClock({remainingSeconds:11});
+        await time('00:11');
+        assert.equal(await count('.dw-pw-root .is-ending'),0);
+        await updateClock({remainingSeconds:10});
+        await time('00:10');
+        await checkFlash(1250,Infinity);
+        await rpc('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+        await checkFlash();
+        assert.equal(await count('.dw-pw-ending-steps .is-left'),10);
+        await click('.dw-pw-chip');
+        await wait('!document.querySelector(".is-ending") && audit.pomodoro.remainingSeconds===310');
+        await updateClock({remainingSeconds:1});
+        await time('00:01');
+        await finish(phase,++id,'focus',totalSeconds/60+5);
+        await updateClock({phase:'focus',phaseId:id,status:'idle',ready:true,remainingSeconds:1500,totalSeconds:1500});
+        await wait('document.querySelector(".dw-pw-inflow-title")?.innerText==="休息结束"');
+        await checkFlash();
+        assert.equal(await evaluate('audit.pomodoro.status'),'idle');
+        await click('.dw-pw-inflow-btn.is-primary');
+        await wait('audit.pomodoro.status==="running" && !document.querySelector(".dw-pw-inflow-card")');
+      }
+      await js(() => audit.fail.add('update_task'));
+      const taskCheck = '.dw-pw-task-slot input[type=checkbox]';
+      await click(taskCheck);
+      await wait('document.querySelector(".dw-pw-toast.is-error")');
+      assert.equal(await evaluate(`document.querySelector('${taskCheck}').checked`),false);
+      await js(() => audit.fail.delete('update_task'));
+      await click(taskCheck);
+      await wait(`document.querySelector('${taskCheck}').checked`);
+      for (const skip of [true,false]) {
+        await updateClock({settings:{...initial.settings,autoStartBreak:false},phase:'short',phaseId:++id,status:'idle',ready:true,remainingSeconds:300,totalSeconds:300});
+        await finish('focus',id,'short',25);
+        await wait('document.querySelector(".dw-pw-inflow-btn")?.innerText==="跳过休息"');
+        if (skip) {
+          await js(() => document.querySelector('.dw-pw-inflow-btn').focus());
+          for (const type of ['keyDown','keyUp']) await rpc('Input.dispatchKeyEvent',{type,key:' ',code:'Space',windowsVirtualKeyCode:32});
+        } else {
+          await byText('.dw-pw-inflow-btn','开始休息');
+        }
+        await wait('!document.querySelector(".dw-pw-inflow-card")');
+        assert.deepEqual(await evaluate('[audit.pomodoro.phase,audit.pomodoro.status]'),skip?['focus','idle']:['short','running']);
+      }
+      const dock = async (edge,collapsed) => {
+        await js(([edge,collapsed]) => {
+          Object.assign(audit.pomodoroWindow,{visible:true,mini:false,dockedEdge:edge,dockCollapsed:collapsed});
+          audit.emit('pomodoro-window-state-updated',structuredClone(audit.pomodoroWindow));
+        },[edge,collapsed]);
+        await rpc('Emulation.setDeviceMetricsOverride',{width:collapsed?124:356,height:collapsed?84:312,deviceScaleFactor:1,mobile:false});
+      };
+      await updateClock({phase:'focus',status:'running',ready:false,remainingSeconds:730,totalSeconds:1500,
+        settings:{...initial.settings,roundsPerCycle:12},todayCompletedCount:4});
+      for(const edge of ['left','right']) {
+        await dock(edge,true);
+        await wait(`document.querySelector('.dw-pw-root[data-edge="${edge}"] .dw-pw-edge-tab')`);
+        await js(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+        await time('12:10');
+        assert.equal(await count('.dw-pw-dots i'),12);
+        assert.equal(await count('.dw-pw-dots .is-done'),4);
+        assert.equal(await count('.dw-pw-resize-edge'),0);
+        assert.deepEqual(await js(()=>{
+          const tab=document.querySelector('.dw-pw-edge-tab'),rect=tab.getBoundingClientRect();
+          return [rect.left,rect.right,tab.clientWidth,tab.scrollWidth];
+        }),edge==='left'?[0,112,112,112]:[12,124,112,112]);
+        const moveTo = (x,y) => rpc('Input.dispatchMouseEvent',{type:'mouseMoved',x,y});
+        if (edge==='left') {
+          await moveTo(50,40);
+          await wait('document.querySelector(".dw-pw-win")');
+          await dock(edge,false);
+          await moveTo(-40,-40);
+          await wait('document.querySelector(".dw-pw-edge-tab")');
+        }
+        await click('.dw-pw-edge-tab');
+        await wait('document.querySelector(".dw-pw-win")');
+        await dock(edge,false);
+        await click('[aria-label="固定展开"]');
+        await wait('audit.pomodoro.settings.keepDockedVisible');
+        await moveTo(150,100);
+        await moveTo(-40,-40);
+        await pause(550);
+        assert.equal(await count('.dw-pw-win'),1);
+        await click('[aria-label="收起到屏幕边缘"]');
+        await wait('document.querySelector(".dw-pw-edge-tab") && !audit.pomodoro.settings.keepDockedVisible');
+      }
+      log('POMODORO_VIEWS',{bothThemes:true,autoShortAndLong:true,manualStartOrSkip:true,tenSecondWarning:true,backgroundFlash:true,completionFlashes:2,mini:true,staleTickIgnored:true,reducedMotion:true,dockEdges:2});
     }
     if (mode === 'subtasks') {
       const openDrawer = async () => {
@@ -1831,7 +2176,7 @@ async function run() {
       await wait('!document.querySelector(".dw-drawer-right")');
       await switchWindow('?window=floating');
       await wait('document.querySelector(".dw-fl-root[data-theme=dark] .dw-fl-sub-trigger")');
-      await rpc('Emulation.setDeviceMetricsOverride',{width:332,height:480,deviceScaleFactor:1,mobile:false});
+      await rpc('Emulation.setDeviceMetricsOverride',{width:364,height:480,deviceScaleFactor:1,mobile:false});
       await js(() => document.fonts.ready);
       const headerMetrics = await js(() => {
         const title = document.querySelector('.dw-fl-title');
@@ -1839,55 +2184,49 @@ async function run() {
         const sw = document.querySelector('.dw-fl-view-switch');
         const tools = document.querySelector('.dw-fl-tools');
         const head = document.querySelector('.dw-fl-head');
-        const openMainBtn = document.querySelector('.dw-fl-tools .dw-fl-ico.is-open-main');
-        const lockBtn = document.querySelector('.dw-fl-tools .dw-fl-ico.is-lock');
         return {
+          tabs: [...sw.querySelectorAll('[role=tab]')].map(b => b.textContent.trim()),
           truncated: title.scrollWidth > title.clientWidth,
           gapTitleToSwitch: sw.getBoundingClientRect().left - titleBtn.getBoundingClientRect().right,
           gapSwitchToTools: tools.getBoundingClientRect().left - sw.getBoundingClientRect().right,
           toolsInsideHead: tools.getBoundingClientRect().right <= head.getBoundingClientRect().right + 0.5,
           toolOrder: [...tools.querySelectorAll('.dw-fl-ico')].map((b) => b.getAttribute('aria-label')),
-          openMainPresent: Boolean(openMainBtn),
-          lockPresent: Boolean(lockBtn),
-          lockPressed: lockBtn?.getAttribute('aria-pressed'),
           leftLockBadge: Boolean(document.querySelector('.dw-fl-head-meta .dw-fl-lock-badge')),
         };
       });
-      assert.equal(headerMetrics.truncated, false, 'floating header date must not be truncated at 332px');
+      assert.deepEqual(headerMetrics.tabs, ['今日', '月历']);
+      assert.equal(headerMetrics.truncated, false, 'floating header date must not be truncated at 364px');
       assert.ok(headerMetrics.gapTitleToSwitch >= 4 && headerMetrics.gapSwitchToTools >= 4, 'floating header columns must not overlap');
-      assert.equal(headerMetrics.toolsInsideHead, true, 'floating header tools must stay inside 332px header');
-      assert.deepEqual(headerMetrics.toolOrder, ['锁定浮窗位置', '通透度与浮窗偏好', '打开主应用', '收起为精简悬浮条', '隐藏桌面浮窗']);
-      assert.equal(headerMetrics.openMainPresent, true, 'floating header must include quick open-main icon');
-      assert.equal(headerMetrics.lockPresent, true, 'floating lock icon must always be visible when unlocked');
-      assert.equal(headerMetrics.lockPressed, 'false');
-      assert.equal(headerMetrics.leftLockBadge, false, 'lock badge must not crowd the left date slot');
-      await click('.dw-fl-tools .dw-fl-ico.is-lock');
-      await wait('document.querySelector(".dw-fl-tools .dw-fl-ico.is-lock.is-active")?.getAttribute("aria-pressed") === "true"');
-      await wait('getComputedStyle(document.querySelector(".dw-fl-tools .dw-fl-ico.is-lock")).opacity === "1"');
+      assert.equal(headerMetrics.toolsInsideHead, true, 'floating header tools must stay inside 364px header');
+      assert.deepEqual(headerMetrics.toolOrder, ['打开番茄浮窗','浮窗设置','收起为精简悬浮条']);
+      assert.equal(headerMetrics.leftLockBadge, false);
+      await click('.dw-fl-tools [aria-label="打开番茄浮窗"]');
+      assert.equal(await writes('open_pomodoro_window'),1);
+      await click('.dw-fl-tools [aria-label="浮窗设置"]');
+      await wait('document.querySelector(".dw-fl-popover")');
+      assert.equal(await count('.dw-fl-popover [role=switch]'),2);
+      assert.doesNotMatch(await evaluate('document.querySelector(".dw-fl-popover").innerText'),/Ctrl\+M|隐藏|贴边计时|移开鼠标自动退回轻透|边缘吸附收起|移开自动收起|固定当前位置/);
+      const lockToggle = '.dw-fl-popover [aria-label="锁定位置"]';
+      await click(lockToggle);
+      await wait('document.querySelector(".dw-fl-root").dataset.locked==="true"');
       assert.equal(await js(() => {
         const t = document.querySelector('.dw-fl-title');
         return t.scrollWidth > t.clientWidth;
       }), false, 'floating header date must remain untruncated when locked');
-      await click('.dw-fl-tools .dw-fl-ico.is-lock');
-      await wait('document.querySelector(".dw-fl-tools .dw-fl-ico.is-lock")?.getAttribute("aria-pressed") === "false"');
+      await click(lockToggle);
+      await wait('document.querySelector(".dw-fl-root").dataset.locked==="false"');
       const openMain = 'open_main_window_focus';
       await press('m',2);
       assert.equal(await writes(openMain),0,'Ctrl+M must not open the main window from the floating window');
       assert.equal(await count('.dw-fl-title-btn[data-dw-tip-kbd]'),0);
-      await click('.dw-fl-tools .dw-fl-ico.is-open-main');
-      assert.equal(await writes(openMain),1);
+      await click('.dw-fl-pop-close');
+      await wait('!document.querySelector(".dw-fl-popover")');
       await click('.dw-fl-title-btn');
-      assert.equal(await writes(openMain),2);
+      assert.equal(await writes(openMain),1);
       await js(() => document.querySelector('.dw-fl-head').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})));
-      assert.doesNotMatch(await evaluate('document.querySelector(".dw-fl-ctx-menu").innerText'),/Ctrl\+M/);
-      await byText('.dw-fl-ctx-menu [role=menuitem]','打开今序主窗口');
-      assert.equal(await writes(openMain),3);
-      await click('[data-fl-popover-trigger]');
-      assert.equal(await count('.dw-fl-popover [role=switch]'),3);
-      assert.doesNotMatch(await evaluate('document.querySelector(".dw-fl-popover").innerText'),/Ctrl\+M|移开鼠标自动退回轻透|边缘吸附收起|移开自动收起|固定当前位置/);
-      await click('.dw-fl-pop-footer button');
-      assert.equal(await writes(openMain),4);
-      assert.equal(await count('.dw-fl-popover'),0);
+      assert.doesNotMatch(await evaluate('document.querySelector(".dw-fl-ctx-menu").innerText'),/Ctrl\+M|隐藏/);
+      await press('Escape');
+      await wait('!document.querySelector(".dw-fl-ctx-menu")');
       await rpc('Emulation.setDeviceMetricsOverride',{width:960,height:640,deviceScaleFactor:1,mobile:false});
       assert.equal(await js(() => {
         const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
@@ -2402,7 +2741,7 @@ async function run() {
       // 8) SettingsView: continuous layout + collapsible tree nav + right dot minimap + scroll-spy + keyboard + geometry
       await click('button[aria-label="设置"]');
       await wait('document.querySelector(".dw-settings-nav") && document.querySelector(".dw-settings-stack") && document.querySelector(".dw-settings-minimap")');
-      const allSections = ['appearance', 'holidays', 'tags', 'timeline', 'floating', 'notifications', 'system', 'mcp', 'data', 'about'];
+      const allSections = ['appearance', 'holidays', 'tags', 'timeline', 'floating', 'pomodoro', 'notifications', 'system', 'mcp', 'data', 'about'];
       assert.equal(
         await evaluate('document.querySelectorAll(".dw-settings-section").length'),
         allSections.length,
@@ -2437,7 +2776,7 @@ async function run() {
       await wait('document.querySelector(".dw-settings-nav-group-btn[data-settings-group=\\"schedule\\"]")?.getAttribute("aria-expanded") === "true"');
       // Right-edge dot focus/hover preview card + click jump
       await js(() => document.querySelector('.dw-settings-dot-btn[data-settings-dot="floating"]')?.focus());
-      await wait('document.querySelector(".dw-settings-minimap-preview-index")?.textContent?.trim() === "5 / 10"');
+      await wait('document.querySelector(".dw-settings-minimap-preview-index")?.textContent?.trim() === "5 / 11"');
       await click('.dw-settings-dot-btn[data-settings-dot="floating"]');
       await wait('document.querySelector(".dw-settings-nav-item[data-settings-section=\\"floating\\"].is-active")');
       await js(() => document.querySelector('.dw-settings-dot-btn[data-settings-dot="floating"]')?.blur());

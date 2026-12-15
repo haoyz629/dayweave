@@ -410,6 +410,10 @@
 .dw-woven-item.has-dual-hover-action:is(:focus-visible, :has(:focus-visible)) .dw-woven-head {
   padding-right: 52px;
 }
+.dw-woven-item:has(.dw-woven-hover-action > :nth-child(3)):hover .dw-woven-head,
+.dw-woven-item:has(.dw-woven-hover-action > :nth-child(3)):is(:focus-visible, :has(:focus-visible)) .dw-woven-head {
+  padding-right: 78px;
+}
 .dw-woven-item-title {
   flex: 1;
   min-width: 0;
@@ -481,6 +485,11 @@
   color: var(--w-accent-ink);
   background: var(--w-return-btn-hover);
   border-color: var(--w-accent-border);
+}
+.dw-return-pool-btn.is-pomo:hover {
+  color: var(--w-tomato-ink);
+  background: var(--w-tomato-soft);
+  border-color: var(--w-tomato-border);
 }
 .dw-woven-hover-action {
   position: absolute;
@@ -650,6 +659,11 @@
 .dw-flex-hover-action.dw-flex-postpone {
   top: 6px;
   transform: none;
+}
+.dw-flex-card:has(> .dw-all-task-subtasks) > .dw-flex-hover-action {
+  top: 6px;
+  transform: none;
+  z-index: 7;
 }
 
 .dw-meta-inline {
@@ -1448,7 +1462,15 @@
   z-index: var(--z-event-active);
 }
 .dw-event-block.is-just-woven {
-  animation: dw-weave-pulse 1.3s var(--w-ease);
+  border-color: var(--w-accent);
+  z-index: var(--z-event-active);
+  animation: dw-weave-pulse 2.1s var(--w-ease);
+}
+.dw-flex-card.is-just-woven,
+.dw-woven-item.is-just-woven,
+.dw-pool-card.is-just-woven {
+  border-color: var(--w-accent);
+  animation: dw-list-locate-pulse 2.1s var(--w-ease);
 }
 .dw-event-block.is-pending-reschedule {
   border-style: dashed;
@@ -1458,11 +1480,51 @@
 }
 
 @keyframes dw-weave-pulse {
-  0% {
-    box-shadow: var(--w-event-pulse-ring), var(--w-shadow-sm);
+  0%, 10% {
+    box-shadow: 0 0 0 2px var(--w-accent), var(--w-event-pulse-ring), var(--w-shadow-sm);
+  }
+  32% {
+    box-shadow: 0 0 0 1px var(--w-accent-border), var(--w-event-shadow);
+  }
+  54% {
+    box-shadow: 0 0 0 2px var(--w-accent), var(--w-event-pulse-ring), var(--w-shadow-sm);
   }
   100% {
     box-shadow: var(--w-event-shadow);
+  }
+}
+
+@keyframes dw-list-locate-pulse {
+  0%, 12% {
+    background: color-mix(in srgb, var(--w-accent-soft) 78%, var(--w-card));
+    box-shadow: 0 0 0 2px var(--w-accent), var(--w-event-pulse-ring), var(--w-shadow-sm);
+  }
+  34% {
+    background: color-mix(in srgb, var(--w-accent-soft) 32%, var(--w-card));
+    box-shadow: 0 0 0 1px var(--w-accent-border), var(--w-shadow-xs);
+  }
+  56% {
+    background: color-mix(in srgb, var(--w-accent-soft) 78%, var(--w-card));
+    box-shadow: 0 0 0 2px var(--w-accent), var(--w-event-pulse-ring), var(--w-shadow-sm);
+  }
+  100% {
+    box-shadow: var(--w-shadow-xs);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dw-event-block.is-just-woven,
+  .dw-flex-card.is-just-woven,
+  .dw-woven-item.is-just-woven,
+  .dw-pool-card.is-just-woven {
+    animation: none;
+    border-color: var(--w-accent);
+    box-shadow: 0 0 0 2px var(--w-accent), var(--w-shadow-sm);
+  }
+  .dw-flex-card.is-just-woven,
+  .dw-woven-item.is-just-woven,
+  .dw-pool-card.is-just-woven {
+    background: color-mix(in srgb, var(--w-accent-soft) 55%, var(--w-card));
   }
 }
 
@@ -1537,6 +1599,10 @@
 .dw-event-block:has(.dw-event-hover-action.is-dual):hover .dw-event-head,
 .dw-event-block:has(.dw-event-hover-action.is-dual):is(:focus-visible, :has(:focus-visible)) .dw-event-head {
   padding-right: 52px;
+}
+.dw-event-block:has(.dw-event-hover-action > :nth-child(3)):hover .dw-event-head,
+.dw-event-block:has(.dw-event-hover-action > :nth-child(3)):is(:focus-visible, :has(:focus-visible)) .dw-event-head {
+  padding-right: 78px;
 }
 .dw-event-left {
   display: flex;

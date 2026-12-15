@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { Subtask, Task } from "../types/dayweave";
 import { fmtMinutes } from "../utils/dateUtils";
-import { subtaskCompletionLabel } from "../utils/subtaskSchedule";
+import { formatSubtaskCompletionMeta } from "../utils/subtaskSchedule";
 import "../styles/subtaskSchedule.css";
 import { SortableSubtasks } from "./SortableSubtasks";
 import { tip } from "./TooltipHost";
@@ -61,6 +61,13 @@ const ArrangeClockIcon = () => (
     <path d="M13.5 8A5.5 5.5 0 1 1 8 2.5" />
     <path d="M8 5v3l2 1.2" />
     <path d="M12.5 2v3.5M10.75 3.75h3.5" />
+  </svg>
+);
+
+const CompletionCheckIcon = () => (
+  <svg width="10" height="10" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="7" cy="7" r="5.3" />
+    <path d="M4.7 7.1l1.6 1.6 3-3.2" />
   </svg>
 );
 
@@ -128,25 +135,31 @@ export function AllTaskSubtasks({
             const planned = schedule
               ? `${schedule.date} ${fmtMinutes(schedule.startMin)}–${fmtMinutes(schedule.startMin + schedule.duration)}`
               : null;
-            const completion = subtask.done ? subtaskCompletionLabel(subtask, viewedDate) : null;
-            const completionTip = subtask.done ? subtaskCompletionLabel(subtask) : null;
-            const showFacts = Boolean(completion || canQuickSchedule || (isFlex && planned));
+            const completionMeta = subtask.done ? formatSubtaskCompletionMeta(subtask, viewedDate) : null;
+            const showActions = Boolean(canQuickSchedule || (isFlex && planned));
             return (
-              <div className="dw-subtask-details">
-                <label className="dw-all-task-subtask">
-                  <input type="checkbox" className="dw-checkbox" checked={subtask.done}
-                    aria-label={subtask.text} onChange={() => onToggleSubtaskDone(task, subtask.id)} />
-                  <span className={subtask.done ? "is-done" : undefined} {...tip(subtask.text, { side: "top" })}>
-                    {subtask.text}
-                  </span>
-                </label>
-                {showFacts && (
+              <div className={`dw-subtask-details${completionMeta ? " has-completion" : ""}`}>
+                <div className="dw-subtask-main">
+                  <label className="dw-all-task-subtask">
+                    <input type="checkbox" className="dw-checkbox" checked={subtask.done}
+                      aria-label={subtask.text} onChange={() => onToggleSubtaskDone(task, subtask.id)} />
+                    <span className={subtask.done ? "is-done" : undefined} {...tip(subtask.text, { side: "top" })}>
+                      {subtask.text}
+                    </span>
+                  </label>
+                  {completionMeta && (
+                    <span
+                      className="dw-subtask-completion"
+                      aria-label={completionMeta.full}
+                      {...tip(completionMeta.full, { side: "top" })}
+                    >
+                      <CompletionCheckIcon />
+                      <span className="dw-subtask-completion-text">{completionMeta.short}</span>
+                    </span>
+                  )}
+                </div>
+                {showActions && (
                   <div className="dw-subtask-facts">
-                    {completion && (
-                      <span className="dw-subtask-completion" {...tip(completionTip)}>
-                        {completion}
-                      </span>
-                    )}
                     {isFlex && planned && (
                       onLocateSubtaskSchedule ? (
                         <button

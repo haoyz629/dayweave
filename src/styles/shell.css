@@ -274,6 +274,12 @@
   font-size: 12px;
 }
 
+.dw-quick-hint-note {
+  color: var(--w-text-3);
+  font-size: 11.5px;
+  margin-left: 2px;
+}
+
 .dw-hint-chip {
   height: 26px;
   padding: 0 9px;
@@ -553,4 +559,72 @@
   background: var(--w-rail-count-slate-bg);
   color: var(--w-rail-count-slate-ink);
   box-shadow: var(--w-rail-count-slate-shadow), 0 0 0 1.5px var(--w-rail-count-ring);
+}
+
+/* TitleBar Quiet Pomodoro Window Toggle (no duplicate countdown pill) */
+.dw-tb-pomo-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  --tb-phase: var(--w-tomato);
+  --tb-action: var(--w-tomato-hover);
+  --tb-phase-ink: var(--w-tomato-ink);
+  --tb-phase-soft: var(--w-tomato-soft);
+  --tb-phase-border: var(--w-tomato-border);
+}
+.dw-tb-pomo-wrap[data-phase="short"] {
+  --tb-phase: var(--w-short-break);
+  --tb-action: var(--w-short-break-hover);
+  --tb-phase-ink: var(--w-short-break-ink);
+  --tb-phase-soft: var(--w-short-break-soft);
+  --tb-phase-border: var(--w-short-break-border);
+}
+.dw-tb-pomo-wrap[data-phase="long"] {
+  --tb-phase: var(--w-long-break);
+  --tb-action: var(--w-long-break-hover);
+  --tb-phase-ink: var(--w-long-break-ink);
+  --tb-phase-soft: var(--w-long-break-soft);
+  --tb-phase-border: var(--w-long-break-border);
+}
+
+.dw-tb-pomo-icon-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--w-seg-track-border);
+  border-radius: 8px;
+  background: var(--w-seg-track);
+  color: var(--w-text-2);
+  cursor: pointer;
+  transition: background var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease);
+}
+.dw-tb-pomo-icon-btn:hover,
+.dw-tb-pomo-icon-btn.is-open {
+  background: var(--tb-phase-soft);
+  border-color: var(--tb-phase-border);
+  color: var(--tb-phase-ink);
+}
+.dw-tb-pomo-icon-btn.is-open:hover {
+  border-color: var(--tb-phase);
+}
+
+.dw-tb-pomo-badge {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--tb-phase);
+  pointer-events: none;
+}
+.dw-tb-pomo-wrap[data-status="paused"] .dw-tb-pomo-badge {
+  width: 5.5px;
+  height: 5.5px;
+  background: transparent;
+  border: 1.5px solid var(--tb-phase);
 }

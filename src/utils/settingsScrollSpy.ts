@@ -6,6 +6,7 @@ export const SETTINGS_SECTION_ORDER: readonly SettingsSection[] = [
   "tags",
   "timeline",
   "floating",
+  "pomodoro",
   "notifications",
   "system",
   "mcp",

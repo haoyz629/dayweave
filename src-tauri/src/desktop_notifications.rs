@@ -160,10 +160,17 @@ mod windows {
     }
 
     pub fn show(app: &AppHandle, title: &str, body: &str, reminder: Option<TaskBlockNotificationDto>, is_snoozed: bool) -> Result<(), String> {
+        show_toast(app, title, body, reminder, is_snoozed, false)
+    }
+
+    pub(super) fn show_toast(app: &AppHandle, title: &str, body: &str, reminder: Option<TaskBlockNotificationDto>, is_snoozed: bool, silent: bool) -> Result<(), String> {
         let _identity = app.try_state::<NotificationIdentity>()
             .ok_or_else(|| "今序的 Windows 通知尚未就绪，请重新启动应用后重试".to_string())?;
         let activated_app = app.clone();
         let mut toast = Toast::new(&app.config().identifier).title(title);
+        if silent {
+            toast = toast.sound(None);
+        }
         if let Some((line1, line2)) = body.split_once('\n') {
             toast = toast.text1(line1).text2(line2);
         } else {
@@ -313,6 +320,19 @@ mod windows {
 
 #[cfg(windows)]
 pub use windows::{initialize, show};
+
+pub fn pomodoro_completed(app: &AppHandle, minutes: Option<u32>, task: Option<&str>) -> Result<(), String> {
+    let title = match minutes {
+        Some(value) => format!("番茄专注已完成 · {value} 分钟"),
+        None => "休息结束，准备进入下一轮专注".to_string(),
+    };
+    let body = task.unwrap_or("自由专注");
+    // The main webview alone plays the optional local chime.
+    #[cfg(windows)]
+    return windows::show_toast(app, &title, body, None, false, true);
+    #[cfg(not(windows))]
+    show(app, &title, body, None, false)
+}
 
 #[cfg(not(windows))]
 pub fn show(app: &AppHandle, title: &str, body: &str, _reminder: Option<TaskBlockNotificationDto>, _is_snoozed: bool) -> Result<(), String> {

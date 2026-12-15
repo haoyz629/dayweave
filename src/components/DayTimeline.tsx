@@ -14,7 +14,13 @@ import {
   shiftDate,
 } from "../utils/dateUtils";
 import { extractTagFromText } from "../utils/quickCapture";
-import { layoutOverlappingItems, MIN_TIMELINE_BLOCK_HEIGHT, snapMinutes } from "../utils/timelineLayout";
+import {
+  computeEdgeAutoScrollDelta,
+  computeTimelineDragGeometry,
+  layoutOverlappingItems,
+  MIN_TIMELINE_BLOCK_HEIGHT,
+  snapMinutes,
+} from "../utils/timelineLayout";
 import { getMaxVisibleSubtasks, selectSubtaskWindow } from "../utils/timelineSubtasks";
 import type { IndexedSubtask, SubtaskWindowResult } from "../utils/timelineSubtasks";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
@@ -24,6 +30,7 @@ import { FluentSelect } from "./FluentSelect";
 import { taskTip, tip } from "./TooltipHost";
 import { SortableSubtasks } from "./SortableSubtasks";
 import { PostponeDayButton, PostponeTomorrowIcon } from "./PostponeDayButton";
+import { FocusIcon, type FocusTarget } from "./FloatingPomodoro";
 import { OverdueRollover, type OverdueRolloverProps } from "./OverdueRollover";
 
 const TOTAL_MINS = 24 * 60; // 1440px (1px = 1 minute)
@@ -86,6 +93,7 @@ interface DayTimelineProps {
     duration: number,
   ) => Promise<boolean>;
   onLocateTodayToast: (msg: string, isError?: boolean) => void;
+  onStartFocus?: (target: FocusTarget) => void;
 }
 
 interface DragInteraction {
@@ -93,6 +101,7 @@ interface DragInteraction {
   entityKind: "task" | "occ" | "subtask";
   entityId: string;
   startY: number;
+  startScrollTop: number;
   origStart: number;
   origDur: number;
   curStart: number;
@@ -200,6 +209,7 @@ export function DayTimeline({
   onRequestRescheduleOccurrence,
   onInlineCreateTask,
   onLocateTodayToast,
+  onStartFocus,
 }: DayTimelineProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
@@ -213,6 +223,45 @@ export function DayTimeline({
   const [copiedNoteKey, setCopiedNoteKey] = useState<string | null>(null);
   const [dragState, setDragState] = useState<DragInteraction | null>(null);
   const [selectState, setSelectState] = useState<SelectCreateInteraction | null>(null);
+  const dragStateRef = useRef<DragInteraction | null>(null);
+  dragStateRef.current = dragState;
+  const selectStateRef = useRef<SelectCreateInteraction | null>(null);
+  selectStateRef.current = selectState;
+  const pointerSnapshotRef = useRef<{ clientX: number; clientY: number; altKey: boolean }>({
+    clientX: 0,
+    clientY: 0,
+    altKey: false,
+  });
+
+  const startDragInteraction = useCallback(
+    (
+      kind: DragInteraction["kind"],
+      entityKind: DragInteraction["entityKind"],
+      entityId: string,
+      clientX: number,
+      clientY: number,
+      origStart: number,
+      origDur: number,
+      altKey = false,
+    ) => {
+      const next: DragInteraction = {
+        kind,
+        entityKind,
+        entityId,
+        startY: clientY,
+        startScrollTop: scrollRef.current?.scrollTop ?? 0,
+        origStart,
+        origDur,
+        curStart: origStart,
+        curDur: origDur,
+        moved: false,
+      };
+      pointerSnapshotRef.current = { clientX, clientY, altKey };
+      dragStateRef.current = next;
+      setDragState(next);
+    },
+    [],
+  );
   const [inlineRange, setInlineRange] = useState<{ date: string; startMin: number; duration: number; anchorX: number } | null>(null);
   const [inlineTitle, setInlineTitle] = useState("");
   const [inlineTagId, setInlineTagId] = useState<string>("");
@@ -489,25 +538,45 @@ export function DayTimeline({
   useEffect(() => {
     if (didInitialScrollRef.current || !scrollRef.current || monthEntry?.waiting) return;
     didInitialScrollRef.current = true;
+    const hasLocatedTarget = Boolean(
+      justWovenTaskId && (
+        dayTasks.some((t) => t.id === justWovenTaskId) ||
+        dayChildren.some((c) => c.id === justWovenTaskId) ||
+        dayOccs.some((o) => o.id === justWovenTaskId)
+      ),
+    );
+    if (hasLocatedTarget) {
+      monthEntry?.finish();
+      return;
+    }
     const firstStart = monthEntry
       ? Math.min(...dayTasks.map((task) => task.startMin), ...dayOccs.map((occ) => occ.startMin ?? 9 * 60 + 30), ...dayChildren.map((item) => item.schedule.startMin))
       : Infinity;
     const timeFallback = nowMinutes >= 8 * 60 && nowMinutes <= 22 * 60 ? Math.max(0, nowMinutes - 140) : 8 * 60 - 20;
     scrollRef.current.scrollTop = Number.isFinite(firstStart) ? Math.max(0, firstStart - 120) : timeFallback;
     monthEntry?.finish();
-  }, [dayTasks, dayOccs, dayChildren, monthEntry, nowMinutes]);
+  }, [dayTasks, dayOccs, dayChildren, monthEntry, nowMinutes, justWovenTaskId]);
 
-  // Auto-scroll to newly scheduled or located blocks.
+  // Auto-scroll to newly created, scheduled or located blocks (centered in viewport).
   useEffect(() => {
     if (!justWovenTaskId || !scrollRef.current) return;
-    const targetStart =
-      dayTasks.find((t) => t.id === justWovenTaskId)?.startMin ??
-      dayChildren.find((c) => c.id === justWovenTaskId)?.schedule.startMin ??
-      dayOccs.find((o) => o.id === justWovenTaskId)?.startMin ?? undefined;
+    const taskHit = dayTasks.find((t) => t.id === justWovenTaskId);
+    const childHit = !taskHit ? dayChildren.find((c) => c.id === justWovenTaskId) : undefined;
+    const occHit = !taskHit && !childHit ? dayOccs.find((o) => o.id === justWovenTaskId) : undefined;
+    const targetStart = taskHit?.startMin ?? childHit?.schedule.startMin ?? occHit?.startMin ?? undefined;
     if (targetStart === undefined) return;
-    scrollRef.current.scrollTo({
-      top: Math.max(0, targetStart - 120),
-      behavior: "smooth",
+    const targetDur = taskHit?.duration ?? childHit?.schedule.duration ?? occHit?.duration ?? 60;
+    const scrollEl = scrollRef.current;
+    const viewH = scrollEl.clientHeight;
+    const centerY = targetStart + Math.min(Math.max(targetDur, 24), 120) / 2;
+    const maxScrollTop = Math.max(0, scrollEl.scrollHeight - viewH);
+    const desiredTop = viewH > 0
+      ? Math.min(maxScrollTop, Math.max(0, centerY - viewH / 2))
+      : Math.max(0, targetStart - 120);
+    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    scrollEl.scrollTo({
+      top: desiredTop,
+      behavior: reducedMotion ? "auto" : "smooth",
     });
   }, [justWovenTaskId, dayTasks, dayChildren, dayOccs]);
 
@@ -531,49 +600,60 @@ export function DayTimeline({
     return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [inlineRange, inlineTitle, pending]);
 
-  // Global mousemove / mouseup / Escape listeners for drag, resize & select-create
-  useEffect(() => {
-    if (!dragState && !selectState) return;
+  const interactionDepsRef = useRef({
+    snapStep: settings.snapStep,
+    tags,
+    tasks,
+    dayOccs,
+    dayChildren,
+    changeSchedule,
+    onOpenInspector,
+    onInspectRecurringRule,
+    onMoveOrResizeTask,
+    onRequestRescheduleOccurrence,
+  });
+  interactionDepsRef.current = {
+    snapStep: settings.snapStep,
+    tags,
+    tasks,
+    dayOccs,
+    dayChildren,
+    changeSchedule,
+    onOpenInspector,
+    onInspectRecurringRule,
+    onMoveOrResizeTask,
+    onRequestRescheduleOccurrence,
+  };
 
-    function dragAt(st: DragInteraction, e: MouseEvent) {
-      const dy = e.clientY - st.startY;
-      if (!st.moved && Math.abs(dy) <= 3) return st;
-      const step = e.altKey ? 5 : settings.snapStep;
-      const end = st.origStart + st.origDur;
-      let curStart = st.origStart;
-      let curDur = st.origDur;
-      if (dy !== 0) {
-        const snappedStart = snapMinutes(st.origStart + dy, step);
-        if (st.kind === "resize-bottom") {
-          const snappedEnd = snapMinutes(end + dy, step);
-          curDur = Math.max(15, Math.min(TOTAL_MINS, snappedEnd) - st.origStart);
-        } else if (st.kind === "resize-top") {
-          curStart = Math.max(0, Math.min(end - 15, snappedStart));
-          curDur = end - curStart;
-        } else {
-          curStart = Math.max(0, Math.min(TOTAL_MINS - st.origDur, snappedStart));
-        }
+  const isDragOrSelectActive = dragState !== null || selectState !== null;
+
+  // Global mousemove / mouseup / scroll / rAF auto-scroll / Escape listeners for drag, resize & select-create
+  useEffect(() => {
+    if (!isDragOrSelectActive) return;
+
+    function dragAt(st: DragInteraction, clientY: number, altKey: boolean): DragInteraction {
+      const scrollTop = scrollRef.current?.scrollTop ?? st.startScrollTop;
+      const step = altKey ? 5 : interactionDepsRef.current.snapStep;
+      const geo = computeTimelineDragGeometry(st, clientY, scrollTop, step, TOTAL_MINS);
+      if (geo.moved === st.moved && geo.curStart === st.curStart && geo.curDur === st.curDur) {
+        return st;
       }
-      return { ...st, curStart, curDur, moved: true };
+      return { ...st, curStart: geo.curStart, curDur: geo.curDur, moved: geo.moved };
     }
 
-    function selectAt(st: SelectCreateInteraction, e: MouseEvent): SelectCreateInteraction {
-      const dy = e.clientY - st.startY;
+    function selectAt(
+      st: SelectCreateInteraction,
+      clientX: number,
+      clientY: number,
+      altKey: boolean,
+    ): SelectCreateInteraction {
+      const dy = clientY - st.startY;
       if (!st.moved && Math.abs(dy) <= 6) return st;
       const grid = gridRef.current;
       if (!grid) return st;
-      const scrollEl = scrollRef.current;
-      if (scrollEl) {
-        const scrollRect = scrollEl.getBoundingClientRect();
-        if (e.clientY < scrollRect.top + 44) {
-          scrollEl.scrollTop = Math.max(0, scrollEl.scrollTop - 12);
-        } else if (e.clientY > scrollRect.bottom - 44) {
-          scrollEl.scrollTop += 12;
-        }
-      }
-      const step = e.altKey ? 5 : settings.snapStep;
+      const step = altKey ? 5 : interactionDepsRef.current.snapStep;
       const rect = grid.getBoundingClientRect();
-      const relY = Math.max(0, Math.min(TOTAL_MINS, e.clientY - rect.top));
+      const relY = Math.max(0, Math.min(TOTAL_MINS, clientY - rect.top));
       const baseEnd = Math.min(TOTAL_MINS, st.anchorMin + st.anchorStep);
       let s: number;
       let en: number;
@@ -586,26 +666,100 @@ export function DayTimeline({
         s = Math.max(0, Math.min(st.anchorMin, floorStart));
         en = Math.min(TOTAL_MINS, Math.max(s + 15, baseEnd));
       }
+      const nextAnchorX = Math.max(0, Math.min(rect.width, clientX - rect.left));
+      if (st.moved && st.curStart === s && st.curEnd === en && Math.abs(st.anchorX - nextAnchorX) < 1) {
+        return st;
+      }
       return {
         ...st,
-        anchorX: Math.max(0, Math.min(rect.width, e.clientX - rect.left)),
+        anchorX: nextAnchorX,
         curStart: s,
         curEnd: en,
         moved: true,
       };
     }
 
-    function handleMouseMove(e: MouseEvent) {
-      if (selectState) {
-        setSelectState((prev) => (prev ? selectAt(prev, e) : null));
+    function syncFromCurrentPointer() {
+      const ptr = pointerSnapshotRef.current;
+      const curSelect = selectStateRef.current;
+      if (curSelect) {
+        const next = selectAt(curSelect, ptr.clientX, ptr.clientY, ptr.altKey);
+        if (next !== curSelect) {
+          selectStateRef.current = next;
+          setSelectState(next);
+        }
         return;
       }
-      if (dragState) setDragState((prev) => (prev ? dragAt(prev, e) : null));
+      const curDrag = dragStateRef.current;
+      if (curDrag) {
+        const next = dragAt(curDrag, ptr.clientY, ptr.altKey);
+        if (next !== curDrag) {
+          dragStateRef.current = next;
+          setDragState(next);
+        }
+      }
+    }
+
+    function canDragScrollInDirection(st: DragInteraction, delta: number, clientY: number, rect: DOMRect, scrollTop: number): boolean {
+      if (delta > 0) {
+        if (st.kind === "resize-bottom" && st.curStart + st.curDur >= TOTAL_MINS) return false;
+        if (st.kind === "move" && st.curStart + st.origDur >= TOTAL_MINS) return false;
+        if (st.kind === "resize-top" && st.curStart >= st.origStart + st.origDur - 15) return false;
+        return clientY >= st.startY - 2 || scrollTop > st.startScrollTop || clientY >= rect.bottom - 16;
+      }
+      if (delta < 0) {
+        if (st.kind === "resize-top" && st.curStart <= 0) return false;
+        if (st.kind === "move" && st.curStart <= 0) return false;
+        if (st.kind === "resize-bottom" && st.curDur <= 15) return false;
+        return clientY <= st.startY + 2 || scrollTop < st.startScrollTop || clientY <= rect.top + 16;
+      }
+      return false;
+    }
+
+    let rafId = 0;
+    function stepAutoScroll() {
+      rafId = window.requestAnimationFrame(stepAutoScroll);
+      const scrollEl = scrollRef.current;
+      if (!scrollEl) return;
+      const curDrag = dragStateRef.current;
+      const curSelect = selectStateRef.current;
+      const activeMoved = Boolean(curDrag?.moved || curSelect?.moved);
+      if (!activeMoved) return;
+
+      const ptr = pointerSnapshotRef.current;
+      const rect = scrollEl.getBoundingClientRect();
+      const delta = computeEdgeAutoScrollDelta(ptr.clientY, rect.top, rect.bottom);
+      if (delta === 0) return;
+
+      if (curDrag && !canDragScrollInDirection(curDrag, delta, ptr.clientY, rect, scrollEl.scrollTop)) {
+        return;
+      }
+
+      const maxScrollTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+      const nextScrollTop = Math.max(0, Math.min(maxScrollTop, scrollEl.scrollTop + delta));
+      if (nextScrollTop !== scrollEl.scrollTop) {
+        scrollEl.scrollTop = nextScrollTop;
+        syncFromCurrentPointer();
+      }
+    }
+    rafId = window.requestAnimationFrame(stepAutoScroll);
+
+    function handleMouseMove(e: MouseEvent) {
+      pointerSnapshotRef.current = { clientX: e.clientX, clientY: e.clientY, altKey: e.altKey };
+      syncFromCurrentPointer();
+    }
+
+    function handleContainerScroll() {
+      syncFromCurrentPointer();
     }
 
     function handleMouseUp(e: MouseEvent) {
-      if (selectState) {
-        const st = selectAt(selectState, e);
+      pointerSnapshotRef.current = { clientX: e.clientX, clientY: e.clientY, altKey: e.altKey };
+      const deps = interactionDepsRef.current;
+      const curSelect = selectStateRef.current;
+      if (curSelect) {
+        const st = selectAt(curSelect, e.clientX, e.clientY, e.altKey);
+        selectStateRef.current = null;
         setSelectState(null);
         if (st.moved) {
           setInlineRange({
@@ -615,40 +769,42 @@ export function DayTimeline({
             anchorX: st.anchorX,
           });
           setInlineTitle("");
-          setInlineTagId(tags[0]?.id ?? "");
+          setInlineTagId(deps.tags[0]?.id ?? "");
           setInlinePriority("");
         }
         return;
       }
 
-      if (dragState) {
-        const st = dragAt(dragState, e);
+      const curDrag = dragStateRef.current;
+      if (curDrag) {
+        const st = dragAt(curDrag, e.clientY, e.altKey);
+        dragStateRef.current = null;
         setDragState(null);
         if (st.entityKind === "subtask") {
-          const item = dayChildren.find((child) => child.id === st.entityId);
+          const item = deps.dayChildren.find((child) => child.id === st.entityId);
           if (!st.moved) {
-            if (item) onOpenInspector(item.task.id);
+            if (item) deps.onOpenInspector(item.task.id);
           } else if (item && !item.subtask.done && (st.origStart !== st.curStart || st.origDur !== st.curDur)) {
-            void changeSchedule(item.task, item.subtask, { date: item.schedule.date, startMin: st.curStart, duration: st.curDur });
+            void deps.changeSchedule(item.task, item.subtask, { date: item.schedule.date, startMin: st.curStart, duration: st.curDur });
           }
           return;
         }
         if (!st.moved) {
           if (st.entityKind === "task") {
-            onOpenInspector(st.entityId);
+            deps.onOpenInspector(st.entityId);
           } else {
-            const occ = dayOccs.find((o) => o.id === st.entityId);
-            if (occ) onInspectRecurringRule?.(occ.ruleId);
+            const occ = deps.dayOccs.find((o) => o.id === st.entityId);
+            if (occ) deps.onInspectRecurringRule?.(occ.ruleId);
           }
         } else if (st.entityKind === "task") {
-          const task = tasks.find((t) => t.id === st.entityId);
+          const task = deps.tasks.find((t) => t.id === st.entityId);
           if (task && (task.startMin !== st.curStart || task.duration !== st.curDur)) {
-            onMoveOrResizeTask(task, st.curStart, st.curDur);
+            deps.onMoveOrResizeTask(task, st.curStart, st.curDur);
           }
         } else {
-          const occ = dayOccs.find((o) => o.id === st.entityId);
+          const occ = deps.dayOccs.find((o) => o.id === st.entityId);
           if (occ && (st.origStart !== st.curStart || st.origDur !== st.curDur)) {
-            onRequestRescheduleOccurrence(occ, st.origStart, st.origDur, st.curStart, st.curDur);
+            deps.onRequestRescheduleOccurrence(occ, st.origStart, st.origDur, st.curStart, st.curDur);
           }
         }
       }
@@ -657,33 +813,26 @@ export function DayTimeline({
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
         e.preventDefault();
+        dragStateRef.current = null;
+        selectStateRef.current = null;
         setDragState(null);
         setSelectState(null);
       }
     }
 
+    const scrollEl = scrollRef.current;
     window.addEventListener("mousemove", handleMouseMove);
     window.addEventListener("mouseup", handleMouseUp);
     window.addEventListener("keydown", handleKeyDown);
+    scrollEl?.addEventListener("scroll", handleContainerScroll, { passive: true });
     return () => {
+      window.cancelAnimationFrame(rafId);
       window.removeEventListener("mousemove", handleMouseMove);
       window.removeEventListener("mouseup", handleMouseUp);
       window.removeEventListener("keydown", handleKeyDown);
+      scrollEl?.removeEventListener("scroll", handleContainerScroll);
     };
-  }, [
-    dragState,
-    selectState,
-    settings.snapStep,
-    tags,
-    tasks,
-    dayOccs,
-    dayChildren,
-    changeSchedule,
-    onOpenInspector,
-    onInspectRecurringRule,
-    onMoveOrResizeTask,
-    onRequestRescheduleOccurrence,
-  ]);
+  }, [isDragOrSelectActive]);
 
   const inlineResolvedTagId = useMemo(() => {
     const parsed = extractTagFromText(inlineTitle, tags).tagId;
@@ -801,7 +950,7 @@ export function DayTimeline({
     const step = e.altKey ? 5 : settings.snapStep;
     const anchor = Math.max(0, Math.min(TOTAL_MINS - 15, Math.floor(relY / step) * step));
     const anchorStep = Math.max(15, step);
-    setSelectState({
+    const nextSelect: SelectCreateInteraction = {
       date: selectedDate,
       startY: e.clientY,
       anchorX: Math.max(0, Math.min(rect.width, e.clientX - rect.left)),
@@ -810,7 +959,10 @@ export function DayTimeline({
       curStart: anchor,
       curEnd: Math.min(TOTAL_MINS, anchor + anchorStep),
       moved: false,
-    });
+    };
+    pointerSnapshotRef.current = { clientX: e.clientX, clientY: e.clientY, altKey: e.altKey };
+    selectStateRef.current = nextSelect;
+    setSelectState(nextSelect);
   }
 
   function handleGridDoubleClick(e: React.MouseEvent) {
@@ -1073,7 +1225,14 @@ export function DayTimeline({
                   maxSubs,
                   pinnedBatchStart[ev.id],
                 );
-                const hudAbove = startMin + duration > 22 * 60;
+                const scrollElForHud = scrollRef.current;
+                const hudAbove =
+                  startMin + duration > 22 * 60 ||
+                  Boolean(
+                    isDragging &&
+                      scrollElForHud &&
+                      startMin + duration > scrollElForHud.scrollTop + scrollElForHud.clientHeight - 36,
+                  );
                 const timeRangeStr = `${fmtMinutes(startMin)}–${fmtMinutes(startMin + duration)}`;
                 const isPopOpen = subPopover?.taskId === ev.id;
                 const subTipAttrs = hasSubs
@@ -1186,23 +1345,14 @@ export function DayTimeline({
                         return;
                       }
                       e.stopPropagation();
-                      setDragState({
-                        kind: "move",
-                        entityKind: "task",
-                        entityId: ev.id,
-                        startY: e.clientY,
-                        origStart: ev.startMin,
-                        origDur: ev.duration,
-                        curStart: ev.startMin,
-                        curDur: ev.duration,
-                        moved: false,
-                      });
+                      startDragInteraction("move", "task", ev.id, e.clientX, e.clientY, ev.startMin, ev.duration, e.altKey);
                     }}
                     className={`dw-event-block ev-${getColorClass(ev.tagId)} ${durCls}${compact ? " is-compact" : ""}${
                       spacious ? " is-spacious" : ""
                     }${ev.done ? " is-done" : ""}${selectedTaskId === ev.id ? " is-selected" : ""}${
                       justWovenTaskId === ev.id ? " is-just-woven" : ""
                     }`}
+                    data-locate-task-id={ev.id}
                     style={{
                       top: `${startMin}px`,
                       height: `${height}px`,
@@ -1227,17 +1377,7 @@ export function DayTimeline({
                       onMouseDown={(e) => {
                         if (e.button !== 0) return;
                         e.stopPropagation();
-                        setDragState({
-                          kind: "resize-top",
-                          entityKind: "task",
-                          entityId: ev.id,
-                          startY: e.clientY,
-                          origStart: ev.startMin,
-                          origDur: ev.duration,
-                          curStart: ev.startMin,
-                          curDur: ev.duration,
-                          moved: false,
-                        });
+                        startDragInteraction("resize-top", "task", ev.id, e.clientX, e.clientY, ev.startMin, ev.duration, e.altKey);
                       }}
                     />
 
@@ -1455,6 +1595,21 @@ export function DayTimeline({
 
                     {!ev.done && (
                       <div className="dw-hover-action-group dw-event-hover-action is-dual">
+                        {onStartFocus && (
+                          <button
+                            type="button"
+                            className="dw-return-pool-btn is-pomo"
+                            aria-label={`开始专注：${ev.title}`}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onStartFocus({ taskId: ev.id, title: ev.title, meta: timeRangeStr });
+                            }}
+                            {...tip("开始番茄专注", { side: "top" })}
+                          >
+                            <FocusIcon name="tomato" />
+                          </button>
+                        )}
                         <PostponeDayButton date={ev.date} onPostpone={() => onPostponeTask(ev)} />
                         <button
                           type="button"
@@ -1483,17 +1638,7 @@ export function DayTimeline({
                       onMouseDown={(e) => {
                         if (e.button !== 0) return;
                         e.stopPropagation();
-                        setDragState({
-                          kind: "resize-bottom",
-                          entityKind: "task",
-                          entityId: ev.id,
-                          startY: e.clientY,
-                          origStart: ev.startMin,
-                          origDur: ev.duration,
-                          curStart: ev.startMin,
-                          curDur: ev.duration,
-                          moved: false,
-                        });
+                        startDragInteraction("resize-bottom", "task", ev.id, e.clientX, e.clientY, ev.startMin, ev.duration, e.altKey);
                       }}
                     />
                   </div>
@@ -1522,17 +1667,7 @@ export function DayTimeline({
                     onGesture={(kind, e) => {
                       if (e.button !== 0) return;
                       e.stopPropagation();
-                      setDragState({
-                        entityKind: "subtask",
-                        entityId: item.id,
-                        kind,
-                        startY: e.clientY,
-                        origStart: startMin,
-                        origDur: duration,
-                        curStart: startMin,
-                        curDur: duration,
-                        moved: false,
-                      });
+                      startDragInteraction(kind, "subtask", item.id, e.clientX, e.clientY, startMin, duration, e.altKey);
                     }}
                     onOpenParent={() => onOpenInspector(item.task.id)}
                     onToggle={() => onToggleSubtaskDone(item.task, item.subtask.id)}
@@ -1546,6 +1681,12 @@ export function DayTimeline({
                         `已将「${item.subtask.text}」推迟至 ${formatDateShortCn(date)}`);
                     }}
                     onQuickRemove={() => void changeSchedule(item.task, item.subtask, null)}
+                    onStartFocus={onStartFocus ? () => onStartFocus({
+                      taskId: item.task.id,
+                      subtaskId: item.subtask.id,
+                      title: item.subtask.text,
+                      meta: `${fmtMinutes(startMin)}–${fmtMinutes(startMin + duration)}`,
+                    }) : undefined}
                   />
                 );
               })}
@@ -1578,7 +1719,14 @@ export function DayTimeline({
                 const tagHex = resolveTaskDotCss(tg);
                 const noteText = occ.note.trim();
                 const hasNote = noteText.length > 0;
-                const hudAbove = startMin + duration > 22 * 60;
+                const scrollElForHud = scrollRef.current;
+                const hudAbove =
+                  startMin + duration > 22 * 60 ||
+                  Boolean(
+                    isDragging &&
+                      scrollElForHud &&
+                      startMin + duration > scrollElForHud.scrollTop + scrollElForHud.clientHeight - 36,
+                  );
                 const timeRangeStr = `${fmtMinutes(startMin)}–${fmtMinutes(startMin + duration)}`;
 
                 return (
@@ -1599,17 +1747,7 @@ export function DayTimeline({
                         return;
                       }
                       e.stopPropagation();
-                      setDragState({
-                        kind: "move",
-                        entityKind: "occ",
-                        entityId: occ.id,
-                        startY: e.clientY,
-                        origStart,
-                        origDur,
-                        curStart: origStart,
-                        curDur: origDur,
-                        moved: false,
-                      });
+                      startDragInteraction("move", "occ", occ.id, e.clientX, e.clientY, origStart, origDur, e.altKey);
                     }}
                     className={`dw-event-block ev-${getColorClass(occ.tagId)} ${durCls}${compact ? " is-compact" : ""}${
                       spacious ? " is-spacious" : ""
@@ -1637,17 +1775,7 @@ export function DayTimeline({
                       onMouseDown={(e) => {
                         if (e.button !== 0) return;
                         e.stopPropagation();
-                        setDragState({
-                          kind: "resize-top",
-                          entityKind: "occ",
-                          entityId: occ.id,
-                          startY: e.clientY,
-                          origStart,
-                          origDur,
-                          curStart: origStart,
-                          curDur: origDur,
-                          moved: false,
-                        });
+                        startDragInteraction("resize-top", "occ", occ.id, e.clientX, e.clientY, origStart, origDur, e.altKey);
                       }}
                     />
 
@@ -1731,6 +1859,21 @@ export function DayTimeline({
 
                     {!occ.done ? (
                       <div className="dw-hover-action-group dw-event-hover-action is-dual">
+                        {onStartFocus && (
+                          <button
+                            type="button"
+                            className="dw-return-pool-btn is-pomo"
+                            aria-label={`开始专注：${occ.title}`}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onStartFocus({ taskId: occ.id, title: occ.title, meta: timeRangeStr });
+                            }}
+                            {...tip("开始番茄专注", { side: "top" })}
+                          >
+                            <FocusIcon name="tomato" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="dw-return-pool-btn"
@@ -1790,17 +1933,7 @@ export function DayTimeline({
                       onMouseDown={(e) => {
                         if (e.button !== 0) return;
                         e.stopPropagation();
-                        setDragState({
-                          kind: "resize-bottom",
-                          entityKind: "occ",
-                          entityId: occ.id,
-                          startY: e.clientY,
-                          origStart,
-                          origDur,
-                          curStart: origStart,
-                          curDur: origDur,
-                          moved: false,
-                        });
+                        startDragInteraction("resize-bottom", "occ", occ.id, e.clientX, e.clientY, origStart, origDur, e.altKey);
                       }}
                     />
                   </div>

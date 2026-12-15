@@ -10,6 +10,13 @@ import type {
   FloatingState,
   FloatingTheme,
   FloatingView,
+  PomodoroBinding,
+  PomodoroCompleted,
+  PomodoroDailyStat,
+  PomodoroPhase,
+  PomodoroSettings,
+  PomodoroState,
+  PomodoroWindowState,
   McpStatus,
   PostponeRecurringOccurrenceInput,
   PostponeRecurringResult,
@@ -492,6 +499,22 @@ export async function createTag(name: string, color: TagColor): Promise<Tag> {
   s.tags.push(created);
   writeDevStore(s);
   return created;
+}
+
+export async function updateTag(tagId: string, name: string, color: TagColor): Promise<Tag> {
+  if (isDesktopRuntime()) return invokeDesktop<Tag>("update_tag", { tagId, name, color });
+  const s = readDevStore();
+  const clean = name.trim().replace(/^#/, "").trim();
+  if (!clean || clean.length > 24) throw new Error("标签名称必须为 1 至 24 个字符");
+  const idx = s.tags.findIndex((t) => t.id === tagId);
+  if (idx < 0) throw new Error("找不到指定标签");
+  if (s.tags.some((t) => t.id !== tagId && t.name.toLowerCase() === clean.toLowerCase())) {
+    throw new Error(`标签「${clean}」已存在`);
+  }
+  const updated: Tag = { id: tagId, name: clean, color };
+  s.tags[idx] = updated;
+  writeDevStore(s);
+  return updated;
 }
 
 export async function deleteTag(tagId: string): Promise<void> {
@@ -1171,8 +1194,58 @@ export async function setFloatingView(view: FloatingView): Promise<FloatingState
   return writeDevFloatingState({ ...cur, view, lastExpandedView });
 }
 
-export async function setFloatingCapsuleQuickOpen(open: boolean): Promise<void> {
-  if (isDesktopRuntime()) return invokeDesktop<void>("set_floating_capsule_quick_open", { open });
+export const getPomodoroState = () => invokeDesktop<PomodoroState>("get_pomodoro_state");
+export const pomodoroStart = (input?: PomodoroBinding & { phase?: PomodoroPhase; openFloating?: boolean; replace?: boolean; expectedGeneration?: number }) =>
+  invokeDesktop<PomodoroState>("pomodoro_start", { input });
+export const pomodoroPause = (expectedGeneration?: number) => invokeDesktop<PomodoroState>("pomodoro_pause", { expectedGeneration });
+export const pomodoroToggle = (input?: PomodoroBinding & { phase?: PomodoroPhase; expectedPhaseId?: number; openFloating?: boolean }) =>
+  invokeDesktop<PomodoroState>("pomodoro_toggle", { input });
+export const pomodoroResume = (expectedGeneration?: number) => invokeDesktop<PomodoroState>("pomodoro_resume", { expectedGeneration });
+export const pomodoroReset = (phase?: PomodoroPhase, expectedGeneration?: number) => invokeDesktop<PomodoroState>("pomodoro_reset", { phase, expectedGeneration });
+export const pomodoroSkip = (expectedGeneration?: number) => invokeDesktop<PomodoroState>("pomodoro_skip", { expectedGeneration });
+export const pomodoroAddMinutes = (minutes: number, expectedGeneration?: number) => invokeDesktop<PomodoroState>("pomodoro_add_minutes", { minutes, expectedGeneration });
+export const pomodoroBindTask = (input: PomodoroBinding & { replace?: boolean; expectedGeneration?: number }) =>
+  invokeDesktop<PomodoroState>("pomodoro_bind_task", { input });
+export const playPomodoroChime = (focusDone: boolean) => invokeDesktop<void>("play_pomodoro_chime", { focusDone });
+export const updatePomodoroSettings = (settings: PomodoroSettings) =>
+  invokeDesktop<PomodoroState>("update_pomodoro_settings", { settings });
+export const listPomodoroDailyStats = (fromDate: string, toDate: string) =>
+  invokeDesktop<PomodoroDailyStat[]>("list_pomodoro_daily_stats", { fromDate, toDate });
+export const onPomodoroState = (handler: (state: PomodoroState) => void) =>
+  listen<PomodoroState>("pomodoro:state-updated", ({ payload }) => handler(payload));
+export const onPomodoroCompleted = (handler: (event: PomodoroCompleted) => void) =>
+  listen<PomodoroCompleted>("pomodoro:phase-completed", ({ payload }) => handler(payload));
+
+export const getPomodoroWindowState = () =>
+  invokeDesktop<PomodoroWindowState>("get_pomodoro_window_state");
+export const openPomodoroWindow = (expand = false) =>
+  invokeDesktop<PomodoroWindowState>("open_pomodoro_window", { expand });
+export const closePomodoroWindow = () =>
+  invokeDesktop<PomodoroWindowState>("close_pomodoro_window");
+export const togglePomodoroWindow = () =>
+  invokeDesktop<PomodoroWindowState>("toggle_pomodoro_window");
+export const setPomodoroWindowMini = (mini: boolean) =>
+  invokeDesktop<PomodoroWindowState>("set_pomodoro_window_mini", { mini });
+export const setPomodoroDockCollapsed = (collapsed: boolean) =>
+  invokeDesktop<PomodoroWindowState>("set_pomodoro_dock_collapsed", { collapsed });
+export const setPomodoroWindowHeight = (height: number) =>
+  invokeDesktop<void>("set_pomodoro_window_height", { height });
+export const setPomodoroWindowMiniWidth = (width: number) =>
+  invokeDesktop<void>("set_pomodoro_window_mini_width", { width });
+export const beginPomodoroDrag = () => invokeDesktop<void>("begin_pomodoro_drag");
+export const updatePomodoroDrag = () => invokeDesktop<void>("update_pomodoro_drag");
+export const endPomodoroDrag = () => invokeDesktop<void>("end_pomodoro_drag");
+export type PomodoroMiniResizeEdge = "n" | "s" | "e" | "w" | "nw" | "ne" | "sw" | "se";
+export const beginPomodoroMiniResize = (edge: PomodoroMiniResizeEdge) =>
+  invokeDesktop<void>("begin_pomodoro_mini_resize", { edge });
+export const updatePomodoroMiniResize = () => invokeDesktop<void>("update_pomodoro_mini_resize");
+export const endPomodoroMiniResize = () => invokeDesktop<PomodoroWindowState>("end_pomodoro_mini_resize");
+export const resetPomodoroMiniSize = () => invokeDesktop<PomodoroWindowState>("reset_pomodoro_mini_size");
+export const onPomodoroWindowState = (handler: (state: PomodoroWindowState) => void) =>
+  listen<PomodoroWindowState>("pomodoro-window-state-updated", ({ payload }) => handler(payload));
+
+export async function setFloatingCapsuleQuickOpen(open: boolean, menu = false): Promise<void> {
+  if (isDesktopRuntime()) return invokeDesktop<void>("set_floating_capsule_quick_open", { open, menu });
 }
 
 export async function setFloatingLayer(layer: FloatingLayer): Promise<FloatingState> {

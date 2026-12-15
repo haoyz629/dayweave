@@ -6,6 +6,7 @@ import type { AllTasksStatusTab, AllTasksViewSnapshot } from "../utils/workspace
 import { FluentSelect } from "./FluentSelect";
 import { tip } from "./TooltipHost";
 import { AllTaskSubtasks } from "./AllTaskSubtasks";
+import { FocusIcon, type FocusTarget } from "./FloatingPomodoro";
 
 interface AllTasksViewProps {
   tasks: Task[];
@@ -21,6 +22,7 @@ interface AllTasksViewProps {
   onToggleSubtaskDone: (task: Task, subtaskId: string) => void;
   onReorderSubtasks: (task: Task, subtasks: Task["subtasks"]) => Promise<void>;
   onQuickWeaveTask: (task: Task) => void;
+  onStartFocus?: (target: FocusTarget) => void;
 }
 type StatusTab = AllTasksStatusTab;
 
@@ -44,6 +46,7 @@ export function AllTasksView({
   onQuickWeaveTask,
   onToggleSubtaskDone,
   onReorderSubtasks,
+  onStartFocus,
 }: AllTasksViewProps) {
   const [tab, setTab] = useState<StatusTab>(() => initialSnapshot?.tab ?? "all");
   const [search, setSearch] = useState(() => initialSnapshot?.search ?? "");
@@ -322,6 +325,24 @@ export function AllTasksView({
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
                     {t.priority === "P1" && <span className="dw-badge-p1">P1</span>}
                     {t.priority === "P2" && <span className="dw-badge-p2">P2</span>}
+                    {onStartFocus && !t.done && (
+                      <button
+                        type="button"
+                        className="dw-task-row-pomo"
+                        aria-label={`开始专注：${t.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onStartFocus({
+                            taskId: t.id,
+                            title: t.title,
+                            meta: t.mode === "timeline" ? `${fmtMinutes(t.startMin)}–${fmtMinutes(t.startMin + t.duration)}` : "全天",
+                          });
+                        }}
+                        {...tip("开始番茄专注", { side: "top" })}
+                      >
+                        <FocusIcon name="tomato" />
+                      </button>
+                    )}
                     {t.mode === "pool" && !t.done && (
                       <button
                         type="button"

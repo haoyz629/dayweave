@@ -20,7 +20,7 @@ export function FloatingShortcutSetting({
   return (
     <ShortcutSettingRow
       title={SHORTCUT_LABEL}
-      subtitle="任意应用下按下即可唤出浮窗并聚焦快录；贴边时控制展开/收回，未贴边时控制显示/隐藏"
+      subtitle="计时中或停留在专注页时，直接打开专注面板。其他视图唤出快录。再按一次收回或隐藏浮窗。"
       shortcut={shortcut}
       defaultShortcut={DEFAULT_SHORTCUT}
       allowedModifiers={SHORTCUT_MODIFIER_ORDER}

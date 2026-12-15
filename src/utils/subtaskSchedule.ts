@@ -2,6 +2,33 @@ import type { Subtask, Task } from "../types/dayweave";
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
+export interface SubtaskCompletionMeta {
+  short: string;
+  full: string;
+  sameDay: boolean;
+}
+
+export function formatSubtaskCompletionMeta(
+  subtask: Subtask,
+  viewedDate?: string,
+): SubtaskCompletionMeta | null {
+  if (!subtask.completedAt) return null;
+  const d = new Date(subtask.completedAt);
+  if (Number.isNaN(d.getTime())) return null;
+  const year = d.getFullYear();
+  const month = pad2(d.getMonth() + 1);
+  const day = pad2(d.getDate());
+  const date = `${year}-${month}-${day}`;
+  const time = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const full = `完成于 ${date} ${time}`;
+  if (viewedDate && viewedDate === date) {
+    return { short: time, full, sameDay: true };
+  }
+  const refYear = viewedDate ? Number(viewedDate.slice(0, 4)) : new Date().getFullYear();
+  const short = year === refYear ? `${month}/${day} ${time}` : `${year}/${month}/${day} ${time}`;
+  return { short, full, sameDay: false };
+}
+
 export function subtaskCompletionLabel(subtask: Subtask, viewedDate?: string): string | null {
   if (!subtask.completedAt) return null;
   const d = new Date(subtask.completedAt);

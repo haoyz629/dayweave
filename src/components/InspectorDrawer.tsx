@@ -1,3 +1,5 @@
+import { isDesktopRuntime, pomodoroStart } from "../tauri";
+import type { FocusTarget } from "./FloatingPomodoro";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { applyTimeWheelSelection } from "../time-range-control";
 import { TAG_COLOR_CSS, UNTAGGED_COLOR_CSS } from "../types/dayweave";
@@ -33,6 +35,7 @@ interface InspectorDrawerProps {
   onSaveTask: (next: Task, clearConflicts?: boolean) => Promise<boolean>;
   onDeleteTask: (task: Task) => Promise<boolean>;
   onNotify: (msg: string, isError?: boolean) => void;
+  onStartFocus?: (target: FocusTarget) => void | Promise<void>;
 }
 
 export function hasTaskChanges(orig: Task, draft: Task): boolean {
@@ -81,6 +84,7 @@ export function InspectorDrawer({
   onSaveTask,
   onDeleteTask,
   onNotify,
+  onStartFocus,
 }: InspectorDrawerProps) {
   const [newSubText, setNewSubText] = useState("");
   const [editingSubtask, setEditingSubtask] = useState<{ id: string; text: string } | null>(null);
@@ -283,6 +287,20 @@ export function InspectorDrawer({
           <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
             <span className="dw-insp-badge">{badgeText}</span>
             {isDirty && <span className="dw-insp-dirty-badge">未保存</span>}
+            {isDesktopRuntime() && !task.done && !task.deletedAt && (
+              <button type="button" className="dw-pomo-entry" disabled={saving}
+                onClick={() => {
+                  const target: FocusTarget = { taskId: task.id, title: task.title };
+                  if (onStartFocus) {
+                    void onStartFocus(target);
+                  } else {
+                    void pomodoroStart({ ...target, phase: "focus", openFloating: true })
+                      .catch((err) => onNotify(`开启专注失败：${String(err)}`, true));
+                  }
+                }}>
+                番茄专注
+              </button>
+            )}
           </div>
           <button
             type="button"

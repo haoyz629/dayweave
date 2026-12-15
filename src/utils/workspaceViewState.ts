@@ -84,6 +84,7 @@ export type SettingsSection =
   | "tags"
   | "timeline"
   | "floating"
+  | "pomodoro"
   | "notifications"
   | "system"
   | "mcp"

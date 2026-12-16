@@ -38,16 +38,13 @@ pub const KEY_WIDTH_MONTH_BOARD: &str = "ui.floating.width_month_board";
 
 const COMPACT_WIDTH: f64 = 364.0;
 const DOCK_SNAP_THRESHOLD_LOGICAL: f64 = 24.0;
-const DOCK_COLLAPSED_RELEASE_LOGICAL: f64 = 48.0;
 const DOCK_UNDOCK_OFFSET_LOGICAL: f64 = 32.0;
-const DOCK_TAB_THICKNESS_LOGICAL: f64 = 26.0;
-const DOCK_TAB_VERTICAL_HEIGHT_LOGICAL: f64 = 132.0;
-const DOCK_TAB_TOP_WIDTH_LOGICAL: f64 = 156.0;
-const DOCK_TAB_CAPSULE_SIDE_WIDTH_LOGICAL: f64 = 32.0;
-const DOCK_TAB_CAPSULE_SIDE_HEIGHT_LOGICAL: f64 = 64.0;
-const DOCK_TAB_CAPSULE_TOP_WIDTH_LOGICAL: f64 = 156.0;
-const DOCK_DRAG_ZONE_LOGICAL: f64 = 24.0;
-const DOCK_DRAG_ZONE_BORDER_PAD_LOGICAL: f64 = 2.0;
+const DOCK_TAB_THICKNESS_LOGICAL: f64 = 10.0;
+const DOCK_TAB_VERTICAL_HEIGHT_LOGICAL: f64 = 108.0;
+const DOCK_TAB_TOP_WIDTH_LOGICAL: f64 = 132.0;
+const DOCK_TAB_CAPSULE_SIDE_HEIGHT_LOGICAL: f64 = 46.0;
+const DOCK_TAB_CAPSULE_TOP_WIDTH_LOGICAL: f64 = 132.0;
+const DOCK_TAB_MIN_EXTENT_PX: i32 = 8;
 const DOCK_COLLAPSE_DRIFT_TOLERANCE_PX: i32 = 4;
 const DOCK_WAKE_SUPPRESS_MS: u64 = 350;
 const DOCK_WAKE_CURSOR_MOVE_THRESHOLD_PX: i32 = 2;
@@ -99,9 +96,6 @@ struct DragSession {
     win_h_phys: i32,
     scale: f64,
     edge_snap: bool,
-    from_collapsed: bool,
-    initial_dock_edge: &'static str,
-    start_work_rect: (i32, i32, i32, i32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,21 +262,22 @@ pub fn dock_tab_size_for_view_px(edge: &str, view: &str, scale: f64) -> (i32, i3
 
 pub fn dock_tab_size_for_capsule_px(edge: &str, is_capsule: bool, scale: f64) -> (i32, i32) {
     let s = scale.max(1.0);
+    let thickness = (DOCK_TAB_THICKNESS_LOGICAL * s).round() as i32;
     match (normalize_docked_edge(edge), is_capsule) {
         ("top", true) => (
             (DOCK_TAB_CAPSULE_TOP_WIDTH_LOGICAL * s).round() as i32,
-            (DOCK_TAB_THICKNESS_LOGICAL * s).round() as i32,
+            thickness,
         ),
         ("top", false) => (
             (DOCK_TAB_TOP_WIDTH_LOGICAL * s).round() as i32,
-            (DOCK_TAB_THICKNESS_LOGICAL * s).round() as i32,
+            thickness,
         ),
         (_, true) => (
-            (DOCK_TAB_CAPSULE_SIDE_WIDTH_LOGICAL * s).round() as i32,
+            thickness,
             (DOCK_TAB_CAPSULE_SIDE_HEIGHT_LOGICAL * s).round() as i32,
         ),
         (_, false) => (
-            (DOCK_TAB_THICKNESS_LOGICAL * s).round() as i32,
+            thickness,
             (DOCK_TAB_VERTICAL_HEIGHT_LOGICAL * s).round() as i32,
         ),
     }
@@ -688,8 +683,8 @@ pub fn docked_collapsed_rect(
     let (work_left, work_top, work_right, work_bottom) = work_rect;
     let work_w = (work_right - work_left).max(1);
     let work_h = (work_bottom - work_top).max(1);
-    let tab_w = tab_size.0.clamp(16, work_w);
-    let tab_h = tab_size.1.clamp(16, work_h);
+    let tab_w = tab_size.0.clamp(DOCK_TAB_MIN_EXTENT_PX, work_w);
+    let tab_h = tab_size.1.clamp(DOCK_TAB_MIN_EXTENT_PX, work_h);
     let (al, at, ar, ab) = anchor_rect;
     let anchor_w = (ar - al).max(1);
     let anchor_h = (ab - at).max(1);
@@ -756,89 +751,6 @@ pub fn undocked_pos(
         "top" => Some((cur_x.clamp(min_x, max_x), (work_top + gap).clamp(min_y, max_y))),
         _ => None,
     }
-}
-
-/// Compute the live position `(x, y, released_from_edge)` while dragging a collapsed dock handle.
-/// Within `release_px` inward on the same monitor, the handle slides smoothly along its docked edge.
-pub fn collapsed_drag_position(
-    edge: &str,
-    start_win: (i32, i32),
-    win_size: (i32, i32),
-    delta: (i32, i32),
-    same_monitor: bool,
-    work_rect: (i32, i32, i32, i32),
-    release_px: i32,
-) -> (i32, i32, bool) {
-    let (sx, sy) = start_win;
-    let (w, h) = win_size;
-    let (dx, dy) = delta;
-    let (work_left, work_top, work_right, work_bottom) = work_rect;
-    let normalized = normalize_docked_edge(edge);
-    let inward = match normalized {
-        "left" => dx,
-        "right" => -dx,
-        "top" => dy,
-        _ => i32::MAX,
-    };
-    let edge_pad = 8;
-    if same_monitor && inward <= release_px {
-        match normalized {
-            "left" | "right" => {
-                let min_y = (work_top + edge_pad).min(work_bottom - h);
-                let max_y = (work_bottom - h - edge_pad).max(min_y);
-                return (sx, (sy + dy).clamp(min_y, max_y), false);
-            }
-            "top" => {
-                let min_x = (work_left + edge_pad).min(work_right - w);
-                let max_x = (work_right - w - edge_pad).max(min_x);
-                return ((sx + dx).clamp(min_x, max_x), sy, false);
-            }
-            _ => {}
-        }
-    }
-    (sx + dx, sy + dy, true)
-}
-
-/// Derive the expanded panel anchor `(x, y)` centered on a newly positioned collapsed dock tab.
-pub fn collapsed_drag_expanded_anchor(
-    target_edge: &str,
-    tab_rect: (i32, i32, i32, i32),
-    expanded_size: (i32, i32),
-    work_rect: (i32, i32, i32, i32),
-) -> Option<(i32, i32)> {
-    let (tx, ty, tw, th) = tab_rect;
-    let (exp_w, exp_h) = expanded_size;
-    let centered_x = tx + (tw - exp_w) / 2;
-    let centered_y = ty + (th - exp_h) / 2;
-    docked_expanded_pos(target_edge, centered_x, centered_y, exp_w, exp_h, work_rect)
-}
-
-/// Derive the expanded free-floating position when a collapsed dock handle is dragged inward to undock.
-pub fn collapsed_drag_undocked_pos(
-    initial_edge: &str,
-    tab_pos: (i32, i32),
-    tab_size: (i32, i32),
-    expanded_size: (i32, i32),
-    work_rect: (i32, i32, i32, i32),
-) -> (i32, i32) {
-    let (tx, ty) = tab_pos;
-    let (tw, th) = tab_size;
-    let (exp_w, exp_h) = expanded_size;
-    let (work_left, work_top, work_right, work_bottom) = work_rect;
-    let raw_x = match normalize_docked_edge(initial_edge) {
-        "right" => tx + tw - exp_w,
-        "top" => tx + (tw - exp_w) / 2,
-        _ => tx,
-    };
-    let raw_y = match normalize_docked_edge(initial_edge) {
-        "top" => ty,
-        _ => ty + (th - exp_h) / 2,
-    };
-    let min_x = work_left + 4;
-    let max_x = (work_right - exp_w - 4).max(min_x);
-    let min_y = work_top + 4;
-    let max_y = (work_bottom - exp_h - 4).max(min_y);
-    (raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y))
 }
 
 /// Choose or preserve the horizontal anchor edge and pre-clamp Y across view switches so
@@ -984,8 +896,8 @@ pub fn cursor_in_dock_trigger(
 ) -> bool {
     let (win_left, win_top, win_right, win_bottom) = win_rect;
     let (work_left, work_top, work_right, _) = work_rect;
-    let tab_w = tab_size.0.max(16);
-    let tab_h = tab_size.1.max(16);
+    let tab_w = tab_size.0.max(DOCK_TAB_MIN_EXTENT_PX);
+    let tab_h = tab_size.1.max(DOCK_TAB_MIN_EXTENT_PX);
     match normalize_docked_edge(edge) {
         "left" => {
             cy >= win_top - 2
@@ -1004,35 +916,6 @@ pub fn cursor_in_dock_trigger(
                 && cx <= win_right + 2
                 && cy >= work_top - 2
                 && cy <= work_top + tab_h + 2
-        }
-        _ => false,
-    }
-}
-
-/// Returns true when the cursor is over the dedicated move-icon region of the collapsed dock tab
-/// (top segment for left/right vertical tabs, left segment for top horizontal tabs).
-/// Hovering this region must not trigger auto-expand so the user can reliably grab and drag.
-pub fn cursor_in_dock_drag_zone(
-    edge: &str,
-    cx: i32,
-    cy: i32,
-    win_rect: (i32, i32, i32, i32),
-    drag_zone_px: i32,
-) -> bool {
-    let (win_left, win_top, win_right, win_bottom) = win_rect;
-    let zone = drag_zone_px.max(16);
-    match normalize_docked_edge(edge) {
-        "left" | "right" => {
-            cx >= win_left - 2
-                && cx <= win_right + 2
-                && cy >= win_top - 2
-                && cy <= win_top + zone
-        }
-        "top" => {
-            cy >= win_top - 2
-                && cy <= win_bottom + 2
-                && cx >= win_left - 2
-                && cx <= win_left + zone
         }
         _ => false,
     }
@@ -1548,6 +1431,15 @@ impl Drop for DockAnimGuard {
     }
 }
 
+fn sync_floating_native_backdrop(app: &AppHandle, win: &WebviewWindow) {
+    let state = read_state(app);
+    let collapsed = app
+        .try_state::<FloatingRuntime>()
+        .is_some_and(|rt| rt.dock_collapsed.load(Ordering::SeqCst));
+    let effective_theme = effective_floating_theme(app, &state.theme);
+    apply_native_backdrop(win, state.opacity, effective_theme, collapsed);
+}
+
 fn refresh_floating_window_surface(app: &AppHandle, win: &WebviewWindow) {
     force_window_repaint(win);
     let _ = app.emit_to(FLOATING_LABEL, "floating-surface-refresh", ());
@@ -1597,8 +1489,7 @@ fn recover_floating_surface_and_dock(app: &AppHandle, reason: &'static str) {
             }
         }
     }
-    let effective_theme = effective_floating_theme(app, &state.theme);
-    apply_native_backdrop(&win, state.opacity, effective_theme);
+    sync_floating_native_backdrop(app, &win);
     if state.layer == "top" {
         verify_and_restore_topmost(&win);
     } else if state.layer == "desktop" {
@@ -1704,6 +1595,7 @@ fn animate_window_pos_to(
         clear_wake_expand_suppression(app);
     }
     runtime.dock_collapsed.store(next_collapsed, Ordering::SeqCst);
+    sync_floating_native_backdrop(app, win);
     emit_floating_state(app);
 
     let start_pos = get_window_rect(win)
@@ -1783,6 +1675,7 @@ fn animate_dock_transition(
             clear_wake_expand_suppression(app);
         }
         runtime.dock_collapsed.store(next_collapsed, Ordering::SeqCst);
+        sync_floating_native_backdrop(app, win);
         emit_floating_state(app);
         let _ = set_window_rect_sync(win, target_x, target_y, target_w, target_h);
         refresh_floating_window_surface(app, win);
@@ -1810,6 +1703,7 @@ fn animate_dock_transition(
 
     let Some(hwnd_raw) = window_hwnd_raw(win) else {
         runtime.dock_collapsed.store(next_collapsed, Ordering::SeqCst);
+        sync_floating_native_backdrop(app, win);
         emit_floating_state(app);
         let _ = set_window_rect_sync(win, target_x, target_y, target_w, target_h);
         refresh_floating_window_surface(app, win);
@@ -1818,6 +1712,7 @@ fn animate_dock_transition(
     };
     if duration_ms == 0 {
         runtime.dock_collapsed.store(next_collapsed, Ordering::SeqCst);
+        sync_floating_native_backdrop(app, win);
         emit_floating_state(app);
         let _ = set_window_rect_sync(win, target_x, target_y, target_w, target_h);
         if !next_collapsed {
@@ -1859,6 +1754,7 @@ fn animate_dock_transition(
         rt.dock_collapsed.store(next_collapsed, Ordering::SeqCst);
         emit_floating_state(&app_clone);
         if let Some(w) = app_clone.get_webview_window(FLOATING_LABEL) {
+            sync_floating_native_backdrop(&app_clone, &w);
             let _ = set_window_rect_sync(&w, swap_pos.0, swap_pos.1, target_w, target_h);
         }
         crate::pomodoro_window::sync_sidebar_avoidance(&app_clone);
@@ -2061,14 +1957,8 @@ fn dock_watch_tick(
     }
 
     let safe_pad = (10.0 * scale).round() as i32;
-    let drag_zone_px =
-        ((DOCK_DRAG_ZONE_LOGICAL + DOCK_DRAG_ZONE_BORDER_PAD_LOGICAL) * scale).round() as i32;
-    let in_drag_zone = collapsed
-        && !state.locked
-        && cursor_in_dock_drag_zone(&state.docked_edge, cx, cy, win_rect, drag_zone_px);
     let in_trigger =
-        cursor_in_dock_trigger(&state.docked_edge, cx, cy, win_rect, work_rect, tab_size)
-            && !in_drag_zone;
+        cursor_in_dock_trigger(&state.docked_edge, cx, cy, win_rect, work_rect, tab_size);
     let expand_suppressed = if collapsed {
         let in_cooldown = now < rt.dock_wake_suppress_until_ms.load(Ordering::Relaxed);
         let wake_suppressed = rt
@@ -2194,10 +2084,11 @@ pub fn ensure_floating_window(app: &AppHandle) -> Result<WebviewWindow, String> 
     .build()
     .map_err(|e| format!("创建桌面浮窗失败：{e}"))?;
 
+    let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
     position_window_safely(app, &window, read_saved_position(app), None);
     let effective_theme = effective_floating_theme(app, &state.theme);
     install_floating_window_hooks(&window);
-    apply_native_backdrop(&window, state.opacity, effective_theme);
+    apply_native_backdrop(&window, state.opacity, effective_theme, false);
     apply_layer_to_window(&window, &state.layer);
     Ok(window)
 }
@@ -2239,7 +2130,15 @@ pub fn sync_main_window_theme(app: &AppHandle, resolved_theme: &str) {
     let state = read_state(app);
     if state.theme == "follow_main" {
         if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
-            apply_native_backdrop(&win, state.opacity, if is_dark { "dark" } else { "light" });
+            let collapsed = app
+                .try_state::<FloatingRuntime>()
+                .is_some_and(|rt| rt.dock_collapsed.load(Ordering::SeqCst));
+            apply_native_backdrop(
+                &win,
+                state.opacity,
+                if is_dark { "dark" } else { "light" },
+                collapsed,
+            );
         }
     }
     let _ = app.emit("main-theme-synced", is_dark);
@@ -2290,6 +2189,7 @@ pub fn set_visible(app: &AppHandle, visible: bool) -> Result<FloatingStateDto, S
     if visible {
         ensure_dock_watcher(app);
         let win = ensure_floating_window(app)?;
+    sync_floating_native_backdrop(app, &win);
         let state = read_state(app);
         let runtime = app.state::<FloatingRuntime>();
         clear_wake_expand_suppression(app);
@@ -2301,7 +2201,7 @@ pub fn set_visible(app: &AppHandle, visible: bool) -> Result<FloatingStateDto, S
         position_window_safely(app, &win, read_saved_position(app), Some((w_phys, h_phys, w, h)));
         set_dock_grace(app, 1500);
         let _ = win.show();
-        apply_native_backdrop(&win, state.opacity, effective_floating_theme(app, &state.theme));
+        apply_native_backdrop(&win, state.opacity, effective_floating_theme(app, &state.theme), false);
         apply_layer_to_window(&win, &state.layer);
         let _ = win.set_focus();
     } else if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
@@ -2570,7 +2470,15 @@ pub fn set_appearance(
     write_setting(app, KEY_HOVER_CLARIFY, if hover_clarify { "true" } else { "false" })?;
     let next = read_state(app);
     if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
-        apply_native_backdrop(&win, clamped, effective_floating_theme(app, &next.theme));
+        let collapsed = app
+            .try_state::<FloatingRuntime>()
+            .is_some_and(|rt| rt.dock_collapsed.load(Ordering::SeqCst));
+        apply_native_backdrop(
+            &win,
+            clamped,
+            effective_floating_theme(app, &next.theme),
+            collapsed,
+        );
     }
     emit_floating_state(app);
     Ok(next)
@@ -2581,7 +2489,15 @@ pub fn set_theme(app: &AppHandle, theme: &str) -> Result<FloatingStateDto, Strin
     write_setting(app, KEY_THEME, normalized)?;
     let next = read_state(app);
     if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
-        apply_native_backdrop(&win, next.opacity, effective_floating_theme(app, normalized));
+        let collapsed = app
+            .try_state::<FloatingRuntime>()
+            .is_some_and(|rt| rt.dock_collapsed.load(Ordering::SeqCst));
+        apply_native_backdrop(
+            &win,
+            next.opacity,
+            effective_floating_theme(app, normalized),
+            collapsed,
+        );
     }
     emit_floating_state(app);
     Ok(next)
@@ -2605,6 +2521,7 @@ pub fn reset_position(app: &AppHandle) -> Result<FloatingStateDto, String> {
         rt.dock_hold.store(false, Ordering::SeqCst);
     }
     let win = ensure_floating_window(app)?;
+    sync_floating_native_backdrop(app, &win);
     let state = read_state(app);
     let panel_open = app
         .try_state::<FloatingRuntime>()
@@ -2789,6 +2706,10 @@ pub fn begin_drag(app: &AppHandle) -> Result<(), String> {
     if state.locked {
         return Ok(());
     }
+    let runtime = app.state::<FloatingRuntime>();
+    if runtime.dock_collapsed.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     let Some(win) = app.get_webview_window(FLOATING_LABEL) else {
         return Ok(());
     };
@@ -2798,18 +2719,11 @@ pub fn begin_drag(app: &AppHandle) -> Result<(), String> {
     cancel_dock_animation(app);
     clear_view_anchor(app);
     clear_wake_expand_suppression(app);
-    let runtime = app.state::<FloatingRuntime>();
-    let from_collapsed = runtime.dock_collapsed.load(Ordering::SeqCst);
-    let initial_dock_edge = normalize_docked_edge(&state.docked_edge);
-    if !from_collapsed {
-        runtime.dock_collapsed.store(false, Ordering::SeqCst);
-    }
+    runtime.dock_collapsed.store(false, Ordering::SeqCst);
 
     let pos = win.outer_position().map_err(|e| e.to_string())?;
     let size = win.outer_size().map_err(|e| e.to_string())?;
     let scale = win.scale_factor().unwrap_or(1.0);
-    let start_work_rect = monitor_work_rect_for_window(&win, initial_dock_edge)
-        .unwrap_or_else(|| monitor_work_rect(cx, cy));
     if let Ok(mut guard) = runtime.drag_session.lock() {
         *guard = Some(DragSession {
             start_cursor_x: cx,
@@ -2820,9 +2734,6 @@ pub fn begin_drag(app: &AppHandle) -> Result<(), String> {
             win_h_phys: size.height as i32,
             scale,
             edge_snap: state.edge_snap,
-            from_collapsed,
-            initial_dock_edge,
-            start_work_rect,
         });
         runtime.drag_active.store(true, Ordering::SeqCst);
     }
@@ -2843,31 +2754,6 @@ pub fn update_drag(app: &AppHandle) -> Result<String, String> {
     };
     let dx = cx - session.start_cursor_x;
     let dy = cy - session.start_cursor_y;
-
-    if session.from_collapsed {
-        let (mon_rect, work_rect) = monitor_rect_and_work(cx, cy);
-        let same_monitor = work_rect == session.start_work_rect;
-        let release_px = (DOCK_COLLAPSED_RELEASE_LOGICAL * session.scale).round() as i32;
-        let (next_x, next_y, released) = collapsed_drag_position(
-            session.initial_dock_edge,
-            (session.start_win_x, session.start_win_y),
-            (session.win_w_phys, session.win_h_phys),
-            (dx, dy),
-            same_monitor,
-            work_rect,
-            release_px,
-        );
-        move_window_direct(&win, next_x, next_y);
-        if !released || !session.edge_snap {
-            return Ok("none".to_string());
-        }
-        let mid_x = next_x + session.win_w_phys / 2;
-        let mid_y = next_y + session.win_h_phys / 2;
-        let can_snap = can_snap_outer_edges(mon_rect, mid_x, mid_y);
-        let threshold = (DOCK_SNAP_THRESHOLD_LOGICAL * session.scale).round() as i32;
-        let preview = detect_snap_edge(next_x, next_y, session.win_w_phys, work_rect, can_snap, threshold);
-        return Ok(preview.to_string());
-    }
 
     let next_x = session.start_win_x + dx;
     let next_y = session.start_win_y + dy;
@@ -2901,93 +2787,6 @@ pub fn end_drag(app: &AppHandle) -> Result<(), String> {
         let state = read_state(app);
         if state.layer == "top" {
             verify_and_restore_topmost(&win);
-        }
-        if session.from_collapsed {
-            let (cx, cy) = get_cursor_pos().unwrap_or((session.start_cursor_x, session.start_cursor_y));
-            let dx = cx - session.start_cursor_x;
-            let dy = cy - session.start_cursor_y;
-            let min_move = (3.0 * session.scale).round() as i32;
-            if dx.abs().max(dy.abs()) <= min_move {
-                return Ok(());
-            }
-            let (mon_rect, work_rect) = monitor_rect_and_work(cx, cy);
-            let same_monitor = work_rect == session.start_work_rect;
-            let release_px = (DOCK_COLLAPSED_RELEASE_LOGICAL * session.scale).round() as i32;
-            let (cur_x, cur_y, released) = collapsed_drag_position(
-                session.initial_dock_edge,
-                (session.start_win_x, session.start_win_y),
-                (session.win_w_phys, session.win_h_phys),
-                (dx, dy),
-                same_monitor,
-                work_rect,
-                release_px,
-            );
-            let scale = win.scale_factor().unwrap_or(session.scale).max(1.0);
-            let target_edge = if !released {
-                session.initial_dock_edge
-            } else if session.edge_snap {
-                let can_snap = can_snap_outer_edges(
-                    mon_rect,
-                    cur_x + session.win_w_phys / 2,
-                    cur_y + session.win_h_phys / 2,
-                );
-                let threshold = (DOCK_SNAP_THRESHOLD_LOGICAL * scale).round() as i32;
-                detect_snap_edge(cur_x, cur_y, session.win_w_phys, work_rect, can_snap, threshold)
-            } else {
-                "none"
-            };
-            let (exp_w_log, exp_h_log) = logical_size_for_view(app, &state.view, false);
-            let exp_w = (exp_w_log * scale).round() as i32;
-            let exp_h = (exp_h_log * scale).round() as i32;
-
-            if target_edge != "none" {
-                let tab_size = dock_tab_size_for_view_px(target_edge, &state.view, scale);
-                let anchor_rect = (
-                    cur_x,
-                    cur_y,
-                    cur_x + session.win_w_phys,
-                    cur_y + session.win_h_phys,
-                );
-                if let Some((tx, ty, tw, th)) =
-                    docked_collapsed_rect(target_edge, anchor_rect, work_rect, tab_size)
-                {
-                    let (exp_x, exp_y) = collapsed_drag_expanded_anchor(
-                        target_edge,
-                        (tx, ty, tw, th),
-                        (exp_w, exp_h),
-                        work_rect,
-                    )
-                    .unwrap_or((work_rect.0, work_rect.1));
-                    let _ = write_setting(app, KEY_DOCKED_EDGE, target_edge);
-                    sync_active_dock_edge(app, true, target_edge);
-                    remember_expanded_rect(app, (exp_x, exp_y, exp_x + exp_w, exp_y + exp_h));
-                    save_window_position(app, exp_x, exp_y);
-                    runtime.dock_collapsed.store(true, Ordering::SeqCst);
-                    let _ = set_window_rect_sync(&win, tx, ty, tw, th);
-                    arm_wake_expand_suppression(app);
-                    ensure_dock_watcher(app);
-                    emit_floating_state(app);
-                    refresh_floating_window_surface(app, &win);
-                }
-            } else {
-                let _ = write_setting(app, KEY_DOCKED_EDGE, "");
-                sync_active_dock_edge(app, false, "none");
-                clear_remembered_expanded_rect(app);
-                runtime.dock_collapsed.store(false, Ordering::SeqCst);
-                let (ux, uy) = collapsed_drag_undocked_pos(
-                    session.initial_dock_edge,
-                    (cur_x, cur_y),
-                    (session.win_w_phys, session.win_h_phys),
-                    (exp_w, exp_h),
-                    work_rect,
-                );
-                let _ = set_window_rect_sync(&win, ux, uy, exp_w, exp_h);
-                save_window_position(app, ux, uy);
-                emit_floating_state(app);
-                refresh_floating_window_surface(app, &win);
-            }
-            crate::pomodoro_window::sync_sidebar_avoidance(app);
-            return Ok(());
         }
 
         if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
@@ -3499,8 +3298,9 @@ mod win_impl {
         LRESULT, POINT, RECT, WPARAM,
     };
     use windows_sys::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
-        DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DwmSetWindowAttribute, DWMSBT_NONE, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT,
+        DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
     };
     use windows_sys::Win32::Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, RedrawWindow, HDC, HMONITOR,
@@ -3949,9 +3749,10 @@ mod win_impl {
     }
 
     const WCA_ACCENT_POLICY: u32 = 19;
+    const ACCENT_DISABLED: u32 = 0;
     const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
 
-    unsafe fn apply_swca_acrylic(hwnd: HWND, r: u8, g: u8, b: u8, alpha: u8) {
+    unsafe fn apply_swca_policy(hwnd: HWND, mut policy: AccentPolicy) {
         type SetWindowCompositionAttributeFn =
             unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
 
@@ -3964,23 +3765,41 @@ mod win_impl {
             return;
         };
         let set_wca: SetWindowCompositionAttributeFn = std::mem::transmute(proc_fn);
-        // DWM Acrylic requires alpha >= 1 (0 disables acrylic blur)
-        let safe_alpha = alpha.max(1);
-        let mut policy = AccentPolicy {
-            accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
-            accent_flags: 0,
-            gradient_color: u32::from(r)
-                | (u32::from(g) << 8)
-                | (u32::from(b) << 16)
-                | (u32::from(safe_alpha) << 24),
-            animation_id: 0,
-        };
         let mut data = WindowCompositionAttribData {
             attrib: WCA_ACCENT_POLICY,
             pv_data: (&mut policy as *mut AccentPolicy).cast::<c_void>(),
             cb_data: std::mem::size_of::<AccentPolicy>(),
         };
         let _ = set_wca(hwnd, &mut data);
+    }
+
+    unsafe fn apply_swca_acrylic(hwnd: HWND, r: u8, g: u8, b: u8, alpha: u8) {
+        // DWM Acrylic requires alpha >= 1 (0 disables acrylic blur)
+        let safe_alpha = alpha.max(1);
+        apply_swca_policy(
+            hwnd,
+            AccentPolicy {
+                accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
+                accent_flags: 0,
+                gradient_color: u32::from(r)
+                    | (u32::from(g) << 8)
+                    | (u32::from(b) << 16)
+                    | (u32::from(safe_alpha) << 24),
+                animation_id: 0,
+            },
+        );
+    }
+
+    unsafe fn disable_swca_acrylic(hwnd: HWND) {
+        apply_swca_policy(
+            hwnd,
+            AccentPolicy {
+                accent_state: ACCENT_DISABLED,
+                accent_flags: 0,
+                gradient_color: 0,
+                animation_id: 0,
+            },
+        );
     }
 
     pub fn read_system_prefers_dark() -> bool {
@@ -4017,10 +3836,10 @@ mod win_impl {
         });
     }
 
-    /// Apply true alpha-controlled native Windows Acrylic frosted glass + crisp 8px DWMWCP_ROUND corners.
-    /// Uses SetWindowCompositionAttribute(ACCENT_ENABLE_ACRYLICBLURBEHIND) directly instead of Win11
-    /// DWMSBT_TRANSIENTWINDOW so the frosted opacity can genuinely go ultra-clear (alpha 1..220).
-    pub fn apply_native_backdrop(win: &WebviewWindow, opacity: u8, theme: &str) {
+    /// Apply true alpha-controlled native Windows Acrylic frosted glass + crisp 8px DWMWCP_ROUND corners
+    /// when expanded, or switch to a borderless pure-transparent canvas (no OS corner rounding, no DWM
+    /// border, no rectangular Acrylic) while collapsed so the sculpted edge fin renders cleanly.
+    pub fn apply_native_backdrop(win: &WebviewWindow, opacity: u8, theme: &str, collapsed: bool) {
         let Ok(raw_hwnd) = win.hwnd() else {
             return;
         };
@@ -4047,15 +3866,39 @@ mod win_impl {
                     std::mem::size_of_val(&backdrop) as u32,
                 );
 
-                let corner = DWMWCP_ROUND;
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-                    &corner as *const _ as *const _,
-                    std::mem::size_of_val(&corner) as u32,
-                );
-
-                apply_swca_acrylic(hwnd, r, g, b, alpha);
+                if collapsed {
+                    let corner = DWMWCP_DONOTROUND;
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                        &corner as *const _ as *const _,
+                        std::mem::size_of_val(&corner) as u32,
+                    );
+                    let border_color: u32 = DWMWA_COLOR_NONE;
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_BORDER_COLOR as u32,
+                        &border_color as *const _ as *const _,
+                        std::mem::size_of_val(&border_color) as u32,
+                    );
+                    disable_swca_acrylic(hwnd);
+                } else {
+                    let corner = DWMWCP_ROUND;
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                        &corner as *const _ as *const _,
+                        std::mem::size_of_val(&corner) as u32,
+                    );
+                    let border_color: u32 = DWMWA_COLOR_DEFAULT;
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_BORDER_COLOR as u32,
+                        &border_color as *const _ as *const _,
+                        std::mem::size_of_val(&border_color) as u32,
+                    );
+                    apply_swca_acrylic(hwnd, r, g, b, alpha);
+                }
             }
         });
     }
@@ -5051,7 +4894,7 @@ mod win_impl {
         };
         let _ = win.set_background_color(Some(bg));
     }
-    pub fn apply_native_backdrop(_win: &WebviewWindow, _opacity: u8, _theme: &str) {}
+    pub fn apply_native_backdrop(_win: &WebviewWindow, _opacity: u8, _theme: &str, _collapsed: bool) {}
     pub fn install_floating_window_hooks(_win: &WebviewWindow) {}
     pub fn force_window_repaint(_win: &WebviewWindow) {}
     pub fn apply_layer_to_window(win: &WebviewWindow, layer: &str) {
@@ -5424,51 +5267,52 @@ mod tests {
         assert_eq!(docked_expanded_pos("top", 1800, 18, 332, 480, work), Some((1584, 0)));
         assert_eq!(docked_expanded_pos("none", 400, 120, 332, 480, work), None);
 
-        // Collapsed shrinks to a compact side/top tab centered along the expanded panel
+        // Collapsed shrinks to a sculpted 10px edge fin centered along the expanded panel
         let v_tab = dock_tab_size_px("right", 1.0);
         let h_tab = dock_tab_size_px("top", 1.0);
-        assert_eq!(v_tab, (26, 132));
-        assert_eq!(h_tab, (156, 26));
-        // Expanded 332x480 at y=120..600 -> centered 132px tab starts at 120 + (480 - 132)/2 = 294
+        assert_eq!(v_tab, (10, 108));
+        assert_eq!(h_tab, (132, 10));
+        // Expanded 332x480 at y=120..600 -> centered 108px fin starts at 120 + (480 - 108)/2 = 306
         assert_eq!(
             docked_collapsed_rect("left", (0, 120, 332, 600), work, v_tab),
-            Some((0, 294, 26, 132))
+            Some((0, 306, 10, 108))
         );
         assert_eq!(
             docked_collapsed_rect("right", (1588, 120, 1920, 600), work, v_tab),
-            Some((1894, 294, 26, 132))
+            Some((1910, 306, 10, 108))
         );
-        // Expanded 332x480 at x=400..732 -> centered 156px tab starts at 400 + (332 - 156)/2 = 488
+        // Expanded 332x480 at x=400..732 -> centered 132px fin starts at 400 + (332 - 132)/2 = 500
         assert_eq!(
             docked_collapsed_rect("top", (400, 0, 732, 480), work, h_tab),
-            Some((488, 0, 156, 26))
+            Some((500, 0, 132, 10))
         );
         assert_eq!(
             docked_collapsed_rect("none", (400, 120, 732, 600), work, v_tab),
             None
         );
 
-        // Capsule mode keeps a compact 32x64 side cap (24px drag icon + 40px expand) and 156x26 top bar
+        // Capsule mode uses the same 10px sculpted edge thickness with its 46px side height and 132px top width
         let cap_side = dock_tab_size_for_view_px("right", "capsule", 1.0);
         let cap_top = dock_tab_size_for_view_px("top", "capsule", 1.0);
-        assert_eq!(cap_side, (32, 64));
-        assert_eq!(cap_top, (156, 26));
-        assert_eq!(dock_tab_size_for_view_px("left", "capsule", 1.5), (48, 96));
-        assert_eq!(dock_tab_size_for_view_px("top", "capsule", 1.5), (234, 39));
-        assert_eq!(dock_tab_size_for_view_px("right", "today", 1.0), (26, 132));
-        // Expanded capsule 364x46 at y=240..286 -> centered 64px side cap starts at 240 + (46 - 64)/2 = 231
+        assert_eq!(cap_side, (10, 46));
+        assert_eq!(cap_top, (132, 10));
+        assert_eq!(dock_tab_size_for_view_px("left", "capsule", 1.5), (15, 69));
+        assert_eq!(dock_tab_size_for_view_px("top", "capsule", 1.5), (198, 15));
+        assert_eq!(dock_tab_size_for_view_px("right", "today", 1.0), (10, 108));
+        assert_eq!(dock_tab_size_for_view_px("right", "today", 1.5), (15, 162));
+        // Expanded capsule 364x46 at y=240..286 -> centered 46px fin stays at exact y=240
         assert_eq!(
             docked_collapsed_rect("left", (0, 240, 364, 286), work, cap_side),
-            Some((0, 231, 32, 64))
+            Some((0, 240, 10, 46))
         );
         assert_eq!(
             docked_collapsed_rect("right", (1556, 240, 1920, 286), work, cap_side),
-            Some((1888, 231, 32, 64))
+            Some((1910, 240, 10, 46))
         );
-        // Expanded capsule 364x46 at x=400..764 -> centered 156px top bar starts at 400 + (364 - 156)/2 = 504
+        // Expanded capsule 364x46 at x=400..764 -> centered 132px top fin starts at 400 + (364 - 132)/2 = 516
         assert_eq!(
             docked_collapsed_rect("top", (400, 0, 764, 46), work, cap_top),
-            Some((504, 0, 156, 26))
+            Some((516, 0, 132, 10))
         );
 
         // Undock steps clear of the 24px snap zone without altering Y/X axis
@@ -5476,61 +5320,6 @@ mod tests {
         assert_eq!(undocked_pos("right", 1588, 120, 332, 480, work, 32), Some((1556, 120)));
         assert_eq!(undocked_pos("top", 400, 0, 332, 480, work, 32), Some((400, 32)));
         assert_eq!(undocked_pos("none", 400, 120, 332, 480, work, 32), None);
-    }
-
-    #[test]
-    fn collapsed_handle_drag_slides_along_edge_and_releases_inward() {
-        let work = (0, 0, 1920, 1040);
-        // Right side capsule endcap slides vertically while horizontal jitter stays within 48px
-        assert_eq!(
-            collapsed_drag_position("right", (1888, 240), (32, 46), (-20, 120), true, work, 48),
-            (1888, 360, false)
-        );
-        // Clamps to top/bottom work bounds with 8px margin
-        assert_eq!(
-            collapsed_drag_position("right", (1888, 240), (32, 46), (-10, -500), true, work, 48),
-            (1888, 8, false)
-        );
-        assert_eq!(
-            collapsed_drag_position("left", (0, 240), (32, 46), (12, 950), true, work, 48),
-            (0, 986, false)
-        );
-        // Dragging inward past 48px releases from the docked edge
-        assert_eq!(
-            collapsed_drag_position("right", (1888, 240), (32, 46), (-80, 40), true, work, 48),
-            (1808, 280, true)
-        );
-        assert_eq!(
-            collapsed_drag_position("left", (0, 240), (32, 46), (72, 30), true, work, 48),
-            (72, 270, true)
-        );
-        // Top handle slides horizontally within 48px and releases downward past 48px
-        assert_eq!(
-            collapsed_drag_position("top", (514, 0), (136, 26), (100, 24), true, work, 48),
-            (614, 0, false)
-        );
-        assert_eq!(
-            collapsed_drag_position("top", (514, 0), (136, 26), (20, 72), true, work, 48),
-            (534, 72, true)
-        );
-        // Expanded anchor for same-height capsule preserves exact Y; large panel centers on tab
-        assert_eq!(
-            collapsed_drag_expanded_anchor("right", (1888, 360, 32, 46), (364, 46), work),
-            Some((1556, 360))
-        );
-        assert_eq!(
-            collapsed_drag_expanded_anchor("left", (0, 300, 26, 132), (364, 480), work),
-            Some((0, 126))
-        );
-        // Undocking from right aligns right edge of expanded panel; from left aligns left edge
-        assert_eq!(
-            collapsed_drag_undocked_pos("right", (1700, 300), (32, 46), (364, 46), work),
-            (1368, 300)
-        );
-        assert_eq!(
-            collapsed_drag_undocked_pos("left", (120, 300), (32, 46), (364, 46), work),
-            (120, 300)
-        );
     }
 
     #[test]
@@ -5619,43 +5408,46 @@ mod tests {
     #[test]
     fn dock_hover_trigger_and_expanded_safe_zone_work_accurately() {
         let work = (0, 0, 1920, 1040);
-        let v_tab = (26, 132);
-        let h_tab = (144, 26);
+        let v_tab = (10, 108);
+        let h_tab = (132, 10);
 
-        // Collapsed on right: compact side tab 1894..1920, y = 294..426
-        // Hovering above or below the tab along the right edge must NOT trigger expand!
-        let collapsed_right = (1894, 294, 1920, 426);
+        // Collapsed on right: sculpted fin 1910..1920, y = 306..414
+        // Hovering above/below or over an adjacent scrollbar (x=1904) must NOT trigger expand!
+        let collapsed_right = (1910, 306, 1920, 414);
         assert!(cursor_in_dock_trigger("right", 1919, 360, collapsed_right, work, v_tab));
-        assert!(cursor_in_dock_trigger("right", 1894, 294, collapsed_right, work, v_tab));
-        assert!(!cursor_in_dock_trigger("right", 1860, 360, collapsed_right, work, v_tab));
+        assert!(cursor_in_dock_trigger("right", 1910, 306, collapsed_right, work, v_tab));
+        assert!(!cursor_in_dock_trigger("right", 1904, 360, collapsed_right, work, v_tab));
         assert!(!cursor_in_dock_trigger("right", 1919, 150, collapsed_right, work, v_tab));
         assert!(!cursor_in_dock_trigger("right", 1919, 520, collapsed_right, work, v_tab));
 
-        // Collapsed on left: compact side tab 0..26, y = 294..426
-        let collapsed_left = (0, 294, 26, 426);
+        // Collapsed on left: sculpted fin 0..10, y = 306..414
+        let collapsed_left = (0, 306, 10, 414);
         assert!(cursor_in_dock_trigger("left", 0, 360, collapsed_left, work, v_tab));
-        assert!(cursor_in_dock_trigger("left", 26, 426, collapsed_left, work, v_tab));
-        assert!(!cursor_in_dock_trigger("left", 40, 360, collapsed_left, work, v_tab));
+        assert!(cursor_in_dock_trigger("left", 10, 414, collapsed_left, work, v_tab));
+        assert!(!cursor_in_dock_trigger("left", 18, 360, collapsed_left, work, v_tab));
         assert!(!cursor_in_dock_trigger("left", 4, 120, collapsed_left, work, v_tab));
 
         // Even if Windows transiently resizes/moves a collapsed window on wake,
-        // the trigger band stays strictly bounded to the tab thickness along the edge.
-        let displaced_left = (0, 294, 332, 426);
-        assert!(cursor_in_dock_trigger("left", 12, 360, displaced_left, work, v_tab));
+        // the trigger band stays strictly bounded to the slim fin thickness.
+        let displaced_left = (0, 306, 332, 414);
+        assert!(cursor_in_dock_trigger("left", 8, 360, displaced_left, work, v_tab));
+        assert!(!cursor_in_dock_trigger("left", 24, 360, displaced_left, work, v_tab));
         assert!(!cursor_in_dock_trigger("left", 200, 360, displaced_left, work, v_tab));
-        let displaced_right = (1588, 294, 1920, 426);
-        assert!(cursor_in_dock_trigger("right", 1906, 360, displaced_right, work, v_tab));
+        let displaced_right = (1588, 306, 1920, 414);
+        assert!(cursor_in_dock_trigger("right", 1912, 360, displaced_right, work, v_tab));
+        assert!(!cursor_in_dock_trigger("right", 1896, 360, displaced_right, work, v_tab));
         assert!(!cursor_in_dock_trigger("right", 1700, 360, displaced_right, work, v_tab));
-        let displaced_top = (494, 0, 638, 480);
-        assert!(cursor_in_dock_trigger("top", 560, 12, displaced_top, work, h_tab));
+        let displaced_top = (500, 0, 632, 480);
+        assert!(cursor_in_dock_trigger("top", 560, 8, displaced_top, work, h_tab));
+        assert!(!cursor_in_dock_trigger("top", 560, 24, displaced_top, work, h_tab));
         assert!(!cursor_in_dock_trigger("top", 560, 200, displaced_top, work, h_tab));
 
-        // Collapsed on top: compact tab x = 494..638, y = 0..26
-        let collapsed_top = (494, 0, 638, 26);
+        // Collapsed on top: sculpted fin x = 500..632, y = 0..10
+        let collapsed_top = (500, 0, 632, 10);
         assert!(cursor_in_dock_trigger("top", 560, 0, collapsed_top, work, h_tab));
-        assert!(cursor_in_dock_trigger("top", 494, 26, collapsed_top, work, h_tab));
-        assert!(!cursor_in_dock_trigger("top", 560, 40, collapsed_top, work, h_tab));
-        assert!(!cursor_in_dock_trigger("top", 320, 8, collapsed_top, work, h_tab));
+        assert!(cursor_in_dock_trigger("top", 500, 10, collapsed_top, work, h_tab));
+        assert!(!cursor_in_dock_trigger("top", 560, 18, collapsed_top, work, h_tab));
+        assert!(!cursor_in_dock_trigger("top", 320, 4, collapsed_top, work, h_tab));
 
         // Expanded safe zone with 10px padding
         let expanded_right = (1588, 100, 1920, 580);
@@ -5666,27 +5458,27 @@ mod tests {
     #[test]
     fn collapsed_dock_reposition_detects_os_clamped_windows_and_ignores_minor_rounding() {
         let work = (0, 0, 1920, 1040);
-        let v_tab = (26, 132);
-        let h_tab = (144, 26);
+        let v_tab = (10, 108);
+        let h_tab = (132, 10);
 
-        // Properly collapsed side/top tabs need no realignment (even with <=4px DPI rounding jitter)
-        assert_eq!(collapsed_dock_reposition_target("left", (0, 294, 26, 426), work, v_tab), None);
-        assert_eq!(collapsed_dock_reposition_target("left", (2, 294, 28, 426), work, v_tab), None);
-        assert_eq!(collapsed_dock_reposition_target("right", (1894, 294, 1920, 426), work, v_tab), None);
-        assert_eq!(collapsed_dock_reposition_target("top", (494, 0, 638, 26), work, h_tab), None);
+        // Properly collapsed side/top fins need no realignment (even with <=4px DPI rounding jitter)
+        assert_eq!(collapsed_dock_reposition_target("left", (0, 306, 10, 414), work, v_tab), None);
+        assert_eq!(collapsed_dock_reposition_target("left", (2, 306, 12, 414), work, v_tab), None);
+        assert_eq!(collapsed_dock_reposition_target("right", (1910, 306, 1920, 414), work, v_tab), None);
+        assert_eq!(collapsed_dock_reposition_target("top", (500, 0, 632, 10), work, h_tab), None);
 
-        // Windows clamping or expanding a collapsed tab back to full size must snap straight back to the compact tab
+        // Windows clamping or expanding a collapsed fin back to full size snaps straight back
         assert_eq!(
             collapsed_dock_reposition_target("left", (0, 120, 332, 600), work, v_tab),
-            Some((0, 294, 26, 132))
+            Some((0, 306, 10, 108))
         );
         assert_eq!(
             collapsed_dock_reposition_target("right", (1588, 120, 1920, 600), work, v_tab),
-            Some((1894, 294, 26, 132))
+            Some((1910, 306, 10, 108))
         );
         assert_eq!(
             collapsed_dock_reposition_target("top", (400, 0, 732, 480), work, h_tab),
-            Some((494, 0, 144, 26))
+            Some((500, 0, 132, 10))
         );
         assert_eq!(collapsed_dock_reposition_target("none", (0, 120, 332, 600), work, v_tab), None);
     }
@@ -5746,37 +5538,37 @@ mod tests {
             ((-2240, 0, 0, 1400), (-2240, 0, 0, 1400)),
             ((0, 0, 1920, 1080), (0, 0, 1920, 1032)),
         ];
-        let v_tab_1x = (26, 132);
-        let v_tab_15x = (39, 198);
+        let v_tab_1x = (10, 108);
+        let v_tab_15x = (15, 162);
 
         // Properly collapsed Z-order-only SetWindowPos is a no-op.
         assert_eq!(
-            enforce_collapsed_window_pos("right", (1894, 300, 1920, 432), 0, 0, 0, 0, true, true, &single, v_tab_1x),
+            enforce_collapsed_window_pos("right", (1910, 300, 1920, 408), 0, 0, 0, 0, true, true, &single, v_tab_1x),
             None
         );
 
-        // Windows trying to expand or move a collapsed right-docked tab is rewritten in-place.
+        // Windows trying to expand or move a collapsed right-docked fin is rewritten in-place.
         assert_eq!(
-            enforce_collapsed_window_pos("right", (1894, 300, 1920, 432), 1588, 120, 332, 480, false, false, &single, v_tab_1x),
-            Some(CollapsedPosDecision { x: 1894, y: 294, cx: 26, cy: 132, clear_nomove: false, clear_nosize: false })
+            enforce_collapsed_window_pos("right", (1910, 300, 1920, 408), 1588, 120, 332, 480, false, false, &single, v_tab_1x),
+            Some(CollapsedPosDecision { x: 1910, y: 306, cx: 10, cy: 108, clear_nomove: false, clear_nosize: false })
         );
 
-        // WM_DPICHANGED suggested rect on 150% display snaps directly to scaled compact tab on outer edge.
+        // WM_DPICHANGED suggested rect on 150% display snaps directly to scaled sculpted fin on outer edge.
         assert_eq!(
-            enforce_collapsed_window_pos("right", (1894, 300, 1920, 432), 1742, 300, 498, 720, false, false, &hidpi_single, v_tab_15x),
-            Some(CollapsedPosDecision { x: 2201, y: 561, cx: 39, cy: 198, clear_nomove: false, clear_nosize: false })
+            enforce_collapsed_window_pos("right", (1910, 300, 1920, 408), 1742, 300, 498, 720, false, false, &hidpi_single, v_tab_15x),
+            Some(CollapsedPosDecision { x: 2225, y: 579, cx: 15, cy: 162, clear_nomove: false, clear_nosize: false })
         );
 
-        // Resize-only (SWP_NOMOVE set) DPI growth on left edge clears SWP_NOMOVE so tab stays flush at left edge.
+        // Resize-only (SWP_NOMOVE set) DPI growth on left edge clears SWP_NOMOVE so fin stays flush at left edge.
         assert_eq!(
-            enforce_collapsed_window_pos("left", (0, 300, 26, 432), 0, 0, 498, 720, true, false, &hidpi_single, v_tab_15x),
-            Some(CollapsedPosDecision { x: 0, y: 561, cx: 39, cy: 198, clear_nomove: true, clear_nosize: false })
+            enforce_collapsed_window_pos("left", (0, 300, 10, 408), 0, 0, 498, 720, true, false, &hidpi_single, v_tab_15x),
+            Some(CollapsedPosDecision { x: 0, y: 579, cx: 15, cy: 162, clear_nomove: true, clear_nosize: false })
         );
 
         // Dual-monitor inner-seam clamp on left monitor redirects straight to outer right monitor.
         assert_eq!(
             enforce_collapsed_window_pos("right", (-498, 300, 0, 780), -498, 300, 498, 480, false, false, &dual, v_tab_1x),
-            Some(CollapsedPosDecision { x: 1894, y: 474, cx: 26, cy: 132, clear_nomove: false, clear_nosize: false })
+            Some(CollapsedPosDecision { x: 1910, y: 486, cx: 10, cy: 108, clear_nomove: false, clear_nosize: false })
         );
 
         // Minimized sentinel and zero-size rects are ignored safely.
@@ -5785,7 +5577,7 @@ mod tests {
             None
         );
         assert_eq!(
-            enforce_collapsed_window_pos("right", (1894, 300, 1894, 300), 1588, 34, 0, 0, false, false, &single, v_tab_1x),
+            enforce_collapsed_window_pos("right", (1910, 300, 1910, 300), 1588, 34, 0, 0, false, false, &single, v_tab_1x),
             None
         );
     }
@@ -5874,7 +5666,7 @@ mod tests {
     }
 
     #[test]
-    fn dock_watcher_expands_at_90ms_and_excludes_move_icon_zone() {
+    fn dock_watcher_expands_at_90ms_across_entire_slim_edge() {
         let mut timers = DockWatchTimers::default();
         let hover_input = DockWatchInput {
             animating: false,
@@ -5908,18 +5700,20 @@ mod tests {
         assert_eq!(reason, "hover-expand");
         assert_eq!(timers.hover_ms, 0);
 
-        // Dedicated move-icon zone (top 26px of side tabs, left 26px of top tab) is excluded from hover-expand
-        let right_tab = (1894, 294, 1920, 426);
-        assert!(cursor_in_dock_drag_zone("right", 1908, 304, right_tab, 26));
-        assert!(!cursor_in_dock_drag_zone("right", 1908, 330, right_tab, 26));
+        // With the drag button removed, the entire collapsed sculpted fin (including its top/left end) triggers expand
+        let work = (0, 0, 1920, 1040);
+        let right_strip = (1910, 306, 1920, 414);
+        assert!(cursor_in_dock_trigger("right", 1916, 308, right_strip, work, (10, 108)));
+        assert!(cursor_in_dock_trigger("right", 1916, 360, right_strip, work, (10, 108)));
+        assert!(cursor_in_dock_trigger("right", 1916, 412, right_strip, work, (10, 108)));
 
-        let left_tab = (0, 294, 26, 426);
-        assert!(cursor_in_dock_drag_zone("left", 12, 310, left_tab, 26));
-        assert!(!cursor_in_dock_drag_zone("left", 12, 340, left_tab, 26));
+        let left_strip = (0, 306, 10, 414);
+        assert!(cursor_in_dock_trigger("left", 4, 308, left_strip, work, (10, 108)));
+        assert!(cursor_in_dock_trigger("left", 4, 412, left_strip, work, (10, 108)));
 
-        let top_tab = (488, 0, 644, 26);
-        assert!(cursor_in_dock_drag_zone("top", 500, 12, top_tab, 26));
-        assert!(!cursor_in_dock_drag_zone("top", 540, 12, top_tab, 26));
+        let top_strip = (500, 0, 632, 10);
+        assert!(cursor_in_dock_trigger("top", 504, 4, top_strip, work, (132, 10)));
+        assert!(cursor_in_dock_trigger("top", 628, 4, top_strip, work, (132, 10)));
     }
 
     #[test]

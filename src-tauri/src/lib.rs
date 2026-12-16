@@ -979,17 +979,102 @@ fn initialize_app_logo(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+struct TrayPomodoroMenu {
+    primary: MenuItem<tauri::Wry>,
+    skip: MenuItem<tauri::Wry>,
+    reset: MenuItem<tauri::Wry>,
+    last: Mutex<Option<pomodoro::TrayPomodoroLabels>>,
+}
+
+pub(crate) fn sync_tray_pomodoro_menu(app: &AppHandle, state: &pomodoro::PomodoroStateDto) {
+    apply_tray_pomodoro_labels(app, state.tray_labels());
+}
+
+fn apply_tray_pomodoro_labels(app: &AppHandle, next: pomodoro::TrayPomodoroLabels) {
+    let Some(menu) = app.try_state::<TrayPomodoroMenu>() else {
+        return;
+    };
+    let prev = match menu.last.lock() {
+        Ok(mut guard) => {
+            if guard.as_ref() == Some(&next) {
+                return;
+            }
+            guard.replace(next.clone())
+        }
+        Err(_) => return,
+    };
+    if prev.as_ref().map(|p| p.primary_text.as_str()) != Some(next.primary_text.as_str()) {
+        let _ = menu.primary.set_text(&next.primary_text);
+    }
+    if prev.as_ref().map(|p| p.skip_text.as_str()) != Some(next.skip_text.as_str()) {
+        let _ = menu.skip.set_text(&next.skip_text);
+    }
+    if prev.as_ref().map(|p| p.reset_text.as_str()) != Some(next.reset_text.as_str()) {
+        let _ = menu.reset.set_text(&next.reset_text);
+    }
+    if prev.as_ref().map(|p| p.reset_enabled) != Some(next.reset_enabled) {
+        let _ = menu.reset.set_enabled(next.reset_enabled);
+    }
+    if prev.as_ref().map(|p| p.tooltip.as_str()) != Some(next.tooltip.as_str()) {
+        if let Some(tray) = app.tray_by_id("main-tray") {
+            let _ = tray.set_tooltip(Some(next.tooltip.as_str()));
+        }
+    }
+}
+
 fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
+    let initial = pomodoro::current_tray_labels(app.handle());
+    let primary_text = initial
+        .as_ref()
+        .map(|l| l.primary_text.as_str())
+        .unwrap_or("开始专注 (25:00)");
+    let skip_text = initial
+        .as_ref()
+        .map(|l| l.skip_text.as_str())
+        .unwrap_or("跳过专注，切到休息");
+    let reset_text = initial
+        .as_ref()
+        .map(|l| l.reset_text.as_str())
+        .unwrap_or("重置专注");
+    let reset_enabled = initial.as_ref().map(|l| l.reset_enabled).unwrap_or(false);
+    let initial_tooltip = initial
+        .as_ref()
+        .map(|l| l.tooltip.clone())
+        .unwrap_or_else(|| "今序 · Dayweave".to_string());
+
     let toggle_main = MenuItem::with_id(app, "main_toggle", "显示 / 隐藏主窗口", true, None::<&str>)?;
     let toggle_floating = MenuItem::with_id(app, "floating_toggle", "显示 / 隐藏桌面浮窗", true, None::<&str>)?;
     let toggle_pomodoro = MenuItem::with_id(app, "pomodoro_toggle", "显示 / 隐藏番茄浮窗", true, None::<&str>)?;
-    let sep = PredefinedMenuItem::separator(app)?;
+    let sep_pomo = PredefinedMenuItem::separator(app)?;
+    let pomo_primary = MenuItem::with_id(app, "pomodoro_primary", primary_text, true, None::<&str>)?;
+    let pomo_skip = MenuItem::with_id(app, "pomodoro_skip", skip_text, true, None::<&str>)?;
+    let pomo_reset = MenuItem::with_id(app, "pomodoro_reset", reset_text, reset_enabled, None::<&str>)?;
+    let sep_quit = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&toggle_main, &toggle_floating, &toggle_pomodoro, &sep, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &toggle_main,
+            &toggle_floating,
+            &toggle_pomodoro,
+            &sep_pomo,
+            &pomo_primary,
+            &pomo_skip,
+            &pomo_reset,
+            &sep_quit,
+            &quit,
+        ],
+    )?;
+    app.manage(TrayPomodoroMenu {
+        primary: pomo_primary,
+        skip: pomo_skip,
+        reset: pomo_reset,
+        last: Mutex::new(initial),
+    });
     let builder = TrayIconBuilder::with_id("main-tray")
         .icon(tray_logo())
         .menu(&menu)
-        .tooltip("今序 · Dayweave")
+        .tooltip(initial_tooltip)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "main_toggle" => toggle_main_window(app),
@@ -1003,6 +1088,24 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
                 let app_clone = app.clone();
                 tauri::async_runtime::spawn_blocking(move || {
                     let _ = pomodoro_window::toggle_window(&app_clone);
+                });
+            }
+            "pomodoro_primary" => {
+                let app_clone = app.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _ = pomodoro::tray_primary_action(&app_clone);
+                });
+            }
+            "pomodoro_skip" => {
+                let app_clone = app.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _ = pomodoro::tray_skip_action(&app_clone);
+                });
+            }
+            "pomodoro_reset" => {
+                let app_clone = app.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _ = pomodoro::tray_reset_action(&app_clone);
                 });
             }
             "quit" => app.exit(0),

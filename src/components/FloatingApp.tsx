@@ -101,7 +101,6 @@ import { parseQuickCapture } from "../utils/quickCapture";
 import { findAvailableSlot } from "../utils/timelineLayout";
 import { formatUpcomingSchedule, formatUpcomingWhen, selectUpcomingTasks } from "../utils/floatingUpcoming";
 import { buildFloatingOccurrenceRanges, mergeFloatingOccurrences } from "../utils/floatingOccurrenceRanges";
-import { DockDragGrip } from "./DockDragGrip";
 import { SortableSubtasks } from "./SortableSubtasks";
 import {
   FocusIcon,
@@ -183,6 +182,55 @@ function fmtRemain(mins: number): string {
   const h = Math.floor(mins / 60);
   const m = mins % 60;
   return m ? `${h}h${m}m` : `${h}h`;
+}
+
+interface DockFinGeometry {
+  w: number;
+  h: number;
+  organicFill: string;
+  organicEdge: string;
+  organicRim: string;
+  chamferFill: string;
+  chamferEdge: string;
+}
+
+function buildDockFinGeometry(edge: FloatingDockEdge, isCapsule: boolean): DockFinGeometry {
+  if (edge === "top") {
+    return {
+      w: 132,
+      h: 10,
+      organicFill: "M 0,0 C 6,0 8.5,8 16,8 L 116,8 C 123.5,8 126,0 132,0 Z",
+      organicEdge: "M 0.5,0 C 6.2,0 8.8,8 16,8 L 116,8 C 123.2,8 125.8,0 131.5,0",
+      organicRim: "M 16.5,7 L 115.5,7",
+      chamferFill: "M 0,0 L 8,8 L 124,8 L 132,0 Z",
+      chamferEdge: "M 0.6,0 L 8,8 L 124,8 L 131.4,0",
+    };
+  }
+  const h = isCapsule ? 46 : 108;
+  const s = isCapsule ? 11.5 : 16;
+  const c1 = isCapsule ? 4.5 : 6;
+  const c2 = isCapsule ? 6 : 8.5;
+  const ch = isCapsule ? 6 : 8;
+  if (edge === "left") {
+    return {
+      w: 10,
+      h,
+      organicFill: `M 0,0 C 0,${c1} 8,${c2} 8,${s} L 8,${h - s} C 8,${h - c2} 0,${h - c1} 0,${h} Z`,
+      organicEdge: `M 0,0.5 C 0,${c1 + 0.2} 8,${c2 + 0.3} 8,${s} L 8,${h - s} C 8,${h - c2 - 0.3} 0,${h - c1 - 0.2} 0,${h - 0.5}`,
+      organicRim: `M 7,${s + 0.5} L 7,${h - s - 0.5}`,
+      chamferFill: `M 0,0 L 8,${ch} L 8,${h - ch} L 0,${h} Z`,
+      chamferEdge: `M 0,0.6 L 8,${ch} L 8,${h - ch} L 0,${h - 0.6}`,
+    };
+  }
+  return {
+    w: 10,
+    h,
+    organicFill: `M 10,0 C 10,${c1} 2,${c2} 2,${s} L 2,${h - s} C 2,${h - c2} 10,${h - c1} 10,${h} Z`,
+    organicEdge: `M 10,0.5 C 10,${c1 + 0.2} 2,${c2 + 0.3} 2,${s} L 2,${h - s} C 2,${h - c2 - 0.3} 10,${h - c1 - 0.2} 10,${h - 0.5}`,
+    organicRim: `M 3,${s + 0.5} L 3,${h - s - 0.5}`,
+    chamferFill: `M 10,0 L 2,${ch} L 2,${h - ch} L 10,${h} Z`,
+    chamferEdge: `M 10,0.6 L 2,${ch} L 2,${h - ch} L 10,${h - 0.6}`,
+  };
 }
 
 export function FloatingApp() {
@@ -767,82 +815,6 @@ export function FloatingApp() {
       elTarget.addEventListener("pointermove", onMove);
       elTarget.addEventListener("pointerup", cleanup);
       elTarget.addEventListener("pointercancel", cleanup);
-      elTarget.addEventListener("lostpointercapture", cleanup);
-    },
-    [flState.locked],
-  );
-
-  // Drag the collapsed edge move-icon handle along its docked edge to reposition, or drag inward to undock.
-  // Only the dedicated move-icon button initiates dragging; the rest of the collapsed tab expands immediately.
-  const handleDockHandlePointerDown = useCallback(
-    (e: ReactPointerEvent<HTMLButtonElement>) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (flState.locked || !isDesktopRuntime()) return;
-
-      const elTarget = e.currentTarget;
-      const pointerId = e.pointerId;
-      const startX = e.screenX;
-      const startY = e.screenY;
-      let moved = false;
-      let ended = false;
-      let rafId: number | null = null;
-      let pendingUpdate = false;
-
-      try {
-        elTarget.setPointerCapture(pointerId);
-      } catch {
-        // ignore capture error
-      }
-      void beginFloatingDrag().catch(() => {});
-
-      const scheduleUpdate = () => {
-        if (pendingUpdate) return;
-        pendingUpdate = true;
-        rafId = window.requestAnimationFrame(() => {
-          pendingUpdate = false;
-          if (ended) return;
-          void updateFloatingDrag()
-            .then((edge) => {
-              if (!ended) setSnapPreview(edge);
-            })
-            .catch(() => {});
-        });
-      };
-
-      const onMove = (ev: PointerEvent) => {
-        if (!moved) {
-          if (Math.hypot(ev.screenX - startX, ev.screenY - startY) < 3) return;
-          moved = true;
-          setInteracting(true);
-        }
-        scheduleUpdate();
-      };
-
-      const cleanup = () => {
-        if (ended) return;
-        ended = true;
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", cleanup);
-        window.removeEventListener("pointercancel", cleanup);
-        window.removeEventListener("blur", cleanup);
-        elTarget.removeEventListener("lostpointercapture", cleanup);
-        if (rafId !== null) window.cancelAnimationFrame(rafId);
-        try {
-          if (elTarget.hasPointerCapture(pointerId)) elTarget.releasePointerCapture(pointerId);
-        } catch {
-          // ignore
-        }
-        setSnapPreview("none");
-        setInteracting(false);
-        void endFloatingDrag().catch(() => {});
-      };
-
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", cleanup);
-      window.addEventListener("pointercancel", cleanup);
-      window.addEventListener("blur", cleanup);
       elTarget.addEventListener("lostpointercapture", cleanup);
     },
     [flState.locked],
@@ -1572,7 +1544,11 @@ export function FloatingApp() {
   const activeAccentHex = activeNowEntry ? EVENT_COLOR_CSS[colorOf(activeNowEntry.tagId)] : undefined;
   const openTodayCount = useMemo(() => todayEntries.filter((e) => !e.done).length, [todayEntries]);
   const allDoneToday = openTodayCount === 0 && todayEntries.length > 0;
-  const dockCountText = allDoneToday ? "✓" : openTodayCount > 99 ? "99+" : String(openTodayCount);
+  const activeProgressRatio = useMemo(() => {
+    if (!activeNowEntry || activeNowEntry.startMin === null || activeNowEntry.duration <= 0) return 0;
+    const elapsed = clock.minutes - activeNowEntry.startMin;
+    return Math.min(1, Math.max(0.1, elapsed / activeNowEntry.duration));
+  }, [activeNowEntry, clock.minutes]);
 
   const renderDockOverlays = (
     isCapsule: boolean,
@@ -1580,7 +1556,6 @@ export function FloatingApp() {
     capsuleDock?: {
       state: "active" | "upcoming" | "done" | "empty";
       timeLabel: string;
-      progressRatio: number;
       focusTitle?: string;
     },
   ) => {
@@ -1592,32 +1567,40 @@ export function FloatingApp() {
           ? "is-edge-right"
           : "is-edge-top";
 
-    const capsuleState = capsuleDock?.state ?? (allDoneToday ? "done" : activeNowEntry ? "active" : openTodayCount > 0 ? "upcoming" : "empty");
-    const capsuleAriaLabel = isCapsule && capsuleDock
-      ? capsuleState === "active"
+    const dockState: "active" | "upcoming" | "done" | "empty" =
+      capsuleDock?.state ??
+      (activeNowEntry ? "active" : allDoneToday ? "done" : openTodayCount > 0 ? "upcoming" : "empty");
+    const dockAriaLabel = isCapsule && capsuleDock
+      ? dockState === "active"
         ? `展开精简胶囊，正在进行：${capsuleDock.focusTitle ?? ""}（${capsuleDock.timeLabel}），今日待完成 ${openTodayCount} 项`
-        : capsuleState === "upcoming"
+        : dockState === "upcoming"
           ? `展开精简胶囊，下一项：${capsuleDock.focusTitle ?? ""}（${capsuleDock.timeLabel}），今日待完成 ${openTodayCount} 项`
-          : capsuleState === "done"
+          : dockState === "done"
             ? `展开精简胶囊，今日安排已全部完成（共 ${todayEntries.length} 项）`
             : "展开精简胶囊，今日暂无安排"
       : allDoneToday
         ? "展开桌面浮窗，今日安排已全部完成"
         : `展开桌面浮窗，今日待完成 ${openTodayCount} 项`;
-    const capsuleTitle = isCapsule && capsuleDock
-      ? capsuleState === "active"
-        ? `${capsuleDock.focusTitle ?? "进行中"}（${capsuleDock.timeLabel}）· 今日待办 ${openTodayCount} 项 · 悬停或点击展开`
-        : capsuleState === "upcoming"
-          ? `下一项：${capsuleDock.focusTitle ?? ""}（${capsuleDock.timeLabel}）· 今日待办 ${openTodayCount} 项 · 悬停或点击展开`
-          : capsuleState === "done"
-            ? "今日安排已全部完成 · 悬停或点击展开"
-            : "今日暂无安排 · 悬停或点击展开"
-      : isTopDock
-        ? "悬停或点击展开待办清单"
-        : "悬停或点击展开待办";
-    const dotStyle = pillAccent
-      ? ({ "--fl-dock-dot-color": pillAccent } as CSSProperties)
-      : undefined;
+    const dockTitle = isCapsule && capsuleDock
+      ? dockState === "active"
+        ? `${capsuleDock.focusTitle ?? "进行中"}（${capsuleDock.timeLabel}），今日待办 ${openTodayCount} 项，悬停或点击展开`
+        : dockState === "upcoming"
+          ? `下一项：${capsuleDock.focusTitle ?? ""}（${capsuleDock.timeLabel}），今日待办 ${openTodayCount} 项，悬停或点击展开`
+          : dockState === "done"
+            ? "今日安排已全部完成，悬停或点击展开"
+            : "今日暂无安排，悬停或点击展开"
+      : activeNowEntry
+        ? `${activeNowEntry.title}，今日待办 ${openTodayCount} 项，悬停或点击展开`
+        : allDoneToday
+          ? "今日安排已全部完成，悬停或点击展开"
+          : openTodayCount > 0
+            ? `今日待办 ${openTodayCount} 项，悬停或点击展开`
+            : "悬停或点击展开待办";
+    const fin = buildDockFinGeometry(flState.dockedEdge, isCapsule);
+    const accentStyle =
+      dockState === "active" && pillAccent
+        ? ({ "--fl-dock-accent": pillAccent } as CSSProperties)
+        : undefined;
 
     return (
       <>
@@ -1630,112 +1613,51 @@ export function FloatingApp() {
           />
         )}
         {flState.dockCollapsed && flState.dockedEdge !== "none" && (
-          <div
+          <button
+            type="button"
             className={`dw-fl-dock-handle ${edgeClass} ${isTopDock ? "is-horizontal" : "is-vertical"}${isCapsule ? " is-capsule" : ""}`}
-            data-dock-state={isCapsule ? capsuleState : undefined}
+            data-dock-state={dockState}
+            style={accentStyle}
+            aria-label={dockAriaLabel}
+            title={dockTitle}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              e.stopPropagation();
+              void handleExpandDock();
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleExpandDock();
+            }}
           >
-            {!flState.locked && (
-              <button
-                type="button"
-                className="dw-fl-dock-drag"
-                aria-label="按住拖动调整悬浮窗位置"
-                title="按住左键沿边拖动调位置，向内拖动取消吸附"
-                onPointerDown={handleDockHandlePointerDown}
-                onClick={(e) => e.stopPropagation()}
+            <span className="dw-fl-dock-fin" aria-hidden="true">
+              <svg
+                className="dw-fl-dock-svg"
+                viewBox={`0 0 ${fin.w} ${fin.h}`}
+                width={fin.w}
+                height={fin.h}
+                fill="none"
               >
-                <DockDragGrip />
-              </button>
-            )}
-            <button
-              type="button"
-              className="dw-fl-dock-expand"
-              aria-label={capsuleAriaLabel}
-              title={capsuleTitle}
-              onPointerDown={(e) => {
-                if (e.button !== 0) return;
-                e.stopPropagation();
-                void handleExpandDock();
-              }}
-              onClick={(e) => {
-                e.stopPropagation();
-                void handleExpandDock();
-              }}
-            >
-              {isCapsule && capsuleDock ? (
-                <>
-                  {capsuleState === "active" && (
-                    <span
-                      className={`dw-fl-cap-dock-rail ${isTopDock ? "is-horizontal" : "is-vertical"}`}
-                      aria-hidden="true"
-                    >
-                      <i
-                        style={{
-                          transform: isTopDock
-                            ? `scaleX(${capsuleDock.progressRatio})`
-                            : `scaleY(${capsuleDock.progressRatio})`,
-                          background: pillAccent ?? "var(--w-accent)",
-                        }}
-                      />
-                    </span>
-                  )}
-                  <span className="dw-fl-dock-tab-inner">
-                    {isTopDock ? (
-                      <>
-                        {(capsuleState === "active" || capsuleState === "upcoming") && (
-                          <span
-                            className={`dw-fl-dock-active-dot${capsuleState === "upcoming" ? " is-subtle" : ""}`}
-                            style={dotStyle}
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span className={`dw-fl-cap-dock-time is-${capsuleState}`}>
-                          {capsuleDock.timeLabel}
-                        </span>
-                        <span
-                          className={`dw-fl-dock-count${allDoneToday ? " is-done" : openTodayCount === 0 ? " is-zero" : ""}${dockCountText.length >= 3 ? " is-compact" : ""}`}
-                        >
-                          {dockCountText}
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        {capsuleState === "active" ? (
-                          <span
-                            className="dw-fl-dock-active-dot"
-                            style={dotStyle}
-                            aria-hidden="true"
-                          />
-                        ) : capsuleState !== "done" ? (
-                          <span className="dw-fl-cap-dock-cue" aria-hidden="true" />
-                        ) : null}
-                        <span
-                          className={`dw-fl-dock-count${allDoneToday ? " is-done" : openTodayCount === 0 ? " is-zero" : ""}${dockCountText.length >= 3 ? " is-compact" : ""}`}
-                        >
-                          {dockCountText}
-                        </span>
-                      </>
-                    )}
-                  </span>
-                </>
-              ) : (
-                <span className="dw-fl-dock-tab-inner">
-                  {activeNowEntry && (
-                    <span
-                      className="dw-fl-dock-active-dot"
-                      style={dotStyle}
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span className="dw-fl-dock-label">{isTopDock ? "待办清单" : "待办"}</span>
-                  <span
-                    className={`dw-fl-dock-count${allDoneToday ? " is-done" : openTodayCount === 0 ? " is-zero" : ""}${dockCountText.length >= 3 ? " is-compact" : ""}`}
-                  >
-                    {dockCountText}
-                  </span>
-                </span>
-              )}
-            </button>
-          </div>
+                <path className="dw-fl-dock-fill dw-fl-dock-organic" d={fin.organicFill} />
+                <path className="dw-fl-dock-rim dw-fl-dock-organic" d={fin.organicRim} />
+                <path className="dw-fl-dock-edge dw-fl-dock-organic" d={fin.organicEdge} />
+                <path className="dw-fl-dock-fill dw-fl-dock-chamfer" d={fin.chamferFill} />
+                <path className="dw-fl-dock-edge dw-fl-dock-chamfer" d={fin.chamferEdge} />
+              </svg>
+              <span className="dw-fl-dock-spine">
+                {dockState === "active" && (
+                  <i
+                    className="dw-fl-dock-progress"
+                    style={{
+                      transform: isTopDock
+                        ? `scaleX(${activeProgressRatio})`
+                        : `scaleY(${activeProgressRatio})`,
+                    }}
+                  />
+                )}
+              </span>
+            </span>
+          </button>
         )}
       </>
     );
@@ -2356,7 +2278,6 @@ export function FloatingApp() {
           {renderDockOverlays(true, capsuleDockAccent, {
             state: capsuleDockState,
             timeLabel: capsuleDockTimeLabel,
-            progressRatio: capRatio,
             focusTitle: capEntry?.title,
           })}
         </div>

@@ -221,6 +221,27 @@ impl PomodoroRuntime {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DockMode { Normal, Retract, Hold, Ending, Ready }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayPomodoroLabels {
+    pub primary_text: String,
+    pub skip_text: String,
+    pub reset_text: String,
+    pub reset_enabled: bool,
+    pub tooltip: String,
+}
+
+fn phase_label_cn(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Focus => "专注",
+        Phase::Short => "短休",
+        Phase::Long => "长休",
+    }
+}
+
+fn format_mmss(secs: u32) -> String {
+    format!("{:02}:{:02}", secs / 60, secs % 60)
+}
+
 impl PomodoroStateDto {
     fn dock_mode(&self) -> DockMode {
         match self.status {
@@ -233,6 +254,75 @@ impl PomodoroStateDto {
             Status::Running if self.remaining_seconds <= ENDING_WARNING_SECONDS => DockMode::Ending,
             Status::Running if self.settings.keep_docked_visible => DockMode::Hold,
             Status::Running => DockMode::Retract,
+        }
+    }
+
+    pub fn tray_labels(&self) -> TrayPomodoroLabels {
+        let phase_cn = phase_label_cn(self.phase);
+        let primary_text = match self.status {
+            Status::Idle => format!("开始{} ({})", phase_cn, format_mmss(self.remaining_seconds)),
+            Status::Running => format!("暂停{} ({})", phase_cn, format_mmss(self.remaining_seconds)),
+            Status::Paused => format!("继续{} ({})", phase_cn, format_mmss(self.remaining_seconds)),
+            Status::Flow => format!("结束心流并休息 (+{})", format_mmss(self.flow_seconds)),
+            Status::Grace => format!("立即进入休息 ({}s)", self.grace_remaining_seconds),
+        };
+        let skip_text = match self.status {
+            Status::Flow | Status::Grace => "结束本轮并待命".to_string(),
+            _ => match self.phase {
+                Phase::Focus => "跳过专注，切到休息".to_string(),
+                Phase::Short => "跳过短休，切回专注".to_string(),
+                Phase::Long => "跳过长休，切回专注".to_string(),
+            },
+        };
+        let reset_text = format!("重置{}", phase_cn);
+        let reset_enabled = !(self.status == Status::Idle
+            && self.remaining_seconds == self.total_seconds
+            && !self.ready);
+        let title_suffix = self
+            .bound_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(|t| {
+                let clipped: String = t.chars().take(18).collect();
+                if t.chars().count() > 18 {
+                    format!(" · {clipped}…")
+                } else {
+                    format!(" · {clipped}")
+                }
+            })
+            .unwrap_or_default();
+        let tooltip = match self.status {
+            Status::Idle => "今序 · Dayweave".to_string(),
+            Status::Running => format!(
+                "今序 · 番茄{}中 {}{}",
+                phase_cn,
+                format_mmss(self.remaining_seconds),
+                title_suffix
+            ),
+            Status::Paused => format!(
+                "今序 · 番茄{}已暂停 {}{}",
+                phase_cn,
+                format_mmss(self.remaining_seconds),
+                title_suffix
+            ),
+            Status::Flow => format!(
+                "今序 · 番茄心流延伸 +{}{}",
+                format_mmss(self.flow_seconds),
+                title_suffix
+            ),
+            Status::Grace => format!(
+                "今序 · 番茄专注完成 ({}s){}",
+                self.grace_remaining_seconds,
+                title_suffix
+            ),
+        };
+        TrayPomodoroLabels {
+            primary_text,
+            skip_text,
+            reset_text,
+            reset_enabled,
+            tooltip,
         }
     }
 }
@@ -703,7 +793,10 @@ fn dispatch(app: &AppHandle, action: Action) -> Result<PomodoroStateDto, String>
         pomodoro_window::apply_settings(app, state.settings.always_on_top, state.settings.avoid_sidebar);
     }
     let entered_ending = before.dock_mode() != DockMode::Ending && state.dock_mode() == DockMode::Ending;
-    if state != before { let _ = app.emit("pomodoro:state-updated", &state); }
+    if state != before {
+        let _ = app.emit("pomodoro:state-updated", &state);
+        crate::sync_tray_pomodoro_menu(app, &state);
+    }
     if entered_ending && completed.is_none() {
         pomodoro_window::reveal_for_ending(app);
     }
@@ -732,6 +825,41 @@ pub fn launch(app: AppHandle) {
         if let Err(error) = dispatch(&app, Action::Tick) { eprintln!("番茄计时失败：{error}"); }
         std::thread::sleep(Duration::from_millis(250));
     });
+}
+
+pub fn current_tray_labels(app: &AppHandle) -> Option<TrayPomodoroLabels> {
+    app.try_state::<PomodoroRuntime>()
+        .and_then(|rt| rt.0.lock().ok().map(|timer| timer.state.tray_labels()))
+}
+
+pub fn tray_primary_action(app: &AppHandle) -> Result<PomodoroStateDto, String> {
+    let status = app
+        .try_state::<PomodoroRuntime>()
+        .and_then(|rt| rt.0.lock().ok().map(|timer| timer.state.status));
+    match status {
+        Some(Status::Flow | Status::Grace) => dispatch(
+            app,
+            Action::FinishFlow {
+                start_break: true,
+                expected_generation: None,
+            },
+        ),
+        _ => dispatch(app, Action::Toggle(None)),
+    }
+}
+
+pub fn tray_skip_action(app: &AppHandle) -> Result<PomodoroStateDto, String> {
+    dispatch(app, Action::Skip { expected_generation: None })
+}
+
+pub fn tray_reset_action(app: &AppHandle) -> Result<PomodoroStateDto, String> {
+    dispatch(
+        app,
+        Action::Reset {
+            phase: None,
+            expected_generation: None,
+        },
+    )
 }
 
 #[tauri::command]
@@ -1137,5 +1265,89 @@ mod tests {
         t.start(noon());
         t.state.phase = Phase::Long;
         assert!(!t.mutes("a","subtask:s"));
+    }
+
+    #[test]
+    fn tray_labels_reflect_all_pomodoro_statuses_and_phases() {
+        let mut db = Database::in_memory().unwrap();
+        let mut t = Timer::new(&db, noon()).unwrap();
+
+        // Idle fresh focus: reset disabled, default tooltip
+        let idle = t.state.tray_labels();
+        assert_eq!(idle.primary_text, "开始专注 (25:00)");
+        assert_eq!(idle.skip_text, "跳过专注，切到休息");
+        assert_eq!(idle.reset_text, "重置专注");
+        assert!(!idle.reset_enabled);
+        assert_eq!(idle.tooltip, "今序 · Dayweave");
+
+        // Running focus with bound task: pause primary, reset enabled, live tooltip
+        t.apply(
+            Action::Start(Some(Input {
+                title: Some("整理年度产品复盘材料与下季度规划".into()),
+                ..Default::default()
+            })),
+            &mut db,
+            noon(),
+        )
+        .unwrap();
+        t.advance(&db, noon() + TimeDelta::seconds(95)).unwrap();
+        let running = t.state.tray_labels();
+        assert_eq!(running.primary_text, "暂停专注 (23:25)");
+        assert_eq!(running.skip_text, "跳过专注，切到休息");
+        assert_eq!(running.reset_text, "重置专注");
+        assert!(running.reset_enabled);
+        assert_eq!(running.tooltip, "今序 · 番茄专注中 23:25 · 整理年度产品复盘材料与下季度规划");
+
+        // Paused focus: resume primary, reset enabled
+        t.apply(Action::Toggle(None), &mut db, noon() + TimeDelta::seconds(95)).unwrap();
+        let paused = t.state.tray_labels();
+        assert_eq!(paused.primary_text, "继续专注 (23:25)");
+        assert!(paused.reset_enabled);
+        assert_eq!(paused.tooltip, "今序 · 番茄专注已暂停 23:25 · 整理年度产品复盘材料与下季度规划");
+
+        // Resume to completion -> Grace -> Flow
+        t.apply(Action::Toggle(None), &mut db, noon() + TimeDelta::seconds(95)).unwrap();
+        let end = t.deadline;
+        t.advance(&db, end).unwrap();
+        let grace = t.state.tray_labels();
+        assert_eq!(grace.primary_text, "立即进入休息 (3s)");
+        assert_eq!(grace.skip_text, "结束本轮并待命");
+        assert!(grace.reset_enabled);
+        assert!(grace.tooltip.starts_with("今序 · 番茄专注完成 (3s)"));
+
+        t.advance(&db, end + TimeDelta::seconds(65)).unwrap();
+        let flow = t.state.tray_labels();
+        assert_eq!(flow.primary_text, "结束心流并休息 (+01:05)");
+        assert_eq!(flow.skip_text, "结束本轮并待命");
+        assert!(flow.reset_enabled);
+        assert!(flow.tooltip.starts_with("今序 · 番茄心流延伸 +01:05"));
+
+        // Finish flow into short break
+        t.apply(
+            Action::FinishFlow {
+                start_break: true,
+                expected_generation: None,
+            },
+            &mut db,
+            end + TimeDelta::seconds(65),
+        )
+        .unwrap();
+        let short_break = t.state.tray_labels();
+        assert_eq!(short_break.primary_text, "暂停短休 (05:00)");
+        assert_eq!(short_break.skip_text, "跳过短休，切回专注");
+        assert_eq!(short_break.reset_text, "重置短休");
+        assert!(short_break.reset_enabled);
+
+        // Long break labels
+        t.state.phase = Phase::Long;
+        t.state.status = Status::Idle;
+        t.state.remaining_seconds = 900;
+        t.state.total_seconds = 900;
+        t.state.ready = false;
+        let long_idle = t.state.tray_labels();
+        assert_eq!(long_idle.primary_text, "开始长休 (15:00)");
+        assert_eq!(long_idle.skip_text, "跳过长休，切回专注");
+        assert_eq!(long_idle.reset_text, "重置长休");
+        assert!(!long_idle.reset_enabled);
     }
 }

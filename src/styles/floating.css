@@ -66,16 +66,15 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-popover-bg: var(--w-card);
   --fl-popover-border: var(--w-card-border);
   --fl-popover-shadow: var(--w-shadow-float);
-  --fl-dock-radius: 10px;
-  --fl-cap-dock-radius: 12px;
-  --fl-dock-bg: color-mix(in oklab, var(--w-surface) 88%, var(--w-bg-base));
-  --fl-dock-bg-hover: var(--w-card-hover);
-  --fl-dock-border: var(--w-border-strong);
-  --fl-dock-shadow: var(--w-rim-top), var(--w-shadow-sm);
-  --fl-dock-count-radius: var(--w-radius-pill);
-  --fl-dock-count-bg: var(--w-accent-soft);
-  --fl-dock-count-ink: var(--w-accent-ink);
-  --fl-dock-count-border: var(--w-accent-border);
+  --fl-dock-fill: color-mix(in oklab, var(--w-surface) 92%, var(--w-bg-base));
+  --fl-dock-fill-hover: var(--w-card-hover);
+  --fl-dock-edge: color-mix(in oklab, var(--w-border-strong) 88%, var(--w-text) 12%);
+  --fl-dock-edge-hover: var(--w-accent-border);
+  --fl-dock-rim: color-mix(in oklab, var(--w-surface) 88%, transparent);
+  --fl-dock-spine: color-mix(in oklab, var(--w-text-2) 48%, transparent);
+  --fl-dock-spine-track: color-mix(in oklab, var(--w-text-2) 18%, transparent);
+  --fl-dock-spine-hover: var(--w-accent);
+  --fl-dock-spine-done: color-mix(in oklab, var(--w-success) 80%, transparent);
 }
 
 .dw-fl-root[data-hover-clarify="true"]:hover,
@@ -2308,28 +2307,14 @@ html.dw-floating-doc .dw-tooltip-sub {
   background: linear-gradient(90deg, transparent, var(--w-accent), transparent);
 }
 
-/* Compact Edge Tab when Auto-Collapsed to Left/Right/Top Edge */
+/* Sculpted Edge Fin when Auto-Collapsed to Left/Right/Top Edge (10px pure-transparent canvas) */
 .dw-fl-root[data-dock-collapsed="true"] .dw-fl-surface {
-  background: var(--fl-dock-bg);
-  border-color: var(--fl-dock-border);
-  box-shadow: var(--fl-dock-shadow);
-}
-.dw-fl-root[data-dock-collapsed="true"][data-docked="right"] .dw-fl-surface {
-  border-radius: var(--fl-dock-radius) 0 0 var(--fl-dock-radius);
-  border-right-width: 0;
-}
-.dw-fl-root[data-dock-collapsed="true"][data-docked="left"] .dw-fl-surface {
-  border-radius: 0 var(--fl-dock-radius) var(--fl-dock-radius) 0;
-  border-left-width: 0;
-}
-.dw-fl-root[data-dock-collapsed="true"][data-docked="top"] .dw-fl-surface {
-  border-radius: 0 0 var(--fl-dock-radius) var(--fl-dock-radius);
-  border-top-width: 0;
-}
-.dw-fl-root[data-dock-collapsed="true"]:hover .dw-fl-surface,
-.dw-fl-root[data-dock-collapsed="true"].is-interacting .dw-fl-surface {
-  background: var(--fl-dock-bg-hover);
-  border-color: var(--w-accent-border);
+  background: transparent;
+  border-color: transparent;
+  border-width: 0;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
 }
 
 .dw-fl-dock-handle {
@@ -2337,326 +2322,209 @@ html.dw-floating-doc .dw-tooltip-sub {
   inset: 0;
   width: 100%;
   height: 100%;
-  display: flex;
-  align-items: stretch;
-  justify-content: stretch;
-  user-select: none;
-  overflow: hidden;
-  z-index: 70;
-}
-.dw-fl-dock-handle.is-vertical {
-  flex-direction: column;
-}
-.dw-fl-dock-handle.is-horizontal {
-  flex-direction: row;
-}
-
-.dw-fl-dock-drag {
-  flex: 0 0 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: none;
-  background: color-mix(in oklab, var(--fl-ink-primary) 4.5%, transparent);
-  color: var(--fl-ink-muted);
-  cursor: grab;
-  user-select: none;
-  touch-action: none;
-  transition: background 140ms var(--w-ease), color 140ms var(--w-ease);
-}
-.dw-fl-dock-handle.is-vertical .dw-fl-dock-drag {
-  width: 100%;
-  height: 24px;
-  border-bottom: 1px solid color-mix(in oklab, var(--fl-dock-border) 78%, transparent);
-}
-.dw-fl-dock-handle.is-horizontal .dw-fl-dock-drag {
-  width: 24px;
-  height: 100%;
-  border-right: 1px solid color-mix(in oklab, var(--fl-dock-border) 78%, transparent);
-}
-.dw-fl-dock-drag:hover {
-  background: color-mix(in oklab, var(--w-accent) 12%, transparent);
-  color: var(--fl-ink-primary);
-}
-.dw-fl-dock-drag:active,
-.dw-fl-root[data-dock-collapsed="true"].is-interacting .dw-fl-dock-drag {
-  cursor: grabbing;
-  background: color-mix(in oklab, var(--w-accent) 18%, transparent);
-  color: var(--w-accent-ink);
-}
-.dw-fl-dock-drag:focus-visible {
-  outline: 2px solid var(--w-focus-outline);
-  outline-offset: -2px;
-}
-.dw-fl-dock-handle.is-horizontal .dw-dock-grip {
-  transform: rotate(90deg);
-}
-
-.dw-fl-dock-expand {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
   padding: 0;
   border: none;
   background: transparent;
-  color: var(--fl-ink-secondary);
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
   cursor: pointer;
   user-select: none;
-  transition: background 150ms var(--w-ease), color 150ms var(--w-ease);
+  z-index: 70;
 }
-.dw-fl-dock-expand:hover {
-  color: var(--fl-ink-primary);
-}
-.dw-fl-dock-expand:focus-visible {
-  outline: 2px solid var(--w-focus-outline);
-  outline-offset: -2px;
+.dw-fl-dock-handle:focus {
+  outline: 2px solid transparent;
 }
 
-.dw-fl-dock-tab-inner {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.dw-fl-dock-handle.is-vertical .dw-fl-dock-tab-inner {
-  flex-direction: column;
-  gap: 5px;
-  padding: 6px 0;
-}
-.dw-fl-dock-handle.is-horizontal .dw-fl-dock-tab-inner {
-  flex-direction: row;
-  gap: 7px;
-  padding: 0 9px;
-}
-
-.dw-fl-dock-active-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: var(--fl-dot-radius);
-  background: var(--fl-dock-dot-color, var(--w-accent));
-  flex-shrink: 0;
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--fl-dock-dot-color, var(--w-accent)) 22%, transparent);
-}
-
-.dw-fl-dock-label {
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-}
-.dw-fl-dock-handle.is-vertical .dw-fl-dock-label {
-  writing-mode: vertical-rl;
-  text-orientation: upright;
-  letter-spacing: 0.14em;
-}
-.dw-fl-dock-handle.is-horizontal .dw-fl-dock-label {
-  letter-spacing: 0.02em;
-}
-
-.dw-fl-dock-count {
-  writing-mode: horizontal-tb;
-  font-family: var(--w-font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 1;
-  min-width: 18px;
-  max-width: 21px;
-  height: 18px;
-  padding: 0 3px;
-  border-radius: var(--fl-dock-count-radius);
-  border: 1px solid var(--fl-dock-count-border);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--fl-dock-count-bg);
-  color: var(--fl-dock-count-ink);
-  transition: background 150ms var(--w-ease), color 150ms var(--w-ease), border-color 150ms var(--w-ease), transform 150ms var(--w-ease);
-}
-.dw-fl-dock-count.is-done {
-  background: var(--w-success-soft);
-  color: var(--w-success-text);
-  border-color: var(--w-success-border);
-}
-.dw-fl-dock-count.is-zero {
-  background: var(--w-subtle);
-  color: var(--w-text-3);
-  border-color: var(--w-border);
-}
-.dw-fl-dock-count.is-compact {
-  font-size: 9.5px;
-  min-width: 19px;
-  max-width: 22px;
-  padding: 0 1.5px;
-  letter-spacing: -0.05em;
-}
-.dw-fl-dock-handle.is-horizontal .dw-fl-dock-count {
-  max-width: none;
-  padding: 0 5px;
-}
-.dw-fl-dock-expand:hover .dw-fl-dock-count {
-  transform: scale(1.04);
-}
-
-/* Capsule Mode Edge-Collapsed Endcap (Side 32x46 · Top 136x26) */
-.dw-fl-root[data-view="capsule"][data-dock-collapsed="true"][data-docked="right"] .dw-fl-surface {
-  border-radius: var(--fl-cap-dock-radius) 0 0 var(--fl-cap-dock-radius);
-  border-right-width: 0;
-}
-.dw-fl-root[data-view="capsule"][data-dock-collapsed="true"][data-docked="left"] .dw-fl-surface {
-  border-radius: 0 var(--fl-cap-dock-radius) var(--fl-cap-dock-radius) 0;
-  border-left-width: 0;
-}
-.dw-fl-dock-handle.is-capsule {
-  overflow: hidden;
-}
-.dw-fl-dock-handle.is-capsule.is-vertical .dw-fl-dock-tab-inner {
+.dw-fl-dock-fin {
+  position: relative;
+  display: block;
   width: 100%;
   height: 100%;
-  flex-direction: column;
-  gap: 5px;
-  padding: 4px 2px;
+  transform: translate3d(0, 0, 0);
+  transition: transform 140ms var(--w-ease);
 }
-.dw-fl-dock-handle.is-capsule.is-vertical.is-edge-right[data-dock-state="active"] .dw-fl-dock-tab-inner {
-  padding-right: 3.5px;
-  padding-left: 1.5px;
-}
-.dw-fl-dock-handle.is-capsule.is-vertical.is-edge-left[data-dock-state="active"] .dw-fl-dock-tab-inner {
-  padding-left: 3.5px;
-  padding-right: 1.5px;
-}
-.dw-fl-dock-handle.is-capsule.is-horizontal .dw-fl-dock-tab-inner {
+
+.dw-fl-dock-svg {
+  display: block;
   width: 100%;
   height: 100%;
-  flex-direction: row;
-  gap: 6px;
-  padding: 0 9px;
+  overflow: visible;
 }
-.dw-fl-dock-handle.is-capsule.is-horizontal[data-dock-state="active"] .dw-fl-dock-tab-inner {
-  padding-bottom: 1px;
+
+.dw-fl-dock-chamfer {
+  display: none;
 }
-.dw-fl-dock-handle.is-capsule .dw-fl-dock-active-dot {
-  width: 5.5px;
-  height: 5.5px;
+
+.dw-fl-dock-fill {
+  fill: var(--fl-dock-fill);
+  transition: fill 140ms var(--w-ease);
 }
-.dw-fl-dock-handle.is-capsule .dw-fl-dock-active-dot.is-subtle {
-  width: 5px;
-  height: 5px;
-  opacity: 0.78;
-  box-shadow: none;
+
+.dw-fl-dock-rim {
+  fill: none;
+  stroke: var(--fl-dock-rim);
+  stroke-width: 1;
+  stroke-linecap: round;
+  opacity: 0.9;
+  transition: opacity 140ms var(--w-ease);
 }
-.dw-fl-cap-dock-cue {
-  width: 10px;
-  height: 2.5px;
-  border-radius: var(--fl-pill-radius);
-  background: var(--fl-ink-faint);
-  flex-shrink: 0;
-  transition: width 150ms var(--w-ease), background-color 150ms var(--w-ease);
+
+.dw-fl-dock-edge {
+  fill: none;
+  stroke: var(--fl-dock-edge);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  transition: stroke 140ms var(--w-ease);
 }
-.dw-fl-dock-handle.is-capsule .dw-fl-dock-expand:hover .dw-fl-cap-dock-cue {
-  width: 12px;
-  background: var(--w-accent);
+
+.dw-fl-dock-handle[data-dock-state="active"] .dw-fl-dock-edge {
+  stroke: color-mix(in oklab, var(--fl-dock-accent, var(--w-accent)) 56%, var(--fl-dock-edge));
 }
-.dw-fl-dock-handle.is-capsule[data-dock-state="empty"] .dw-fl-dock-expand:hover .dw-fl-cap-dock-cue {
-  background: var(--fl-ink-muted);
-}
-.dw-fl-dock-handle.is-capsule.is-vertical .dw-fl-dock-count {
-  min-width: 20px;
-  max-width: 24px;
-  height: 18px;
-  padding: 0 3px;
-}
-.dw-fl-dock-handle.is-capsule.is-vertical .dw-fl-dock-count.is-compact {
-  min-width: 21px;
-  max-width: 24px;
-  padding: 0 1px;
-  font-size: 9px;
-  letter-spacing: -0.06em;
-}
-.dw-fl-dock-handle.is-capsule.is-vertical[data-dock-state="done"] .dw-fl-dock-count.is-done {
-  width: 22px;
-  min-width: 22px;
-  max-width: 22px;
-  height: 22px;
-  font-size: 12px;
-}
-.dw-fl-dock-handle.is-capsule.is-horizontal .dw-fl-dock-count {
-  min-width: 17px;
-  height: 17px;
-  padding: 0 5px;
-  font-size: 10.5px;
-}
-.dw-fl-cap-dock-time {
-  font-family: var(--w-font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 11.5px;
-  font-weight: 600;
-  line-height: 1;
-  letter-spacing: -0.015em;
-  color: var(--fl-ink-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-}
-.dw-fl-cap-dock-time.is-active {
-  color: var(--w-accent-ink);
-  font-weight: 700;
-}
-.dw-fl-cap-dock-time.is-done {
-  font-family: var(--w-font-sans);
-  color: var(--w-success-text);
-}
-.dw-fl-cap-dock-time.is-empty {
-  font-family: var(--w-font-sans);
-  color: var(--fl-ink-muted);
-}
-.dw-fl-cap-dock-rail {
+
+.dw-fl-dock-spine {
   position: absolute;
-  background: var(--w-progress-track);
+  display: block;
   border-radius: var(--fl-pill-radius);
+  background: var(--fl-dock-spine);
   overflow: hidden;
   pointer-events: none;
+  transform-origin: center center;
+  transition: background-color 140ms var(--w-ease), transform 140ms var(--w-ease), opacity 140ms var(--w-ease);
 }
-.dw-fl-cap-dock-rail > i {
+
+/* Optical centering inside the 8px sculpted fin body (flush to screen edge, integer px on 1x DPI) */
+.dw-fl-dock-handle.is-edge-right .dw-fl-dock-spine {
+  left: 6px;
+  top: 50%;
+  width: 2px;
+  height: 40px;
+  transform: translate(-50%, -50%) scaleY(1);
+}
+.dw-fl-dock-handle.is-edge-left .dw-fl-dock-spine {
+  left: 4px;
+  top: 50%;
+  width: 2px;
+  height: 40px;
+  transform: translate(-50%, -50%) scaleY(1);
+}
+.dw-fl-dock-handle.is-vertical.is-capsule .dw-fl-dock-spine {
+  height: 18px;
+}
+.dw-fl-dock-handle.is-edge-top .dw-fl-dock-spine {
+  left: 50%;
+  top: 4px;
+  width: 44px;
+  height: 2px;
+  transform: translate(-50%, -50%) scaleX(1);
+}
+
+/* Active state: precision recessed micro-track + live GPU-scaled semantic progress rail */
+.dw-fl-dock-handle[data-dock-state="active"] .dw-fl-dock-spine {
+  background: var(--fl-dock-spine-track);
+}
+.dw-fl-dock-handle.is-vertical[data-dock-state="active"] .dw-fl-dock-spine {
+  width: 2.5px;
+  height: 52px;
+}
+.dw-fl-dock-handle.is-vertical.is-capsule[data-dock-state="active"] .dw-fl-dock-spine {
+  width: 2.5px;
+  height: 22px;
+}
+.dw-fl-dock-handle.is-horizontal[data-dock-state="active"] .dw-fl-dock-spine {
+  width: 56px;
+  height: 2.5px;
+}
+
+.dw-fl-dock-progress {
   display: block;
   width: 100%;
   height: 100%;
   border-radius: inherit;
-  transition: transform 300ms var(--w-ease);
+  background: var(--fl-dock-accent, var(--w-accent));
+  transition: transform 240ms var(--w-ease);
 }
-.dw-fl-cap-dock-rail.is-vertical {
-  top: 4px;
-  bottom: 4px;
-  width: 2.5px;
-}
-.dw-fl-dock-handle.is-edge-right .dw-fl-cap-dock-rail.is-vertical {
-  right: 0;
-}
-.dw-fl-dock-handle.is-edge-left .dw-fl-cap-dock-rail.is-vertical {
-  left: 0;
-}
-.dw-fl-cap-dock-rail.is-vertical > i {
+.dw-fl-dock-handle.is-vertical .dw-fl-dock-progress {
   transform-origin: top center;
 }
-.dw-fl-cap-dock-rail.is-horizontal {
-  left: 6px;
-  right: 6px;
-  bottom: 0;
-  height: 2px;
-}
-.dw-fl-cap-dock-rail.is-horizontal > i {
+.dw-fl-dock-handle.is-horizontal .dw-fl-dock-progress {
   transform-origin: left center;
 }
+
+.dw-fl-dock-handle[data-dock-state="done"] .dw-fl-dock-spine {
+  background: var(--fl-dock-spine-done);
+}
+.dw-fl-dock-handle[data-dock-state="empty"] .dw-fl-dock-spine {
+  opacity: 0.58;
+}
+
+@media (hover: hover) {
+  .dw-fl-dock-handle.is-edge-right:hover .dw-fl-dock-fin {
+    transform: translate3d(-1px, 0, 0);
+  }
+  .dw-fl-dock-handle.is-edge-left:hover .dw-fl-dock-fin {
+    transform: translate3d(1px, 0, 0);
+  }
+  .dw-fl-dock-handle.is-edge-top:hover .dw-fl-dock-fin {
+    transform: translate3d(0, 1px, 0);
+  }
+  .dw-fl-dock-handle:hover .dw-fl-dock-fill {
+    fill: var(--fl-dock-fill-hover);
+  }
+  .dw-fl-dock-handle:hover .dw-fl-dock-edge {
+    stroke: var(--fl-dock-edge-hover);
+  }
+  .dw-fl-dock-handle[data-dock-state="active"]:hover .dw-fl-dock-edge {
+    stroke: var(--fl-dock-accent, var(--w-accent));
+  }
+  .dw-fl-dock-handle:hover .dw-fl-dock-spine {
+    opacity: 1;
+    background: var(--fl-dock-spine-hover);
+  }
+  .dw-fl-dock-handle.is-vertical:hover .dw-fl-dock-spine {
+    transform: translate(-50%, -50%) scaleY(1.16);
+  }
+  .dw-fl-dock-handle.is-horizontal:hover .dw-fl-dock-spine {
+    transform: translate(-50%, -50%) scaleX(1.14);
+  }
+  .dw-fl-dock-handle[data-dock-state="active"]:hover .dw-fl-dock-spine {
+    background: var(--fl-dock-spine-track);
+  }
+  .dw-fl-dock-handle[data-dock-state="done"]:hover .dw-fl-dock-spine {
+    background: var(--w-success);
+  }
+}
+
+.dw-fl-dock-handle:active .dw-fl-dock-fin {
+  transform: translate3d(0, 0, 0);
+}
+
+/* Instant keyboard focus indicator along the sculpted leading edge (Hallmark Floor 15, 26a) */
+.dw-fl-dock-handle:focus-visible .dw-fl-dock-edge {
+  stroke: var(--w-focus-outline);
+  stroke-width: 2;
+  transition: none;
+}
+.dw-fl-dock-handle:focus-visible .dw-fl-dock-spine {
+  opacity: 1;
+  transition: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .dw-fl-cap-dock-cue,
-  .dw-fl-cap-dock-rail > i,
-  .dw-fl-dock-count {
+  .dw-fl-dock-fin,
+  .dw-fl-dock-fill,
+  .dw-fl-dock-rim,
+  .dw-fl-dock-edge,
+  .dw-fl-dock-spine,
+  .dw-fl-dock-progress {
     transition: none;
+  }
+  .dw-fl-dock-handle:hover .dw-fl-dock-fin {
+    transform: translate3d(0, 0, 0);
+  }
+  .dw-fl-dock-handle.is-vertical:hover .dw-fl-dock-spine {
+    transform: translate(-50%, -50%) scaleY(1);
+  }
+  .dw-fl-dock-handle.is-horizontal:hover .dw-fl-dock-spine {
+    transform: translate(-50%, -50%) scaleX(1);
   }
 }
 
@@ -2691,10 +2559,15 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-popover-bg: var(--w-card);
   --fl-popover-border: var(--w-card-border);
   --fl-popover-shadow: var(--w-shadow-float);
-  --fl-dock-bg: color-mix(in oklab, var(--w-surface) 94%, var(--w-bg-base));
-  --fl-dock-bg-hover: var(--w-card-hover);
-  --fl-dock-border: var(--w-border-strong);
-  --fl-dock-shadow: var(--w-rim-top), var(--w-shadow-sm);
+  --fl-dock-fill: color-mix(in oklab, var(--w-card) 96%, var(--w-bg-base));
+  --fl-dock-fill-hover: var(--w-card-hover);
+  --fl-dock-edge: color-mix(in oklab, var(--w-border-strong) 82%, var(--w-text) 18%);
+  --fl-dock-edge-hover: var(--w-accent);
+  --fl-dock-rim: color-mix(in oklab, var(--w-text) 16%, transparent);
+  --fl-dock-spine: color-mix(in oklab, var(--w-text-2) 56%, transparent);
+  --fl-dock-spine-track: color-mix(in oklab, var(--w-text-2) 22%, transparent);
+  --fl-dock-spine-hover: var(--w-accent);
+  --fl-dock-spine-done: color-mix(in oklab, var(--w-success) 86%, transparent);
   color: var(--fl-ink-primary);
 }
 
@@ -3078,29 +2951,24 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-card-shadow: var(--w-btn-ghost-shadow);
   --fl-well-bg: color-mix(in oklab, var(--w-input) 82%, transparent);
   --fl-well-border: var(--w-quick-border);
-  --fl-dock-radius: 10px;
-  --fl-cap-dock-radius: 12px;
-  --fl-dock-bg: color-mix(in oklab, var(--w-card) 94%, var(--w-bg-base));
-  --fl-dock-bg-hover: var(--w-card-hover);
-  --fl-dock-border: var(--w-card-border);
-  --fl-dock-shadow: var(--w-btn-ghost-shadow);
-  --fl-dock-count-radius: 5px;
-  --fl-dock-count-bg: var(--w-accent-soft);
-  --fl-dock-count-ink: var(--w-accent-ink);
-  --fl-dock-count-border: var(--w-accent-border);
+  --fl-dock-fill: color-mix(in oklab, var(--w-card) 94%, var(--w-bg-base));
+  --fl-dock-fill-hover: var(--w-card-hover);
+  --fl-dock-edge: color-mix(in oklab, var(--w-card-border) 86%, var(--w-text) 14%);
+  --fl-dock-edge-hover: var(--w-accent-border);
+  --fl-dock-rim: color-mix(in oklab, var(--w-card) 92%, transparent);
+  --fl-dock-spine: color-mix(in oklab, var(--w-text-2) 50%, transparent);
+  --fl-dock-spine-track: color-mix(in oklab, var(--w-text-2) 18%, transparent);
+  --fl-dock-spine-hover: var(--w-accent);
 }
 :root[data-style="coral"] .dw-fl-root[data-theme="dark"] {
   --fl-surface-tint: color-mix(in oklab, var(--w-bg-base) calc(var(--fl-alpha) * 100%), transparent);
   --fl-surface-border: var(--w-card-border);
   --fl-chrome-bg: color-mix(in oklab, var(--w-shell-bar) 88%, transparent);
   --fl-card-surface: color-mix(in oklab, var(--w-card) 94%, transparent);
-  --fl-dock-bg: color-mix(in oklab, var(--w-surface) 95%, var(--w-bg-base));
-  --fl-dock-border: var(--w-border-strong);
-}
-:root[data-style="coral"] .dw-fl-root[data-dock-collapsed="true"]:hover .dw-fl-dock-count:not(.is-done):not(.is-zero) {
-  background: var(--w-btn-primary-bg);
-  color: var(--w-btn-primary-on);
-  border-color: var(--w-btn-primary-bg);
+  --fl-dock-fill: color-mix(in oklab, var(--w-surface) 96%, var(--w-bg-base));
+  --fl-dock-edge: color-mix(in oklab, var(--w-border-strong) 84%, var(--w-text) 16%);
+  --fl-dock-rim: color-mix(in oklab, var(--w-text) 14%, transparent);
+  --fl-dock-spine: color-mix(in oklab, var(--w-text-2) 54%, transparent);
 }
 :root[data-style="coral"] .dw-fl-pomo-btn.is-open {
   box-shadow: var(--w-btn-ghost-shadow);
@@ -3144,16 +3012,14 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-popover-shadow:
     0 10px 24px -6px oklch(14% 0.010 60 / 0.22),
     0 2px 6px oklch(14% 0.010 60 / 0.10);
-  --fl-dock-radius: 0px;
-  --fl-cap-dock-radius: 0px;
-  --fl-dock-bg: var(--w-card);
-  --fl-dock-bg-hover: var(--w-panel);
-  --fl-dock-border: var(--w-card-border);
-  --fl-dock-shadow: none;
-  --fl-dock-count-radius: 0px;
-  --fl-dock-count-bg: var(--w-btn-primary-bg);
-  --fl-dock-count-ink: var(--w-btn-primary-on);
-  --fl-dock-count-border: var(--w-btn-primary-bg);
+  --fl-dock-fill: var(--w-card);
+  --fl-dock-fill-hover: var(--w-panel);
+  --fl-dock-edge: var(--w-card-border);
+  --fl-dock-edge-hover: var(--w-accent);
+  --fl-dock-rim: transparent;
+  --fl-dock-spine: color-mix(in oklab, var(--w-text-2) 60%, transparent);
+  --fl-dock-spine-track: color-mix(in oklab, var(--w-text-2) 22%, transparent);
+  --fl-dock-spine-hover: var(--w-accent);
 }
 :root[data-style="terrazzo"] .dw-fl-root[data-theme="dark"] {
   --fl-surface-tint: color-mix(in oklab, var(--w-bg-base) calc(var(--fl-alpha) * 100%), transparent);
@@ -3162,9 +3028,9 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-popover-shadow:
     0 12px 28px -6px oklch(8% 0.006 60 / 0.52),
     0 2px 8px oklch(8% 0.006 60 / 0.28);
-  --fl-dock-bg: var(--w-surface);
-  --fl-dock-bg-hover: var(--w-card-hover);
-  --fl-dock-border: var(--w-card-border);
+  --fl-dock-fill: var(--w-surface);
+  --fl-dock-fill-hover: var(--w-card-hover);
+  --fl-dock-edge: var(--w-card-border);
 }
 :root[data-style="terrazzo"] .dw-fl-head {
   border-bottom: 1.5px solid var(--w-card-border);
@@ -3200,47 +3066,17 @@ html.dw-floating-doc .dw-tooltip-sub {
 :root[data-style="terrazzo"] .dw-fl-seg-btn {
   border: none;
 }
-:root[data-style="terrazzo"] .dw-fl-dock-active-dot {
-  box-shadow: none;
+:root[data-style="terrazzo"] .dw-fl-dock-organic {
+  display: none;
 }
-:root[data-style="terrazzo"] .dw-fl-cap-dock-cue {
-  width: 8px;
-  height: 2px;
+:root[data-style="terrazzo"] .dw-fl-dock-chamfer {
+  display: block;
+}
+:root[data-style="terrazzo"] .dw-fl-dock-edge {
+  stroke-width: 1.5;
+}
+:root[data-style="terrazzo"] .dw-fl-dock-spine {
   border-radius: 0px;
-}
-:root[data-style="terrazzo"] .dw-fl-cap-dock-rail {
-  border-radius: 0px;
-}
-:root[data-style="terrazzo"] .dw-fl-cap-dock-rail.is-vertical {
-  top: 0;
-  bottom: 0;
-  width: 3px;
-}
-:root[data-style="terrazzo"] .dw-fl-cap-dock-rail.is-horizontal {
-  left: 0;
-  right: 0;
-  height: 2.5px;
-}
-:root[data-style="terrazzo"] .dw-fl-dock-handle.is-vertical .dw-fl-dock-drag {
-  border-bottom: 1.5px solid var(--w-card-border);
-}
-:root[data-style="terrazzo"] .dw-fl-dock-handle.is-horizontal .dw-fl-dock-drag {
-  border-right: 1.5px solid var(--w-card-border);
-}
-:root[data-style="terrazzo"] .dw-fl-root[data-dock-collapsed="true"]:hover .dw-fl-surface {
-  border-color: var(--w-accent);
-}
-:root[data-style="terrazzo"] .dw-fl-root[data-dock-collapsed="true"] .dw-fl-dock-expand:hover .dw-fl-dock-count:not(.is-done):not(.is-zero) {
-  background: var(--w-accent);
-  color: var(--w-accent-on);
-  border-color: var(--w-accent);
-}
-:root[data-style="terrazzo"] .dw-fl-dock-count.is-done {
-  border-width: 1.5px;
-}
-:root[data-style="terrazzo"] .dw-fl-dock-count.is-zero {
-  border-width: 1.5px;
-  border-color: var(--w-border-strong);
 }
 :root[data-style="terrazzo"] .dw-fl-capsule {
   border: 2px solid var(--w-card-border);

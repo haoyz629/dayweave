@@ -306,13 +306,13 @@ export function PomodoroSettingsSection({ headingId, state, run, onNotify }: Pom
         <div className="dw-settings-row">
           <div>
             <div className="dw-settings-row-title">专注结束后</div>
-            <div className="dw-settings-row-sub">
-              {activeAfterFocus === "flow"
-                ? "归零后 3 秒无操作自动转入正向心流延续（+计时），2 秒后自动收起不打断思路"
-                : activeAfterFocus === "break"
+            {activeAfterFocus !== "flow" && (
+              <div className="dw-settings-row-sub">
+                {activeAfterFocus === "break"
                   ? "专注结束时自动进入短休或长休；休息结束后保持待机，由你手动开启下一轮专注"
                   : "专注结束时停在 00:00 保持提醒，等你主动选择开始休息或继续专注"}
-            </div>
+              </div>
+            )}
           </div>
           <div className="dw-theme-seg" role="group" aria-label="专注结束后动作">
             <span

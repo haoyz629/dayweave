@@ -269,7 +269,7 @@ mod tests {
         ).unwrap();
         let db = Database::init(db.connection).unwrap();
         let version: i64 = db.connection.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, super::super::SCHEMA_VERSION);
         assert_eq!(db.list_tags().unwrap()[0].name, "原标签");
         let settings = db.list_ui_settings().unwrap();
         assert_eq!(settings["pomodoro.focus_minutes"], "35");

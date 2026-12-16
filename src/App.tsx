@@ -50,6 +50,7 @@ import {
   openPomodoroWindow,
   togglePomodoroWindow,
   setRecurringOccurrenceState,
+  setRecurringOccurrenceSubtaskDone,
   setUiSetting,
   softDeleteTask,
   syncMainWindowTheme,
@@ -1507,6 +1508,34 @@ export default function App() {
     [recurringRules, showToast],
   );
 
+  const handleToggleOccurrenceSubtaskDone = useCallback(
+    async (occ: RecurringOccurrence, subtaskId: string) => {
+      const currentOcc = occurrenceResult?.items?.find((item) => item.id === occ.id) ?? occ;
+      const targetSub = (currentOcc.subtasks ?? []).find((sub) => sub.id === subtaskId);
+      if (!targetSub) return;
+      try {
+        const updated = await setRecurringOccurrenceSubtaskDone(
+          currentOcc.ruleId,
+          currentOcc.occurrenceDate,
+          subtaskId,
+          !targetSub.done,
+        );
+        setOccurrenceResult((prev) =>
+          !prev?.items
+            ? prev
+            : {
+                ...prev,
+                items: prev.items.map((o) => (o.id === currentOcc.id ? updated : o)),
+              },
+        );
+        setInsightsOccVersion((v) => v + 1);
+      } catch (error) {
+        showToast(`更新重复子任务失败：${String(error)}`, true);
+      }
+    },
+    [occurrenceResult, showToast],
+  );
+
   const postponingOccIdsRef = useRef<Set<string>>(new Set());
 
   const handlePostponeOccurrence = useCallback(
@@ -1922,6 +1951,7 @@ export default function App() {
               onQuickScheduleSubtask={handleQuickScheduleSubtask}
               onLocateSubtaskSchedule={handleLocateSubtaskSchedule}
               onToggleOccurrenceDone={(occ) => void handleToggleOccurrenceDone(occ)}
+              onToggleOccurrenceSubtaskDone={(occ, subtaskId) => void handleToggleOccurrenceSubtaskDone(occ, subtaskId)}
               onPostponeOccurrence={(occ) => void handlePostponeOccurrence(occ)}
               onPostponeTask={handlePostponeTask}
               onSkipOccurrence={(occ) => void handleSkipOccurrence(occ)}
@@ -1997,6 +2027,7 @@ export default function App() {
                     onToggleSubtaskDone={handleToggleSubtaskDone}
                     onReorderSubtasks={handleReorderSubtasks}
                     onToggleOccurrenceDone={(occ) => void handleToggleOccurrenceDone(occ)}
+                    onToggleOccurrenceSubtaskDone={(occ, subtaskId) => void handleToggleOccurrenceSubtaskDone(occ, subtaskId)}
                     onPostponeOccurrence={(occ) => void handlePostponeOccurrence(occ)}
                     onPostponeTask={handlePostponeTask}
                     onSkipOccurrence={(occ) => void handleSkipOccurrence(occ)}

@@ -1,4 +1,4 @@
-use std::{future::Future, time::Duration};
+use std::{cmp::Ordering, future::Future, time::Duration};
 
 use serde::Serialize;
 use tauri::{async_runtime::Mutex, AppHandle, Manager, Runtime, State, Url, WebviewWindow};
@@ -7,6 +7,7 @@ use tauri_plugin_updater::{Update, UpdaterBuilder, UpdaterExt};
 const GITHUB_MANIFEST: &str = "https://github.com/haoyz629/dayweave/releases/latest/download/latest.json";
 const GITHUB_RELEASE_PATH: &str = "/haoyz629/dayweave/releases/download/";
 const ACCELERATOR: &str = "https://gh-proxy.org/";
+const OFFICIAL_GRACE_AFTER_PROXY: Duration = Duration::from_secs(3);
 const VERSION_CHANGED: &str = "可用版本已变化，请重新检查更新";
 
 fn accepts_installer(url: &Url, version: &str) -> bool {
@@ -73,7 +74,14 @@ async fn check_manifest(app: &AppHandle, endpoint: Url) -> Result<Option<Update>
     let direct = endpoint.host_str() == Some("github.com");
     let updater = updater_builder(app, endpoint)
         .and_then(|builder| {
-            let builder = if direct { builder } else { builder.timeout(Duration::from_secs(5)) };
+            let builder = if direct {
+                builder
+            } else {
+                builder
+                    .timeout(Duration::from_secs(5))
+                    .header("Cache-Control", "no-cache")?
+                    .header("Pragma", "no-cache")?
+            };
             builder.configure_client(|client| client.https_only(true)).build()
         })
         .map_err(|error| format!("更新配置无效：{error}"))?;
@@ -89,26 +97,95 @@ async fn check_manifest(app: &AppHandle, endpoint: Url) -> Result<Option<Update>
     Ok(update)
 }
 
-async fn check_routes<T, F>(check: impl Fn(Url) -> F) -> Result<Option<T>, String>
+fn parse_stable_version(raw: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = raw.trim().strip_prefix('v').unwrap_or(raw.trim()).split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn compare_versions(left: &str, right: &str) -> Ordering {
+    match (parse_stable_version(left), parse_stable_version(right)) {
+        (Some(a), Some(b)) => a.cmp(&b),
+        _ => left.cmp(right),
+    }
+}
+
+async fn check_routes_with_grace<T, F>(
+    grace: Duration,
+    version_of: impl Fn(&T) -> &str,
+    check: impl Fn(Url) -> F,
+) -> Result<Option<T>, String>
 where
     F: Future<Output = Result<Option<T>, String>>,
 {
     let official = Url::parse(GITHUB_MANIFEST).expect("valid GitHub manifest URL");
-    // A proxy can serve cached metadata, so it cannot decide that no update exists.
-    if let Ok(Some(update)) = check(accelerated(&official)).await {
-        return Ok(Some(update));
+    let proxy = accelerated(&official);
+    let official_fut = check(official);
+    let proxy_fut = check(proxy);
+    tokio::pin!(official_fut, proxy_fut);
+
+    // Query proxy and official concurrently so a stale cached proxy manifest (e.g. vN-1 when
+    // the user is on vN-2 and vN is out) cannot short-circuit a reachable official manifest,
+    // while unreachable direct networks still settle quickly on the proxy result.
+    tokio::select! {
+        official_res = &mut official_fut => {
+            match official_res {
+                Ok(official_opt) => Ok(official_opt),
+                Err(official_err) => match proxy_fut.await {
+                    Ok(Some(proxy_update)) => Ok(Some(proxy_update)),
+                    // A proxy can serve cached metadata, so it cannot decide that no update exists.
+                    _ => Err(official_err),
+                },
+            }
+        }
+        proxy_res = &mut proxy_fut => {
+            match proxy_res {
+                Ok(Some(proxy_update)) => {
+                    match tokio::time::timeout(grace, &mut official_fut).await {
+                        Ok(Ok(Some(official_update))) => {
+                            if compare_versions(version_of(&proxy_update), version_of(&official_update)) == Ordering::Greater {
+                                Ok(Some(proxy_update))
+                            } else {
+                                Ok(Some(official_update))
+                            }
+                        }
+                        Ok(Ok(None)) => Ok(None),
+                        Ok(Err(_)) | Err(_) => Ok(Some(proxy_update)),
+                    }
+                }
+                _ => official_fut.await,
+            }
+        }
     }
-    check(official).await
+}
+
+async fn check_routes<T, F>(
+    version_of: impl Fn(&T) -> &str,
+    check: impl Fn(Url) -> F,
+) -> Result<Option<T>, String>
+where
+    F: Future<Output = Result<Option<T>, String>>,
+{
+    check_routes_with_grace(OFFICIAL_GRACE_AFTER_PROXY, version_of, check).await
 }
 
 async fn check(app: &AppHandle, expected_version: Option<&str>) -> Result<Option<Update>, String> {
     if !has_public_key(app) {
         return Err("此安装包未启用应用内更新".into());
     }
-    check_routes(|endpoint| async move {
-        Ok(check_manifest(app, endpoint).await?
-            .filter(|update| expected_version.is_none_or(|expected| update.version == expected)))
-    }).await
+    check_routes(
+        |update: &Update| update.version.as_str(),
+        |endpoint| async move {
+            Ok(check_manifest(app, endpoint).await?
+                .filter(|update| expected_version.is_none_or(|expected| update.version == expected)))
+        },
+    )
+    .await
 }
 
 async fn download_via(update: &Update, url: Url, timeout: Duration) -> tauri_plugin_updater::Result<Vec<u8>> {
@@ -186,7 +263,7 @@ pub(crate) async fn install_app_update(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::RefCell, future::ready};
+    use std::cell::RefCell;
 
     #[test]
     fn only_official_installer_urls_for_the_announced_version_are_accepted() {
@@ -211,22 +288,79 @@ mod tests {
     fn stale_or_failed_proxy_falls_back_and_only_official_can_confirm_current() {
         let official = GITHUB_MANIFEST.to_owned();
         let proxy = format!("{ACCELERATOR}{official}");
-        for (cached, direct, expected, should_try_direct) in [
-            (Ok(Some("0.2.12")), Err("offline"), Ok(Some("0.2.12")), false),
-            (Err("bad JSON"), Ok(Some("0.2.12")), Ok(Some("0.2.12")), true),
-            (Ok(None), Ok(Some("0.2.12")), Ok(Some("0.2.12")), true),
-            (Ok(None), Ok(None), Ok(None), true),
-            (Ok(None), Err("offline"), Err("offline"), true),
+        for (cached, direct, expected) in [
+            (Ok(Some("0.2.12")), Err("offline"), Ok(Some("0.2.12"))),
+            (Ok(Some("0.2.13")), Ok(Some("0.2.14")), Ok(Some("0.2.14"))),
+            (Ok(Some("0.2.9")), Ok(Some("0.2.10")), Ok(Some("0.2.10"))),
+            (Err("bad JSON"), Ok(Some("0.2.12")), Ok(Some("0.2.12"))),
+            (Ok(None), Ok(Some("0.2.12")), Ok(Some("0.2.12"))),
+            (Ok(None), Ok(None), Ok(None)),
+            (Ok(None), Err("offline"), Err("offline")),
         ] {
             let calls = RefCell::new(Vec::new());
-            let result = tauri::async_runtime::block_on(check_routes(|endpoint| {
-                let result = if endpoint.as_str() == official { direct } else { cached };
-                calls.borrow_mut().push(endpoint.to_string());
-                ready(result.map_err(str::to_owned))
-            }));
+            let result = tauri::async_runtime::block_on(check_routes_with_grace(
+                Duration::from_millis(80),
+                |version: &&str| *version,
+                |endpoint| {
+                    let is_official = endpoint.as_str() == official;
+                    let result = if is_official { direct } else { cached };
+                    calls.borrow_mut().push(endpoint.to_string());
+                    async move {
+                        if is_official {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        result.map_err(str::to_owned)
+                    }
+                },
+            ));
             assert_eq!(result, expected.map_err(str::to_owned));
-            let expected_calls = if should_try_direct { vec![proxy.clone(), official.clone()] } else { vec![proxy.clone()] };
-            assert_eq!(calls.into_inner(), expected_calls);
+            let called = calls.into_inner();
+            assert!(called.contains(&proxy));
+            assert!(called.contains(&official));
         }
+    }
+
+    #[test]
+    fn slow_or_unreachable_official_yields_to_proxy_after_grace_and_fast_official_wins_immediately() {
+        let official = GITHUB_MANIFEST.to_owned();
+        // Proxy returns a cached newer version while official hangs past the grace window -> proxy wins quickly.
+        let started = std::time::Instant::now();
+        let res = tauri::async_runtime::block_on(check_routes_with_grace(
+            Duration::from_millis(50),
+            |version: &&str| *version,
+            |endpoint| {
+                let is_official = endpoint.as_str() == official;
+                async move {
+                    if is_official {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        Ok(Some("0.2.14"))
+                    } else {
+                        Ok(Some("0.2.13"))
+                    }
+                }
+            },
+        ));
+        assert_eq!(res, Ok(Some("0.2.13")));
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        // Official confirms up-to-date first while proxy is slow -> returns Ok(None) without waiting for proxy.
+        let started = std::time::Instant::now();
+        let res = tauri::async_runtime::block_on(check_routes_with_grace(
+            Duration::from_millis(50),
+            |version: &&str| *version,
+            |endpoint| {
+                let is_official = endpoint.as_str() == official;
+                async move {
+                    if is_official {
+                        Ok(None::<&str>)
+                    } else {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        Ok(Some("0.2.13"))
+                    }
+                }
+            },
+        ));
+        assert_eq!(res, Ok(None));
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }

@@ -263,6 +263,7 @@ fn format_recurring_rule(rule: &RecurringRuleDto, tag_names: &HashMap<String, St
         "tagName": tag_name,
         "priority": rule.priority,
         "frequency": rule.frequency,
+        "interval": rule.interval,
         "weekdays": rule.weekdays,
         "monthDay": rule.month_day,
         "mode": rule.mode,
@@ -273,6 +274,7 @@ fn format_recurring_rule(rule: &RecurringRuleDto, tag_names: &HashMap<String, St
         "startsOn": rule.starts_on,
         "endsOn": rule.ends_on,
         "active": rule.active,
+        "subtasks": rule.subtasks,
         "createdAt": rule.created_at,
         "updatedAt": rule.updated_at,
     })
@@ -304,6 +306,7 @@ fn format_occurrence(occ: &RecurringOccurrenceDto, tag_names: &HashMap<String, S
         "endTime": end_time,
         "done": occ.done,
         "skipped": occ.skipped,
+        "subtasks": occ.subtasks,
     })
 }
 

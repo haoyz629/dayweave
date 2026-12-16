@@ -25,7 +25,7 @@ pub const EXPANDED_DEFAULT_HEIGHT: f64 = 312.0;
 const EXPANDED_MIN_HEIGHT: f64 = 300.0;
 const EXPANDED_MAX_HEIGHT: f64 = 520.0;
 const DOCK_WIDTH: f64 = 132.0;
-const DOCK_HEIGHT: f64 = 92.0;
+const DOCK_HEIGHT: f64 = 112.0;
 const DOCK_SNAP: f64 = 16.0;
 const DOCK_RELEASE: f64 = 40.0;
 
@@ -616,35 +616,75 @@ fn ensure_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     Ok(window)
 }
 
+fn clear_interaction_state(app: &AppHandle) {
+    if let Some(rt) = app.try_state::<PomodoroWindowRuntime>() {
+        rt.drag_active.store(false, Ordering::SeqCst);
+        if let Ok(mut g) = rt.drag_session.lock() {
+            *g = None;
+        }
+        if let Ok(mut g) = rt.resize_session.lock() {
+            *g = None;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToggleWindowAction {
+    Hide,
+    Show,
+}
+
+pub fn decide_toggle_window_action(is_visible: bool) -> ToggleWindowAction {
+    if is_visible {
+        ToggleWindowAction::Hide
+    } else {
+        ToggleWindowAction::Show
+    }
+}
+
 pub fn open_window(app: &AppHandle, expand_if_mini: bool) -> Result<PomodoroWindowStateDto, String> {
+    clear_interaction_state(app);
     if expand_if_mini && read_mini(app) {
         let _ = write_setting(app, KEY_MINI, "false");
     }
     let win = ensure_window(app)?;
-    if expand_if_mini {
-        app.state::<PomodoroWindowRuntime>().dock_collapsed.store(false, Ordering::SeqCst);
+    if let Some(rt) = app.try_state::<PomodoroWindowRuntime>() {
+        // Explicit open/reveal should always present an actionable card instead of staying hidden in an edge tab.
+        if current_dock(app).is_some() {
+            let valid = current_dock(app)
+                .is_some_and(|d| floating_window::win_is_point_on_any_monitor(d.x, d.center_y));
+            if !valid {
+                if let Ok(mut guard) = rt.dock.lock() {
+                    *guard = None;
+                }
+                let _ = write_setting(app, KEY_DOCK, "null");
+            }
+        }
+        rt.dock_collapsed.store(false, Ordering::SeqCst);
     }
     let mini = read_mini(app);
     let (w_log, h_log) = logical_size_for_mode(app, mini);
     let _ = win.set_size(LogicalSize::new(w_log, h_log));
     sync_sidebar_avoidance_internal(app, false);
     let _ = win.unminimize();
-    let _ = win.show();
+    win.show().map_err(|e| format!("显示番茄浮窗失败：{e}"))?;
     let (always_on_top, _) = read_prefs(app);
     let _ = win.set_always_on_top(always_on_top);
     let _ = win.set_focus();
+    floating_window::win_force_repaint(&win);
     let state = read_state(app);
     emit_state(app);
     Ok(state)
 }
 
 pub fn close_window(app: &AppHandle) -> Result<PomodoroWindowStateDto, String> {
+    clear_interaction_state(app);
     if let Some(rt) = app.try_state::<PomodoroWindowRuntime>() {
         rt.anim_gen.fetch_add(1, Ordering::SeqCst);
         rt.dodging.store(false, Ordering::SeqCst);
     }
     if let Some(win) = app.get_webview_window(POMODORO_LABEL) {
-        let _ = win.hide();
+        win.hide().map_err(|e| format!("隐藏番茄浮窗失败：{e}"))?;
     }
     let state = read_state(app);
     emit_state(app);
@@ -656,10 +696,9 @@ pub fn toggle_window(app: &AppHandle) -> Result<PomodoroWindowStateDto, String> 
         .get_webview_window(POMODORO_LABEL)
         .and_then(|w| w.is_visible().ok())
         .unwrap_or(false);
-    if is_visible {
-        close_window(app)
-    } else {
-        open_window(app, false)
+    match decide_toggle_window_action(is_visible) {
+        ToggleWindowAction::Hide => close_window(app),
+        ToggleWindowAction::Show => open_window(app, false),
     }
 }
 
@@ -684,6 +723,7 @@ fn reveal_timer(app: &AppHandle, completed: bool, waiting_for_user: bool) -> boo
     }
     sync_sidebar_avoidance_internal(app, false);
     floating_window::win_raise_no_activate(&win, always_on_top);
+    floating_window::win_force_repaint(&win);
     if waiting_for_user {
         if let Some(main) = app.get_webview_window("main").filter(|w| w.is_visible().unwrap_or(false)) {
             floating_window::win_flash_taskbar(&main, 1);
@@ -1058,9 +1098,10 @@ fn sync_sidebar_avoidance_internal(app: &AppHandle, animate: bool) {
         let work = floating_window::win_monitor_work_rect(dock.x, dock.center_y);
         (dock.origin(w_phys, h_phys, work), work)
     } else {
-        let Some((x, y)) = current_anchor_position(app).or_else(|| {
-            win.outer_position().ok().map(|p| (p.x, p.y))
-        }) else {
+        let Some((x, y)) = current_anchor_position(app)
+            .filter(|(ax, ay)| floating_window::win_is_point_on_any_monitor(*ax, *ay))
+            .or_else(|| win.outer_position().ok().map(|p| (p.x, p.y)))
+        else {
             return;
         };
         ((x, y), floating_window::win_monitor_work_rect(x + w_phys / 2, y + h_phys / 2))
@@ -1087,10 +1128,11 @@ fn sync_sidebar_avoidance_internal(app: &AppHandle, animate: bool) {
     if dock.is_some() && (!animate || win.outer_size().is_ok_and(|s| {
         (s.width as i32, s.height as i32) != (w_phys, h_phys)
     })) {
-        // Change the native hit area and position together. A collapsed tab must
-        // never leave a card-sized transparent window over the user's desktop.
+        // Change the native hit area and position together on the window UI thread so
+        // transparent WebView2 surfaces never desync or freeze across threads.
         rt.anim_gen.fetch_add(1, Ordering::SeqCst);
-        floating_window::win_set_rect_direct(&win, eff_x, eff_y, w_phys, h_phys);
+        let _ = floating_window::win_set_rect_sync(&win, eff_x, eff_y, w_phys, h_phys);
+        floating_window::win_force_repaint(&win);
     } else if moved {
         if animate && win.is_visible().unwrap_or(false) {
             animate_window_to(app, &win, eff_x, eff_y);
@@ -1126,6 +1168,26 @@ pub fn begin_drag(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+fn docked_drag_position(
+    start_x: i32,
+    start_y: i32,
+    dx: i32,
+    dy: i32,
+    win_h: i32,
+    dock_edge: DockEdge,
+    same_monitor: bool,
+    work: (i32, i32, i32, i32),
+    release: i32,
+) -> (i32, i32) {
+    let inward = if dock_edge == DockEdge::Left { dx } else { -dx };
+    if inward <= release && same_monitor {
+        let clamped_y = (start_y + dy).clamp(work.1, (work.3 - win_h).max(work.1));
+        (start_x, clamped_y)
+    } else {
+        (start_x + dx, start_y + dy)
+    }
+}
+
 pub fn update_drag(app: &AppHandle) -> Result<(), String> {
     let rt = app.state::<PomodoroWindowRuntime>();
     let session = rt.drag_session.lock().ok().and_then(|g| *g);
@@ -1139,17 +1201,30 @@ pub fn update_drag(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     };
     let dx = cx - session.start_cursor_x;
-    let mut next_x = session.start_win_x + dx;
-    let next_y = session.start_win_y + (cy - session.start_cursor_y);
-    if let Some(dock) = current_dock(app) {
-        let release = (DOCK_RELEASE * win.scale_factor().unwrap_or(1.0)).round() as i32;
-        let inward = if dock.edge == DockEdge::Left { dx } else { -dx };
-        if inward <= release && floating_window::win_monitor_work_rect(cx, cy)
-            == floating_window::win_monitor_work_rect(dock.x, dock.center_y)
-        {
-            next_x = session.start_win_x;
-        }
-    }
+    let dy = cy - session.start_cursor_y;
+    let (next_x, next_y) = if let Some(dock) = current_dock(app) {
+        let scale = win.scale_factor().unwrap_or(1.0);
+        let release = (DOCK_RELEASE * scale).round() as i32;
+        let dock_work = floating_window::win_monitor_work_rect(dock.x, dock.center_y);
+        let same_monitor = floating_window::win_monitor_work_rect(cx, cy) == dock_work;
+        let win_h = win
+            .outer_size()
+            .map(|s| s.height as i32)
+            .unwrap_or_else(|_| (DOCK_HEIGHT * scale).round() as i32);
+        docked_drag_position(
+            session.start_win_x,
+            session.start_win_y,
+            dx,
+            dy,
+            win_h,
+            dock.edge,
+            same_monitor,
+            dock_work,
+            release,
+        )
+    } else {
+        (session.start_win_x + dx, session.start_win_y + dy)
+    };
     floating_window::win_move_direct(&win, next_x, next_y);
     Ok(())
 }
@@ -1349,6 +1424,35 @@ mod tests {
         dock.center_y = 96;
         assert_eq!(dock.origin(356, 312, work), (20, 50));
         assert_eq!(dock.origin(124, 84, work), (20, 54));
+    }
+
+    #[test]
+    fn docked_drag_clamps_vertical_slide_and_releases_inward() {
+        let work = (0, 0, 1920, 1040);
+        // Right edge slide stays pinned horizontally and clamps vertical bounds to work area
+        assert_eq!(
+            docked_drag_position(1788, 120, -18, 200, 112, DockEdge::Right, true, work, 40),
+            (1788, 320)
+        );
+        assert_eq!(
+            docked_drag_position(1788, 120, -10, -400, 112, DockEdge::Right, true, work, 40),
+            (1788, 0)
+        );
+        assert_eq!(
+            docked_drag_position(1788, 900, 0, 300, 112, DockEdge::Right, true, work, 40),
+            (1788, 1040 - 112)
+        );
+        // Pulling inward beyond release threshold frees horizontal movement
+        assert_eq!(
+            docked_drag_position(1788, 120, -64, 30, 112, DockEdge::Right, true, work, 40),
+            (1724, 150)
+        );
+    }
+
+    #[test]
+    fn toggle_window_hides_visible_window_and_shows_hidden_window() {
+        assert_eq!(decide_toggle_window_action(false), ToggleWindowAction::Show);
+        assert_eq!(decide_toggle_window_action(true), ToggleWindowAction::Hide);
     }
 
     #[test]

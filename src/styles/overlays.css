@@ -312,7 +312,7 @@
 .dw-dur-quick-btn {
   height: 26px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: var(--w-radius-sm);
   border: 1px solid var(--w-border);
   background: var(--w-control-bg);
   color: var(--w-text);
@@ -651,6 +651,12 @@ dialog.dw-modal::backdrop {
   flex-direction: column;
   gap: 14px;
   font-size: 13px;
+}
+.dw-modal-form > input,
+.dw-modal-form > textarea,
+.dw-modal-form > fieldset > input,
+.dw-modal-form > fieldset > textarea {
+  flex-shrink: 0;
 }
 
 .dw-modal-footer {

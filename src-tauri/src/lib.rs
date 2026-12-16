@@ -332,6 +332,20 @@ fn set_recurring_occurrence_state(
 }
 
 #[tauri::command]
+fn set_recurring_occurrence_subtask_done(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    rule_id: String,
+    occurrence_date: String,
+    subtask_id: String,
+    done: bool,
+) -> Result<RecurringOccurrenceDto, String> {
+    with_database_emit(&app, &state, |db| {
+        db.set_recurring_occurrence_subtask_done(&rule_id, &occurrence_date, &subtask_id, done)
+    })
+}
+
+#[tauri::command]
 fn reschedule_recurring_occurrence(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1374,6 +1388,7 @@ pub fn run() {
             restore_recurring_rule,
             list_recurring_occurrences_range,
             set_recurring_occurrence_state,
+            set_recurring_occurrence_subtask_done,
             reschedule_recurring_occurrence,
             postpone_recurring_occurrence,
             undo_postpone_recurring_occurrence,

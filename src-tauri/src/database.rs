@@ -30,7 +30,7 @@ mod database_reminder;
 mod database_subtasks;
 
 const BASE_SCHEMA_VERSION: i64 = 2;
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 const TRASH_RETENTION_DAYS: i64 = 30;
 
 pub struct Database {
@@ -192,6 +192,31 @@ fn default_start_min() -> i64 {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct RecurringSubtaskTemplateDto {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecurringSubtaskInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RecurringOccurrenceSubtaskDto {
+    pub id: String,
+    pub text: String,
+    pub done: bool,
+    #[serde(default)]
+    pub completed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct RecurringRuleDto {
     pub id: String,
     pub title: String,
@@ -199,6 +224,8 @@ pub struct RecurringRuleDto {
     pub tag_id: String,
     pub priority: String,
     pub frequency: String,
+    #[serde(default = "default_interval")]
+    pub interval: u32,
     pub weekdays: Vec<u32>,
     pub month_day: Option<u32>,
     pub mode: String,
@@ -207,6 +234,8 @@ pub struct RecurringRuleDto {
     pub starts_on: String,
     pub ends_on: Option<String>,
     pub active: bool,
+    #[serde(default)]
+    pub subtasks: Vec<RecurringSubtaskTemplateDto>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -222,6 +251,8 @@ pub struct RecurringRuleInput {
     #[serde(default)]
     pub priority: String,
     pub frequency: String,
+    #[serde(default = "default_interval")]
+    pub interval: u32,
     #[serde(default)]
     pub weekdays: Vec<u32>,
     #[serde(default)]
@@ -237,10 +268,15 @@ pub struct RecurringRuleInput {
     pub ends_on: Option<String>,
     #[serde(default = "default_true")]
     pub active: bool,
+    #[serde(default)]
+    pub subtasks: Vec<RecurringSubtaskInput>,
 }
 
 fn default_recurring_mode() -> String {
     "timeline".into()
+}
+fn default_interval() -> u32 {
+    1
 }
 fn default_true() -> bool {
     true
@@ -261,6 +297,8 @@ pub struct RecurringOccurrenceDto {
     pub duration: i64,
     pub done: bool,
     pub skipped: bool,
+    #[serde(default)]
+    pub subtasks: Vec<RecurringOccurrenceSubtaskDto>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -293,6 +331,16 @@ impl RecurringOccurrenceDto {
             duration: rule.duration,
             done: false,
             skipped: false,
+            subtasks: rule
+                .subtasks
+                .iter()
+                .map(|sub| RecurringOccurrenceSubtaskDto {
+                    id: sub.id.clone(),
+                    text: sub.text.clone(),
+                    done: false,
+                    completed_at: None,
+                })
+                .collect(),
         }
     }
 }
@@ -517,6 +565,30 @@ fn migrate_recurring_snapshots(tx: &rusqlite::Transaction<'_>) -> AppResult<()> 
     Ok(())
 }
 
+fn migrate_recurring_enhancements(conn: &Connection) -> AppResult<()> {
+    let has_interval: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('recurring_rules') WHERE name = 'interval_count')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_interval {
+        conn.execute_batch(
+            "ALTER TABLE recurring_rules ADD COLUMN interval_count INTEGER NOT NULL DEFAULT 1;",
+        )?;
+    }
+    let has_subtasks: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('recurring_rules') WHERE name = 'subtasks_json')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_subtasks {
+        conn.execute_batch(
+            "ALTER TABLE recurring_rules ADD COLUMN subtasks_json TEXT NOT NULL DEFAULT '[]';",
+        )?;
+    }
+    Ok(())
+}
+
 fn backup_legacy_database_if_needed(path: &Path) -> AppResult<()> {
     if !path.exists() {
         return Ok(());
@@ -590,6 +662,9 @@ impl Database {
         }
         if version < 5 {
             tx.execute_batch(database_pomodoro::MIGRATION)?;
+        }
+        if version < 6 {
+            migrate_recurring_enhancements(&tx)?;
         }
         tx.execute_batch(database_reminder::MIGRATION)?;
         if version < SCHEMA_VERSION {
@@ -1259,17 +1334,21 @@ impl Database {
 
     fn list_recurring_rules_by_archived(&self, archived: bool) -> AppResult<Vec<RecurringRuleDto>> {
         let sql = if archived {
-            "SELECT id, title, note, tag_id, priority, frequency, weekdays_json, month_day, mode, start_min, duration, starts_on, ends_on, active, created_at, updated_at
+            "SELECT id, title, note, tag_id, priority, frequency, interval_count, weekdays_json, month_day, mode, start_min, duration, starts_on, ends_on, active, subtasks_json, created_at, updated_at
              FROM recurring_rules WHERE archived = 1 ORDER BY updated_at DESC"
         } else {
-            "SELECT id, title, note, tag_id, priority, frequency, weekdays_json, month_day, mode, start_min, duration, starts_on, ends_on, active, created_at, updated_at
+            "SELECT id, title, note, tag_id, priority, frequency, interval_count, weekdays_json, month_day, mode, start_min, duration, starts_on, ends_on, active, subtasks_json, created_at, updated_at
              FROM recurring_rules WHERE archived = 0 ORDER BY created_at DESC"
         };
         let mut stmt = self.connection.prepare(sql)?;
         let rows = stmt
             .query_map([], |r| {
-                let weekdays_json: String = r.get(6)?;
+                let interval = r.get::<_, i64>(6)?.clamp(1, 99) as u32;
+                let weekdays_json: String = r.get(7)?;
                 let weekdays: Vec<u32> = serde_json::from_str(&weekdays_json).unwrap_or_default();
+                let subtasks_json: String = r.get(15)?;
+                let subtasks: Vec<RecurringSubtaskTemplateDto> =
+                    serde_json::from_str(&subtasks_json).unwrap_or_default();
                 Ok(RecurringRuleDto {
                     id: r.get(0)?,
                     title: r.get(1)?,
@@ -1277,16 +1356,18 @@ impl Database {
                     tag_id: r.get(3)?,
                     priority: r.get(4)?,
                     frequency: r.get(5)?,
+                    interval,
                     weekdays,
-                    month_day: r.get::<_, Option<i64>>(7)?.map(|v| v as u32),
-                    mode: r.get(8)?,
-                    start_min: r.get(9)?,
-                    duration: r.get(10)?,
-                    starts_on: r.get(11)?,
-                    ends_on: r.get(12)?,
-                    active: r.get::<_, i64>(13)? != 0,
-                    created_at: r.get(14)?,
-                    updated_at: r.get(15)?,
+                    month_day: r.get::<_, Option<i64>>(8)?.map(|v| v as u32),
+                    mode: r.get(9)?,
+                    start_min: r.get(10)?,
+                    duration: r.get(11)?,
+                    starts_on: r.get(12)?,
+                    ends_on: r.get(13)?,
+                    active: r.get::<_, i64>(14)? != 0,
+                    subtasks,
+                    created_at: r.get(16)?,
+                    updated_at: r.get(17)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1301,10 +1382,62 @@ impl Database {
         self.list_recurring_rules_by_archived(true)
     }
 
-    fn normalize_recurring_input(input: RecurringRuleInput) -> AppResult<(String, String, String, Priority, RecurrenceFrequency, Vec<u32>, Option<u32>, ScheduleMode, Option<i64>, i64, String, Option<String>, bool)> {
+    fn normalize_recurring_subtasks(
+        input: Vec<RecurringSubtaskInput>,
+    ) -> AppResult<Vec<RecurringSubtaskTemplateDto>> {
+        let mut seen = std::collections::HashSet::new();
+        let mut subtasks = Vec::with_capacity(input.len());
+        for sub in input {
+            let text = sub.text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            if text.chars().count() > 200 {
+                return Err(AppError::Schema("子任务内容不能超过 200 个字符".into()));
+            }
+            let id = sub
+                .id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("rs-{}", Uuid::new_v4()));
+            if !seen.insert(id.clone()) {
+                return Err(AppError::Schema(format!("重复的子任务 ID：{id}")));
+            }
+            subtasks.push(RecurringSubtaskTemplateDto {
+                id,
+                text: text.to_string(),
+            });
+        }
+        Ok(subtasks)
+    }
+
+    fn normalize_recurring_input(
+        input: RecurringRuleInput,
+    ) -> AppResult<(
+        String,
+        String,
+        String,
+        Priority,
+        RecurrenceFrequency,
+        u32,
+        Vec<u32>,
+        Option<u32>,
+        ScheduleMode,
+        Option<i64>,
+        i64,
+        String,
+        Option<String>,
+        bool,
+        Vec<RecurringSubtaskTemplateDto>,
+    )> {
         let title = validate_title(&input.title)?;
         let priority = Priority::parse(&input.priority)?;
         let frequency = RecurrenceFrequency::parse(&input.frequency)?;
+        let interval = if frequency == RecurrenceFrequency::Weekdays {
+            1
+        } else {
+            input.interval.clamp(1, 99)
+        };
         let mode = match ScheduleMode::parse(&input.mode)? {
             ScheduleMode::Timeline => ScheduleMode::Timeline,
             _ => ScheduleMode::Flex,
@@ -1341,12 +1474,14 @@ impl Database {
             None
         };
         let duration = clamp_duration(input.duration);
+        let subtasks = Self::normalize_recurring_subtasks(input.subtasks)?;
         Ok((
             title,
             input.note,
             input.tag_id,
             priority,
             frequency,
+            interval,
             weekdays,
             month_day,
             mode,
@@ -1355,18 +1490,20 @@ impl Database {
             input.starts_on,
             ends_on,
             input.active,
+            subtasks,
         ))
     }
 
     pub fn create_recurring_rule(&mut self, input: RecurringRuleInput) -> AppResult<RecurringRuleDto> {
-        let (title, note, tag_id, priority, frequency, weekdays, month_day, mode, start_min, duration, starts_on, ends_on, active) =
+        let (title, note, tag_id, priority, frequency, interval, weekdays, month_day, mode, start_min, duration, starts_on, ends_on, active, subtasks) =
             Self::normalize_recurring_input(input)?;
         let id = format!("r-{}", Uuid::new_v4());
         let now = now_rfc3339();
         let weekdays_json = serde_json::to_string(&weekdays)?;
+        let subtasks_json = serde_json::to_string(&subtasks)?;
         self.connection.execute(
-            "INSERT INTO recurring_rules (id, title, note, tag_id, priority, frequency, weekdays_json, month_day, mode, start_min, duration, starts_on, ends_on, active, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            "INSERT INTO recurring_rules (id, title, note, tag_id, priority, frequency, interval_count, weekdays_json, month_day, mode, start_min, duration, starts_on, ends_on, active, subtasks_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 id,
                 title,
@@ -1374,6 +1511,7 @@ impl Database {
                 tag_id,
                 priority.as_str(),
                 frequency.as_str(),
+                i64::from(interval),
                 weekdays_json,
                 month_day.map(i64::from),
                 mode.as_str(),
@@ -1382,6 +1520,7 @@ impl Database {
                 starts_on,
                 ends_on,
                 i64::from(active),
+                subtasks_json,
                 now,
                 now,
             ],
@@ -1393,6 +1532,7 @@ impl Database {
             tag_id,
             priority: priority.as_str().to_string(),
             frequency: frequency.as_str().to_string(),
+            interval,
             weekdays,
             month_day,
             mode: mode.as_str().to_string(),
@@ -1401,6 +1541,7 @@ impl Database {
             starts_on,
             ends_on,
             active,
+            subtasks,
             created_at: now.clone(),
             updated_at: now,
         })
@@ -1411,15 +1552,17 @@ impl Database {
         rule_id: &str,
         input: RecurringRuleInput,
     ) -> AppResult<RecurringRuleDto> {
-        let (title, note, tag_id, priority, frequency, weekdays, month_day, mode, start_min, duration, starts_on, ends_on, active) =
+        let (title, note, tag_id, priority, frequency, interval, weekdays, month_day, mode, start_min, duration, starts_on, ends_on, active, subtasks) =
             Self::normalize_recurring_input(input)?;
         let now = now_rfc3339();
         let weekdays_json = serde_json::to_string(&weekdays)?;
+        let subtasks_json = serde_json::to_string(&subtasks)?;
         let changed = self.connection.execute(
             "UPDATE recurring_rules
              SET title = ?2, note = ?3, tag_id = ?4, priority = ?5, frequency = ?6,
-                 weekdays_json = ?7, month_day = ?8, mode = ?9, start_min = ?10, duration = ?11,
-                 starts_on = ?12, ends_on = ?13, active = ?14, updated_at = ?15
+                 interval_count = ?7, weekdays_json = ?8, month_day = ?9, mode = ?10,
+                 start_min = ?11, duration = ?12, starts_on = ?13, ends_on = ?14,
+                 active = ?15, subtasks_json = ?16, updated_at = ?17
              WHERE id = ?1 AND archived = 0",
             params![
                 rule_id,
@@ -1428,6 +1571,7 @@ impl Database {
                 tag_id,
                 priority.as_str(),
                 frequency.as_str(),
+                i64::from(interval),
                 weekdays_json,
                 month_day.map(i64::from),
                 mode.as_str(),
@@ -1436,6 +1580,7 @@ impl Database {
                 starts_on,
                 ends_on,
                 i64::from(active),
+                subtasks_json,
                 now,
             ],
         )?;
@@ -1529,17 +1674,39 @@ impl Database {
                 }
             }
         }
+        let interval = rule.interval.clamp(1, 99) as i64;
         match rule.frequency.as_str() {
-            "daily" => true,
+            "daily" => (date - starts).num_days() % interval == 0,
             "weekdays" => match self.holiday_calendar.snapshot.workday_on(date) {
                 Some(is_workday) => is_workday,
                 None => date.weekday().number_from_monday() <= 5,
             },
-            "weekly" => rule.weekdays.contains(&date.weekday().number_from_monday()),
+            "weekly" => {
+                if !rule.weekdays.contains(&date.weekday().number_from_monday()) {
+                    return false;
+                }
+                let start_mon = starts - Duration::days((starts.weekday().number_from_monday() - 1) as i64);
+                let date_mon = date - Duration::days((date.weekday().number_from_monday() - 1) as i64);
+                let weeks_diff = (date_mon - start_mon).num_days() / 7;
+                weeks_diff >= 0 && weeks_diff % interval == 0
+            }
             "monthly" => {
+                let months_diff = (date.year() - starts.year()) * 12
+                    + (date.month() as i32 - starts.month() as i32);
+                if months_diff < 0 || i64::from(months_diff) % interval != 0 {
+                    return false;
+                }
                 let target_day = rule.month_day.unwrap_or(starts.day());
                 let last_day = last_day_of_month(date.year(), date.month());
                 date.day() == target_day.min(last_day)
+            }
+            "yearly" => {
+                let years_diff = date.year() - starts.year();
+                if years_diff < 0 || i64::from(years_diff) % interval != 0 {
+                    return false;
+                }
+                let last_day = last_day_of_month(date.year(), starts.month());
+                date.month() == starts.month() && date.day() == starts.day().min(last_day)
             }
             _ => false,
         }
@@ -1628,11 +1795,16 @@ impl Database {
         }
 
         let has_overrides = record.override_start_min.is_some() || record.override_duration.is_some();
+        let has_subtask_progress = record.occurrence.subtasks.iter().any(|s| s.done);
         let rule_is_active = self
             .list_recurring_rules()?
             .into_iter()
             .any(|r| r.id == input.rule_id && r.active);
-        if !record.occurrence.done && !record.occurrence.skipped && (!has_overrides || !rule_is_active) {
+        if !record.occurrence.done
+            && !record.occurrence.skipped
+            && (!has_overrides || !rule_is_active)
+            && (!has_subtask_progress || !rule_is_active)
+        {
             self.connection.execute(
                 "DELETE FROM recurring_occurrences WHERE rule_id = ?1 AND occurrence_date = ?2",
                 params![input.rule_id, input.occurrence_date],
@@ -1645,6 +1817,74 @@ impl Database {
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(rule_id, occurrence_date) DO UPDATE SET record_json = excluded.record_json",
             params![record.occurrence.id, input.rule_id, input.occurrence_date, serde_json::to_string(&record)?],
+        )?;
+        Ok(record.resolve())
+    }
+
+    pub fn set_recurring_occurrence_subtask_done(
+        &mut self,
+        rule_id: &str,
+        occurrence_date: &str,
+        subtask_id: &str,
+        done: bool,
+    ) -> AppResult<RecurringOccurrenceDto> {
+        let date = validate_date(occurrence_date, "发生日期")?;
+        let existing: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT record_json FROM recurring_occurrences WHERE rule_id = ?1 AND occurrence_date = ?2",
+                params![rule_id, occurrence_date],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        let mut record = if let Some(json) = existing {
+            serde_json::from_str::<RecurringOccurrenceRecord>(&json)?
+        } else {
+            let rule = self
+                .list_recurring_rules()?
+                .into_iter()
+                .find(|r| r.id == rule_id && self.rule_occurs_on(r, date))
+                .ok_or_else(|| AppError::NotFound("指定日期没有可记录的重复事项".into()))?;
+            RecurringOccurrenceRecord {
+                occurrence: RecurringOccurrenceDto::from_rule(&rule, occurrence_date),
+                override_start_min: None,
+                override_duration: None,
+            }
+        };
+
+        let Some(sub) = record.occurrence.subtasks.iter_mut().find(|s| s.id == subtask_id) else {
+            return Err(AppError::NotFound("该重复事项中找不到指定子任务".into()));
+        };
+        if sub.done == done {
+            return Ok(record.resolve());
+        }
+        sub.done = done;
+        sub.completed_at = done.then(now_rfc3339);
+
+        let has_overrides = record.override_start_min.is_some() || record.override_duration.is_some();
+        let has_subtask_progress = record.occurrence.subtasks.iter().any(|s| s.done);
+        let rule_is_active = self
+            .list_recurring_rules()?
+            .into_iter()
+            .any(|r| r.id == rule_id && r.active);
+        if !record.occurrence.done
+            && !record.occurrence.skipped
+            && (!has_overrides || !rule_is_active)
+            && (!has_subtask_progress || !rule_is_active)
+        {
+            self.connection.execute(
+                "DELETE FROM recurring_occurrences WHERE rule_id = ?1 AND occurrence_date = ?2",
+                params![rule_id, occurrence_date],
+            )?;
+            return Ok(record.resolve());
+        }
+
+        self.connection.execute(
+            "INSERT INTO recurring_occurrences (id, rule_id, occurrence_date, record_json)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(rule_id, occurrence_date) DO UPDATE SET record_json = excluded.record_json",
+            params![record.occurrence.id, rule_id, occurrence_date, serde_json::to_string(&record)?],
         )?;
         Ok(record.resolve())
     }
@@ -1754,12 +1994,13 @@ impl Database {
                     let Ok(mut record) = serde_json::from_str::<RecurringOccurrenceRecord>(&json) else {
                         continue;
                     };
-                    if !record.occurrence.done && !record.occurrence.skipped {
+                    let has_subtask_progress = record.occurrence.subtasks.iter().any(|s| s.done);
+                    if !record.occurrence.done && !record.occurrence.skipped && !has_subtask_progress {
                         tx.execute("DELETE FROM recurring_occurrences WHERE id = ?1", [row_id])?;
-                    } else if record.occurrence.done {
+                    } else if record.occurrence.done || (!record.occurrence.skipped && has_subtask_progress) {
                         record.override_start_min = None;
                         record.override_duration = None;
-                        if occ_date == input.occurrence_date {
+                        if occ_date == input.occurrence_date || !record.occurrence.done {
                             record.occurrence.mode = "timeline".into();
                             record.occurrence.start_min = Some(next_start_min);
                             record.occurrence.duration = next_duration;
@@ -1890,7 +2131,15 @@ impl Database {
             duration: resolved.duration,
             date_start: target_date.clone(),
             date_end: target_date.clone(),
-            subtasks: Vec::new(),
+            subtasks: resolved
+                .subtasks
+                .iter()
+                .map(|sub| SubtaskInput {
+                    id: None,
+                    text: sub.text.clone(),
+                    done: sub.done,
+                })
+                .collect(),
             changed_subtask_done_ids: None,
             clear_conflicting_subtask_schedules: false,
         };
@@ -1939,7 +2188,12 @@ impl Database {
         record.occurrence.skipped = false;
 
         let has_overrides = record.override_start_min.is_some() || record.override_duration.is_some();
-        if !record.occurrence.done && !record.occurrence.skipped && (!has_overrides || !rule_is_active) {
+        let has_subtask_progress = record.occurrence.subtasks.iter().any(|s| s.done);
+        if !record.occurrence.done
+            && !record.occurrence.skipped
+            && (!has_overrides || !rule_is_active)
+            && (!has_subtask_progress || !rule_is_active)
+        {
             tx.execute(
                 "DELETE FROM recurring_occurrences WHERE rule_id = ?1 AND occurrence_date = ?2",
                 params![input.rule_id, input.occurrence_date],
@@ -2368,6 +2622,7 @@ mod tests {
                 tag_id: "work".into(),
                 priority: "P2".into(),
                 frequency: "weekdays".into(),
+                interval: 1,
                 weekdays: vec![],
                 month_day: None,
                 mode: "timeline".into(),
@@ -2376,6 +2631,7 @@ mod tests {
                 starts_on: "2026-11-23".into(),
                 ends_on: None,
                 active: true,
+                subtasks: vec![],
         };
         let rule = db.create_recurring_rule(input.clone()).unwrap();
         let occs = db
@@ -2450,6 +2706,7 @@ mod tests {
                 tag_id: "work".into(),
                 priority: "".into(),
                 frequency: "daily".into(),
+                interval: 1,
                 weekdays: vec![],
                 month_day: None,
                 mode: "timeline".into(),
@@ -2458,6 +2715,7 @@ mod tests {
                 starts_on: "2026-11-26".into(),
                 ends_on: Some("2026-11-28".into()),
                 active: true,
+                subtasks: vec![],
             })
             .unwrap();
         let range = |db: &Database| db.list_recurring_occurrences_range("2026-11-26", "2026-11-28").unwrap();
@@ -2539,6 +2797,7 @@ mod tests {
                 tag_id: "work".into(),
                 priority: "P2".into(),
                 frequency: "daily".into(),
+                interval: 1,
                 weekdays: vec![],
                 month_day: None,
                 mode: "timeline".into(),
@@ -2547,6 +2806,7 @@ mod tests {
                 starts_on: "2026-11-25".into(),
                 ends_on: None,
                 active: true,
+                subtasks: vec![],
             })
             .unwrap();
 
@@ -2634,6 +2894,7 @@ mod tests {
                 tag_id: "work".into(),
                 priority: "".into(),
                 frequency: "daily".into(),
+                interval: 1,
                 weekdays: vec![],
                 month_day: None,
                 mode: "timeline".into(),
@@ -2642,6 +2903,7 @@ mod tests {
                 starts_on: "2026-11-25".into(),
                 ends_on: None,
                 active: true,
+                subtasks: vec![],
             })
             .unwrap();
 
@@ -2674,6 +2936,7 @@ mod tests {
             tag_id: "".into(),
             priority: "".into(),
             frequency: "monthly".into(),
+            interval: 1,
             weekdays: vec![],
             month_day: Some(15),
             mode: "flex".into(),
@@ -2682,6 +2945,7 @@ mod tests {
             starts_on: "2026-01-01".into(),
             ends_on: None,
             active: true,
+            subtasks: vec![],
         })
         .unwrap();
 
@@ -2704,6 +2968,7 @@ mod tests {
                 tag_id: "tag-work".into(),
                 priority: "P1".into(),
                 frequency: "weekly".into(),
+                interval: 1,
                 weekdays: vec![3], // Wednesday
                 month_day: None,
                 mode: "timeline".into(),
@@ -2712,6 +2977,7 @@ mod tests {
                 starts_on: "2026-11-01".into(),
                 ends_on: None,
                 active: true,
+                subtasks: vec![],
             })
             .unwrap();
 
@@ -2784,6 +3050,7 @@ mod tests {
                 tag_id: "".into(),
                 priority: "".into(),
                 frequency: "daily".into(),
+                interval: 1,
                 weekdays: vec![],
                 month_day: None,
                 mode: "timeline".into(),
@@ -2792,6 +3059,7 @@ mod tests {
                 starts_on: "2026-11-25".into(),
                 ends_on: None,
                 active: true,
+                subtasks: vec![],
             })
             .unwrap();
 
@@ -2845,6 +3113,7 @@ mod tests {
                 tag_id: "".into(),
                 priority: "P2".into(),
                 frequency: "monthly".into(),
+                interval: 1,
                 weekdays: vec![],
                 month_day: Some(10),
                 mode: "flex".into(),
@@ -2853,6 +3122,7 @@ mod tests {
                 starts_on: "2026-11-01".into(),
                 ends_on: None,
                 active: true,
+                subtasks: vec![],
             })
             .unwrap();
 
@@ -2884,5 +3154,332 @@ mod tests {
                 occurrence_date: "2026-12-10".into(),
             })
             .is_err());
+    }
+
+    #[test]
+    fn custom_interval_rules_support_daily_biweekly_quarterly_and_yearly_schedules() {
+        let mut db = Database::in_memory().unwrap();
+
+        // Every 3 days
+        let daily3 = db
+            .create_recurring_rule(RecurringRuleInput {
+                title: "每3天浇花".into(),
+                note: "".into(),
+                tag_id: "".into(),
+                priority: "".into(),
+                frequency: "daily".into(),
+                interval: 3,
+                weekdays: vec![],
+                month_day: None,
+                mode: "flex".into(),
+                start_min: None,
+                duration: 30,
+                starts_on: "2026-12-01".into(),
+                ends_on: None,
+                active: true,
+                subtasks: vec![],
+            })
+            .unwrap();
+        assert_eq!(daily3.interval, 3);
+        let daily3_dates: Vec<String> = db
+            .list_recurring_occurrences_range("2026-12-01", "2026-12-10")
+            .unwrap()
+            .into_iter()
+            .filter(|o| o.rule_id == daily3.id)
+            .map(|o| o.occurrence_date)
+            .collect();
+        assert_eq!(daily3_dates, vec!["2026-12-01", "2026-12-04", "2026-12-07", "2026-12-10"]);
+
+        // Biweekly Mon & Fri starting Wed 2026-12-02 -> week 0 has Fri 12-04, week 2 has Mon 12-14 & Fri 12-18
+        let biweekly = db
+            .create_recurring_rule(RecurringRuleInput {
+                title: "双周迭代同步".into(),
+                note: "".into(),
+                tag_id: "work".into(),
+                priority: "P2".into(),
+                frequency: "weekly".into(),
+                interval: 2,
+                weekdays: vec![1, 5],
+                month_day: None,
+                mode: "timeline".into(),
+                start_min: Some(10 * 60),
+                duration: 60,
+                starts_on: "2026-12-02".into(),
+                ends_on: None,
+                active: true,
+                subtasks: vec![],
+            })
+            .unwrap();
+        let biweekly_dates: Vec<String> = db
+            .list_recurring_occurrences_range("2026-12-01", "2026-12-25")
+            .unwrap()
+            .into_iter()
+            .filter(|o| o.rule_id == biweekly.id)
+            .map(|o| o.occurrence_date)
+            .collect();
+        assert_eq!(biweekly_dates, vec!["2026-12-04", "2026-12-14", "2026-12-18"]);
+
+        // Quarterly on day 31 -> clamps to month end (Mar 31, Jun 30, Sep 30, Dec 31)
+        let quarterly = db
+            .create_recurring_rule(RecurringRuleInput {
+                title: "季度复盘".into(),
+                note: "".into(),
+                tag_id: "".into(),
+                priority: "P1".into(),
+                frequency: "monthly".into(),
+                interval: 3,
+                weekdays: vec![],
+                month_day: Some(31),
+                mode: "flex".into(),
+                start_min: None,
+                duration: 60,
+                starts_on: "2026-03-01".into(),
+                ends_on: None,
+                active: true,
+                subtasks: vec![],
+            })
+            .unwrap();
+        let quarterly_dates: Vec<String> = db
+            .list_recurring_occurrences_range("2026-01-01", "2026-12-31")
+            .unwrap()
+            .into_iter()
+            .filter(|o| o.rule_id == quarterly.id)
+            .map(|o| o.occurrence_date)
+            .collect();
+        assert_eq!(quarterly_dates, vec!["2026-03-31", "2026-06-30", "2026-09-30", "2026-12-31"]);
+
+        // Yearly on Feb 29 (leap day) -> clamps to Feb 28 in non-leap years, Feb 29 in leap years
+        let leap_yearly = db
+            .create_recurring_rule(RecurringRuleInput {
+                title: "闰日体检".into(),
+                note: "".into(),
+                tag_id: "".into(),
+                priority: "".into(),
+                frequency: "yearly".into(),
+                interval: 1,
+                weekdays: vec![],
+                month_day: None,
+                mode: "flex".into(),
+                start_min: None,
+                duration: 60,
+                starts_on: "2024-02-29".into(),
+                ends_on: None,
+                active: true,
+                subtasks: vec![],
+            })
+            .unwrap();
+        let y2025: Vec<String> = db
+            .list_recurring_occurrences_range("2025-02-01", "2025-03-05")
+            .unwrap()
+            .into_iter()
+            .filter(|o| o.rule_id == leap_yearly.id)
+            .map(|o| o.occurrence_date)
+            .collect();
+        assert_eq!(y2025, vec!["2025-02-28"]);
+        let y2028: Vec<String> = db
+            .list_recurring_occurrences_range("2028-02-01", "2028-03-05")
+            .unwrap()
+            .into_iter()
+            .filter(|o| o.rule_id == leap_yearly.id)
+            .map(|o| o.occurrence_date)
+            .collect();
+        assert_eq!(y2028, vec!["2028-02-29"]);
+
+        // Every 2 years starting 2026-06-15 -> occurs in 2026 and 2028, not 2027
+        let biennial = db
+            .create_recurring_rule(RecurringRuleInput {
+                title: "两年证书续期".into(),
+                note: "".into(),
+                tag_id: "".into(),
+                priority: "".into(),
+                frequency: "yearly".into(),
+                interval: 2,
+                weekdays: vec![],
+                month_day: None,
+                mode: "flex".into(),
+                start_min: None,
+                duration: 60,
+                starts_on: "2026-06-15".into(),
+                ends_on: None,
+                active: true,
+                subtasks: vec![],
+            })
+            .unwrap();
+        assert!(db
+            .list_recurring_occurrences_range("2027-06-01", "2027-06-30")
+            .unwrap()
+            .into_iter()
+            .all(|o| o.rule_id != biennial.id));
+        let y2028_bi: Vec<String> = db
+            .list_recurring_occurrences_range("2028-06-01", "2028-06-30")
+            .unwrap()
+            .into_iter()
+            .filter(|o| o.rule_id == biennial.id)
+            .map(|o| o.occurrence_date)
+            .collect();
+        assert_eq!(y2028_bi, vec!["2028-06-15"]);
+
+        // Weekdays always normalizes interval to 1
+        let weekdays_rule = db
+            .create_recurring_rule(RecurringRuleInput {
+                title: "工作日例会".into(),
+                note: "".into(),
+                tag_id: "".into(),
+                priority: "".into(),
+                frequency: "weekdays".into(),
+                interval: 5,
+                weekdays: vec![],
+                month_day: None,
+                mode: "timeline".into(),
+                start_min: Some(9 * 60),
+                duration: 30,
+                starts_on: "2026-12-01".into(),
+                ends_on: None,
+                active: true,
+                subtasks: vec![],
+            })
+            .unwrap();
+        assert_eq!(weekdays_rule.interval, 1);
+    }
+
+    #[test]
+    fn recurring_subtasks_isolate_per_day_preserve_history_and_carry_over_on_postpone_and_reschedule() {
+        let mut db = Database::in_memory().unwrap();
+        let mut rule_input = RecurringRuleInput {
+            title: "每周发版检查".into(),
+            note: "发版前逐项核对".into(),
+            tag_id: "work".into(),
+            priority: "P1".into(),
+            frequency: "weekly".into(),
+            interval: 1,
+            weekdays: vec![5], // Friday
+            month_day: None,
+            mode: "timeline".into(),
+            start_min: Some(16 * 60),
+            duration: 60,
+            starts_on: "2026-12-01".into(),
+            ends_on: None,
+            active: true,
+            subtasks: vec![
+                RecurringSubtaskInput { id: Some("s1".into()), text: "运行回归测试".into() },
+                RecurringSubtaskInput { id: Some("s2".into()), text: "核对版本号".into() },
+                RecurringSubtaskInput { id: None, text: "   ".into() }, // blank skipped
+            ],
+        };
+        let rule = db.create_recurring_rule(rule_input.clone()).unwrap();
+        assert_eq!(rule.subtasks.len(), 2);
+
+        // Two Fridays: 2026-12-04 and 2026-12-11
+        let dec04 = db
+            .set_recurring_occurrence_subtask_done(&rule.id, "2026-12-04", "s1", true)
+            .unwrap();
+        assert!(!dec04.done);
+        assert!(dec04.subtasks[0].done);
+        assert!(dec04.subtasks[0].completed_at.is_some());
+        assert!(!dec04.subtasks[1].done);
+
+        // 2026-12-11 remains untouched
+        let range = db.list_recurring_occurrences_range("2026-12-04", "2026-12-11").unwrap();
+        assert_eq!(range.len(), 2);
+        assert!(range[0].subtasks[0].done);
+        assert!(!range[1].subtasks[0].done);
+
+        // Rescheduling this_and_future on 2026-12-04 keeps checked subtask progress
+        let resched = db
+            .reschedule_recurring_occurrence(RescheduleRecurringOccurrenceInput {
+                rule_id: rule.id.clone(),
+                occurrence_date: "2026-12-04".into(),
+                start_min: 17 * 60,
+                duration: 45,
+                scope: "this_and_future".into(),
+            })
+            .unwrap();
+        assert_eq!(resched.occurrence.start_min, Some(17 * 60));
+        assert!(resched.occurrence.subtasks[0].done);
+
+        // Updating rule template subtasks updates unrecorded 2026-12-18 without mutating 2026-12-04 snapshot
+        rule_input.subtasks = vec![
+            RecurringSubtaskInput { id: Some("s1".into()), text: "运行回归测试（更新）".into() },
+            RecurringSubtaskInput { id: Some("s3".into()), text: "生成 Release Notes".into() },
+        ];
+        db.update_recurring_rule(&rule.id, rule_input).unwrap();
+        let after_edit = db.list_recurring_occurrences_range("2026-12-04", "2026-12-18").unwrap();
+        let occ_04 = after_edit.iter().find(|o| o.occurrence_date == "2026-12-04").unwrap();
+        let occ_18 = after_edit.iter().find(|o| o.occurrence_date == "2026-12-18").unwrap();
+        assert_eq!(occ_04.subtasks[0].text, "运行回归测试");
+        assert_eq!(occ_04.subtasks[1].text, "核对版本号");
+        assert!(occ_04.subtasks[0].done);
+        assert_eq!(occ_18.subtasks[0].text, "运行回归测试（更新）");
+        assert_eq!(occ_18.subtasks[1].text, "生成 Release Notes");
+        assert!(!occ_18.subtasks[0].done);
+
+        // Postponing 2026-12-04 copies its checklist & checked state into the created task on 2026-12-05
+        let postponed = db
+            .postpone_recurring_occurrence(PostponeRecurringOccurrenceInput {
+                rule_id: rule.id.clone(),
+                occurrence_date: "2026-12-04".into(),
+            })
+            .unwrap();
+        assert_eq!(postponed.status, "postponed");
+        let created = postponed.created_task.expect("postponed task");
+        assert_eq!(created.subtasks.len(), 2);
+        assert_eq!(created.subtasks[0].text, "运行回归测试");
+        assert!(created.subtasks[0].done);
+        assert_eq!(created.subtasks[1].text, "核对版本号");
+        assert!(!created.subtasks[1].done);
+
+        // Unchecking the only checked subtask on 2026-12-11 cleans up the record cleanly
+        db.set_recurring_occurrence_subtask_done(&rule.id, "2026-12-11", "s1", true).unwrap();
+        let unchecked = db
+            .set_recurring_occurrence_subtask_done(&rule.id, "2026-12-11", "s1", false)
+            .unwrap();
+        assert!(!unchecked.subtasks[0].done);
+        assert!(unchecked.subtasks[0].completed_at.is_none());
+        let row_count: i64 = db
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM recurring_occurrences WHERE rule_id = ?1 AND occurrence_date = '2026-12-11'",
+                [&rule.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(row_count, 0);
+    }
+
+    #[test]
+    fn v5_database_migrates_recurring_interval_and_subtasks_columns_idempotently() {
+        let mut db = Database::in_memory().unwrap();
+        let rule = db
+            .create_recurring_rule(RecurringRuleInput {
+                title: "旧版每日任务".into(),
+                note: "".into(),
+                tag_id: "".into(),
+                priority: "".into(),
+                frequency: "daily".into(),
+                interval: 1,
+                weekdays: vec![],
+                month_day: None,
+                mode: "flex".into(),
+                start_min: None,
+                duration: 60,
+                starts_on: "2026-12-01".into(),
+                ends_on: None,
+                active: true,
+                subtasks: vec![],
+            })
+            .unwrap();
+        db.connection
+            .execute_batch(
+                "ALTER TABLE recurring_rules DROP COLUMN subtasks_json;
+                 ALTER TABLE recurring_rules DROP COLUMN interval_count;",
+            )
+            .unwrap();
+        db.connection.pragma_update(None, "user_version", 5).unwrap();
+        let Database { connection, .. } = db;
+        let migrated = Database::init(connection).unwrap();
+        let rules = migrated.list_recurring_rules().unwrap();
+        let found = rules.into_iter().find(|r| r.id == rule.id).unwrap();
+        assert_eq!(found.interval, 1);
+        assert!(found.subtasks.is_empty());
     }
 }

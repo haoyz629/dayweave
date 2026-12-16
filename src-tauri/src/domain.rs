@@ -125,6 +125,7 @@ pub enum RecurrenceFrequency {
     Weekdays,
     Weekly,
     Monthly,
+    Yearly,
 }
 
 impl RecurrenceFrequency {
@@ -134,6 +135,7 @@ impl RecurrenceFrequency {
             Self::Weekdays => "weekdays",
             Self::Weekly => "weekly",
             Self::Monthly => "monthly",
+            Self::Yearly => "yearly",
         }
     }
 
@@ -143,6 +145,7 @@ impl RecurrenceFrequency {
             "weekdays" => Ok(Self::Weekdays),
             "weekly" => Ok(Self::Weekly),
             "monthly" => Ok(Self::Monthly),
+            "yearly" => Ok(Self::Yearly),
             _ => Err(AppError::Schema(format!("未知重复频率：{value}"))),
         }
     }

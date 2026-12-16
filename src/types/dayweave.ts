@@ -2,7 +2,7 @@ export type ScheduleMode = "pool" | "flex" | "timeline";
 export type TagColor = "blue" | "indigo" | "emerald" | "amber" | "rose";
 export type EventBlockColor = TagColor | "slate";
 export type Priority = "" | "P1" | "P2";
-export type RecurrenceFrequency = "daily" | "weekdays" | "weekly" | "monthly";
+export type RecurrenceFrequency = "daily" | "weekdays" | "weekly" | "monthly" | "yearly";
 export type AppModule = "workbench" | "tasks" | "insights" | "recurring" | "trash" | "settings";
 export type CalendarView = "day" | "month";
 export type FloatingExpandedView = "today" | "month-compact" | "month-board";
@@ -206,6 +206,23 @@ export interface Draft {
 
 export type DraftInput = Omit<Draft, "id" | "updatedAt"> & { id?: string };
 
+export interface RecurringSubtaskTemplate {
+  id: string;
+  text: string;
+}
+
+export interface RecurringSubtaskInput {
+  id?: string;
+  text: string;
+}
+
+export interface RecurringOccurrenceSubtask {
+  id: string;
+  text: string;
+  done: boolean;
+  completedAt?: string | null;
+}
+
 export interface RecurringRule {
   id: string;
   title: string;
@@ -213,6 +230,7 @@ export interface RecurringRule {
   tagId: string;
   priority: Priority;
   frequency: RecurrenceFrequency;
+  interval: number; // >= 1, weekdays always 1
   weekdays: number[]; // 1..7 Mon..Sun
   monthDay: number | null;
   mode: "timeline" | "flex";
@@ -221,11 +239,15 @@ export interface RecurringRule {
   startsOn: string;
   endsOn: string | null;
   active: boolean;
+  subtasks: RecurringSubtaskTemplate[];
   createdAt: string;
   updatedAt: string;
 }
 
-export type RecurringRuleInput = Omit<RecurringRule, "id" | "createdAt" | "updatedAt">;
+export type RecurringRuleInput = Omit<RecurringRule, "id" | "createdAt" | "updatedAt" | "subtasks" | "interval"> & {
+  interval?: number;
+  subtasks?: RecurringSubtaskInput[];
+};
 
 export interface RecurringOccurrence {
   id: string;
@@ -240,6 +262,7 @@ export interface RecurringOccurrence {
   duration: number;
   done: boolean;
   skipped: boolean;
+  subtasks: RecurringOccurrenceSubtask[];
 }
 
 export interface RecurringOccurrenceStateInput {

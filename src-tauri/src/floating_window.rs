@@ -38,10 +38,16 @@ pub const KEY_WIDTH_MONTH_BOARD: &str = "ui.floating.width_month_board";
 
 const COMPACT_WIDTH: f64 = 364.0;
 const DOCK_SNAP_THRESHOLD_LOGICAL: f64 = 24.0;
+const DOCK_COLLAPSED_RELEASE_LOGICAL: f64 = 48.0;
 const DOCK_UNDOCK_OFFSET_LOGICAL: f64 = 32.0;
 const DOCK_TAB_THICKNESS_LOGICAL: f64 = 26.0;
 const DOCK_TAB_VERTICAL_HEIGHT_LOGICAL: f64 = 132.0;
-const DOCK_TAB_TOP_WIDTH_LOGICAL: f64 = 144.0;
+const DOCK_TAB_TOP_WIDTH_LOGICAL: f64 = 156.0;
+const DOCK_TAB_CAPSULE_SIDE_WIDTH_LOGICAL: f64 = 32.0;
+const DOCK_TAB_CAPSULE_SIDE_HEIGHT_LOGICAL: f64 = 64.0;
+const DOCK_TAB_CAPSULE_TOP_WIDTH_LOGICAL: f64 = 156.0;
+const DOCK_DRAG_ZONE_LOGICAL: f64 = 24.0;
+const DOCK_DRAG_ZONE_BORDER_PAD_LOGICAL: f64 = 2.0;
 const DOCK_COLLAPSE_DRIFT_TOLERANCE_PX: i32 = 4;
 const DOCK_WAKE_SUPPRESS_MS: u64 = 350;
 const DOCK_WAKE_CURSOR_MOVE_THRESHOLD_PX: i32 = 2;
@@ -93,6 +99,9 @@ struct DragSession {
     win_h_phys: i32,
     scale: f64,
     edge_snap: bool,
+    from_collapsed: bool,
+    initial_dock_edge: &'static str,
+    start_work_rect: (i32, i32, i32, i32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,6 +181,7 @@ pub struct FloatingRuntime {
     drag_active: AtomicBool,
     resize_active: AtomicBool,
     active_dock_edge: AtomicU8,
+    active_view_capsule: AtomicBool,
     view_anchor: Mutex<Option<ViewResizeAnchor>>,
     dock_expanded_rect: Mutex<Option<(i32, i32, i32, i32)>>,
     dock_collapsed: AtomicBool,
@@ -203,6 +213,7 @@ impl FloatingRuntime {
             drag_active: AtomicBool::new(false),
             resize_active: AtomicBool::new(false),
             active_dock_edge: AtomicU8::new(0),
+            active_view_capsule: AtomicBool::new(false),
             view_anchor: Mutex::new(None),
             dock_expanded_rect: Mutex::new(None),
             dock_collapsed: AtomicBool::new(false),
@@ -246,14 +257,31 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(test)]
 pub fn dock_tab_size_px(edge: &str, scale: f64) -> (i32, i32) {
+    dock_tab_size_for_capsule_px(edge, false, scale)
+}
+
+pub fn dock_tab_size_for_view_px(edge: &str, view: &str, scale: f64) -> (i32, i32) {
+    dock_tab_size_for_capsule_px(edge, normalize_view(view) == "capsule", scale)
+}
+
+pub fn dock_tab_size_for_capsule_px(edge: &str, is_capsule: bool, scale: f64) -> (i32, i32) {
     let s = scale.max(1.0);
-    match normalize_docked_edge(edge) {
-        "top" => (
+    match (normalize_docked_edge(edge), is_capsule) {
+        ("top", true) => (
+            (DOCK_TAB_CAPSULE_TOP_WIDTH_LOGICAL * s).round() as i32,
+            (DOCK_TAB_THICKNESS_LOGICAL * s).round() as i32,
+        ),
+        ("top", false) => (
             (DOCK_TAB_TOP_WIDTH_LOGICAL * s).round() as i32,
             (DOCK_TAB_THICKNESS_LOGICAL * s).round() as i32,
         ),
-        _ => (
+        (_, true) => (
+            (DOCK_TAB_CAPSULE_SIDE_WIDTH_LOGICAL * s).round() as i32,
+            (DOCK_TAB_CAPSULE_SIDE_HEIGHT_LOGICAL * s).round() as i32,
+        ),
+        (_, false) => (
             (DOCK_TAB_THICKNESS_LOGICAL * s).round() as i32,
             (DOCK_TAB_VERTICAL_HEIGHT_LOGICAL * s).round() as i32,
         ),
@@ -392,8 +420,15 @@ fn sync_active_dock_edge(app: &AppHandle, edge_snap: bool, docked_edge: &str) {
     }
 }
 
+fn sync_active_view(app: &AppHandle, view: &str) {
+    if let Some(rt) = app.try_state::<FloatingRuntime>() {
+        rt.active_view_capsule
+            .store(normalize_view(view) == "capsule", Ordering::SeqCst);
+    }
+}
+
 #[cfg(any(windows, test))]
-fn active_collapsed_guard_edge(app: &AppHandle) -> Option<&'static str> {
+fn active_collapsed_guard_target(app: &AppHandle) -> Option<(&'static str, bool)> {
     let rt = app.try_state::<FloatingRuntime>()?;
     if !rt.dock_collapsed.load(Ordering::SeqCst)
         || rt.dock_animating.load(Ordering::SeqCst)
@@ -406,7 +441,7 @@ fn active_collapsed_guard_edge(app: &AppHandle) -> Option<&'static str> {
     if edge == "none" {
         None
     } else {
-        Some(edge)
+        Some((edge, rt.active_view_capsule.load(Ordering::SeqCst)))
     }
 }
 
@@ -723,6 +758,89 @@ pub fn undocked_pos(
     }
 }
 
+/// Compute the live position `(x, y, released_from_edge)` while dragging a collapsed dock handle.
+/// Within `release_px` inward on the same monitor, the handle slides smoothly along its docked edge.
+pub fn collapsed_drag_position(
+    edge: &str,
+    start_win: (i32, i32),
+    win_size: (i32, i32),
+    delta: (i32, i32),
+    same_monitor: bool,
+    work_rect: (i32, i32, i32, i32),
+    release_px: i32,
+) -> (i32, i32, bool) {
+    let (sx, sy) = start_win;
+    let (w, h) = win_size;
+    let (dx, dy) = delta;
+    let (work_left, work_top, work_right, work_bottom) = work_rect;
+    let normalized = normalize_docked_edge(edge);
+    let inward = match normalized {
+        "left" => dx,
+        "right" => -dx,
+        "top" => dy,
+        _ => i32::MAX,
+    };
+    let edge_pad = 8;
+    if same_monitor && inward <= release_px {
+        match normalized {
+            "left" | "right" => {
+                let min_y = (work_top + edge_pad).min(work_bottom - h);
+                let max_y = (work_bottom - h - edge_pad).max(min_y);
+                return (sx, (sy + dy).clamp(min_y, max_y), false);
+            }
+            "top" => {
+                let min_x = (work_left + edge_pad).min(work_right - w);
+                let max_x = (work_right - w - edge_pad).max(min_x);
+                return ((sx + dx).clamp(min_x, max_x), sy, false);
+            }
+            _ => {}
+        }
+    }
+    (sx + dx, sy + dy, true)
+}
+
+/// Derive the expanded panel anchor `(x, y)` centered on a newly positioned collapsed dock tab.
+pub fn collapsed_drag_expanded_anchor(
+    target_edge: &str,
+    tab_rect: (i32, i32, i32, i32),
+    expanded_size: (i32, i32),
+    work_rect: (i32, i32, i32, i32),
+) -> Option<(i32, i32)> {
+    let (tx, ty, tw, th) = tab_rect;
+    let (exp_w, exp_h) = expanded_size;
+    let centered_x = tx + (tw - exp_w) / 2;
+    let centered_y = ty + (th - exp_h) / 2;
+    docked_expanded_pos(target_edge, centered_x, centered_y, exp_w, exp_h, work_rect)
+}
+
+/// Derive the expanded free-floating position when a collapsed dock handle is dragged inward to undock.
+pub fn collapsed_drag_undocked_pos(
+    initial_edge: &str,
+    tab_pos: (i32, i32),
+    tab_size: (i32, i32),
+    expanded_size: (i32, i32),
+    work_rect: (i32, i32, i32, i32),
+) -> (i32, i32) {
+    let (tx, ty) = tab_pos;
+    let (tw, th) = tab_size;
+    let (exp_w, exp_h) = expanded_size;
+    let (work_left, work_top, work_right, work_bottom) = work_rect;
+    let raw_x = match normalize_docked_edge(initial_edge) {
+        "right" => tx + tw - exp_w,
+        "top" => tx + (tw - exp_w) / 2,
+        _ => tx,
+    };
+    let raw_y = match normalize_docked_edge(initial_edge) {
+        "top" => ty,
+        _ => ty + (th - exp_h) / 2,
+    };
+    let min_x = work_left + 4;
+    let max_x = (work_right - exp_w - 4).max(min_x);
+    let min_y = work_top + 4;
+    let max_y = (work_bottom - exp_h - 4).max(min_y);
+    (raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y))
+}
+
 /// Choose or preserve the horizontal anchor edge and pre-clamp Y across view switches so
 /// switching between narrow (`today` / `month-compact` / `capsule` / `focus`) and wide (`month-board`)
 /// views keeps the widget pinned to whichever screen side it occupies without drifting.
@@ -886,6 +1004,35 @@ pub fn cursor_in_dock_trigger(
                 && cx <= win_right + 2
                 && cy >= work_top - 2
                 && cy <= work_top + tab_h + 2
+        }
+        _ => false,
+    }
+}
+
+/// Returns true when the cursor is over the dedicated move-icon region of the collapsed dock tab
+/// (top segment for left/right vertical tabs, left segment for top horizontal tabs).
+/// Hovering this region must not trigger auto-expand so the user can reliably grab and drag.
+pub fn cursor_in_dock_drag_zone(
+    edge: &str,
+    cx: i32,
+    cy: i32,
+    win_rect: (i32, i32, i32, i32),
+    drag_zone_px: i32,
+) -> bool {
+    let (win_left, win_top, win_right, win_bottom) = win_rect;
+    let zone = drag_zone_px.max(16);
+    match normalize_docked_edge(edge) {
+        "left" | "right" => {
+            cx >= win_left - 2
+                && cx <= win_right + 2
+                && cy >= win_top - 2
+                && cy <= win_top + zone
+        }
+        "top" => {
+            cy >= win_top - 2
+                && cy <= win_bottom + 2
+                && cx >= win_left - 2
+                && cx <= win_left + zone
         }
         _ => false,
     }
@@ -1266,6 +1413,7 @@ pub fn read_state(app: &AppHandle) -> FloatingStateDto {
         docked_edge = "none".to_string();
     }
     sync_active_dock_edge(app, edge_snap, &docked_edge);
+    sync_active_view(app, &view);
 
     if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
         if let Ok(is_vis) = win.is_visible() {
@@ -1430,7 +1578,11 @@ fn recover_floating_surface_and_dock(app: &AppHandle, reason: &'static str) {
             get_window_rect(&win),
             monitor_work_rect_for_window(&win, &state.docked_edge),
         ) {
-            let tab_size = dock_tab_size_px(&state.docked_edge, win.scale_factor().unwrap_or(1.0));
+            let tab_size = dock_tab_size_for_view_px(
+                &state.docked_edge,
+                &state.view,
+                win.scale_factor().unwrap_or(1.0),
+            );
             if let Some((tx, ty, tw, th)) =
                 collapsed_dock_reposition_target(&state.docked_edge, win_rect, work_rect, tab_size)
             {
@@ -1792,7 +1944,7 @@ fn trigger_dock_collapse(app: &AppHandle, collapse: bool, duration_ms: u64) {
         return;
     };
     let scale = win.scale_factor().unwrap_or(1.0);
-    let tab_size = dock_tab_size_px(edge, scale);
+    let tab_size = dock_tab_size_for_view_px(edge, &state.view, scale);
 
     let target_rect = if collapse {
         if !state.dock_collapsed {
@@ -1884,7 +2036,7 @@ fn dock_watch_tick(
     };
 
     let scale = win.scale_factor().unwrap_or(1.0);
-    let tab_size = dock_tab_size_px(&state.docked_edge, scale);
+    let tab_size = dock_tab_size_for_view_px(&state.docked_edge, &state.view, scale);
     let animating = rt.dock_animating.load(Ordering::Relaxed);
     let collapsed = rt.dock_collapsed.load(Ordering::Relaxed);
 
@@ -1909,13 +2061,23 @@ fn dock_watch_tick(
     }
 
     let safe_pad = (10.0 * scale).round() as i32;
+    let drag_zone_px =
+        ((DOCK_DRAG_ZONE_LOGICAL + DOCK_DRAG_ZONE_BORDER_PAD_LOGICAL) * scale).round() as i32;
+    let in_drag_zone = collapsed
+        && !state.locked
+        && cursor_in_dock_drag_zone(&state.docked_edge, cx, cy, win_rect, drag_zone_px);
+    let in_trigger =
+        cursor_in_dock_trigger(&state.docked_edge, cx, cy, win_rect, work_rect, tab_size)
+            && !in_drag_zone;
     let expand_suppressed = if collapsed {
         let in_cooldown = now < rt.dock_wake_suppress_until_ms.load(Ordering::Relaxed);
-        rt.wake_cursor_guard
+        let wake_suppressed = rt
+            .wake_cursor_guard
             .lock()
             .ok()
             .map(|mut g| should_suppress_expand_after_wake(&mut g, (cx, cy), in_cooldown))
-            .unwrap_or(false)
+            .unwrap_or(false);
+        wake_suppressed || (in_trigger && is_primary_mouse_button_down())
     } else {
         false
     };
@@ -1925,7 +2087,7 @@ fn dock_watch_tick(
         held: rt.dock_hold.load(Ordering::Relaxed),
         in_grace: now < rt.dock_grace_until_ms.load(Ordering::Relaxed),
         in_safe_zone: cursor_in_expanded_safe_zone(cx, cy, win_rect, safe_pad),
-        in_trigger: cursor_in_dock_trigger(&state.docked_edge, cx, cy, win_rect, work_rect, tab_size),
+        in_trigger,
         expand_suppressed,
     };
     let (action, reason) = dock_watch_step(input, timers, DOCK_WATCH_TICK_MS, DOCK_LEAVE_COLLAPSE_MS);
@@ -2179,6 +2341,7 @@ pub fn set_view(app: &AppHandle, view: &str) -> Result<FloatingStateDto, String>
         write_setting(app, KEY_LAST_EXPANDED_VIEW, normalized)?;
     }
     write_setting(app, KEY_VIEW, normalized)?;
+    sync_active_view(app, normalized);
     let runtime = app.state::<FloatingRuntime>();
     let closed_panel = prev.view != normalized && runtime.close_panel(&prev.view);
     if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
@@ -2506,6 +2669,7 @@ fn open_from_shortcut(app: &AppHandle, state: &FloatingStateDto) {
         resize_preserving_anchor(app, &win, &state.view, true);
     } else if state.view == "month-board" {
         let _ = write_setting(app, KEY_VIEW, "today");
+        sync_active_view(app, "today");
         resize_preserving_anchor(app, &win, "today", false);
     } else if was_collapsed {
         set_dock_grace(app, 1200);
@@ -2635,11 +2799,17 @@ pub fn begin_drag(app: &AppHandle) -> Result<(), String> {
     clear_view_anchor(app);
     clear_wake_expand_suppression(app);
     let runtime = app.state::<FloatingRuntime>();
-    runtime.dock_collapsed.store(false, Ordering::SeqCst);
+    let from_collapsed = runtime.dock_collapsed.load(Ordering::SeqCst);
+    let initial_dock_edge = normalize_docked_edge(&state.docked_edge);
+    if !from_collapsed {
+        runtime.dock_collapsed.store(false, Ordering::SeqCst);
+    }
 
     let pos = win.outer_position().map_err(|e| e.to_string())?;
     let size = win.outer_size().map_err(|e| e.to_string())?;
     let scale = win.scale_factor().unwrap_or(1.0);
+    let start_work_rect = monitor_work_rect_for_window(&win, initial_dock_edge)
+        .unwrap_or_else(|| monitor_work_rect(cx, cy));
     if let Ok(mut guard) = runtime.drag_session.lock() {
         *guard = Some(DragSession {
             start_cursor_x: cx,
@@ -2650,6 +2820,9 @@ pub fn begin_drag(app: &AppHandle) -> Result<(), String> {
             win_h_phys: size.height as i32,
             scale,
             edge_snap: state.edge_snap,
+            from_collapsed,
+            initial_dock_edge,
+            start_work_rect,
         });
         runtime.drag_active.store(true, Ordering::SeqCst);
     }
@@ -2668,8 +2841,36 @@ pub fn update_drag(app: &AppHandle) -> Result<String, String> {
     let Some((cx, cy)) = get_cursor_pos() else {
         return Ok("none".to_string());
     };
-    let next_x = session.start_win_x + (cx - session.start_cursor_x);
-    let next_y = session.start_win_y + (cy - session.start_cursor_y);
+    let dx = cx - session.start_cursor_x;
+    let dy = cy - session.start_cursor_y;
+
+    if session.from_collapsed {
+        let (mon_rect, work_rect) = monitor_rect_and_work(cx, cy);
+        let same_monitor = work_rect == session.start_work_rect;
+        let release_px = (DOCK_COLLAPSED_RELEASE_LOGICAL * session.scale).round() as i32;
+        let (next_x, next_y, released) = collapsed_drag_position(
+            session.initial_dock_edge,
+            (session.start_win_x, session.start_win_y),
+            (session.win_w_phys, session.win_h_phys),
+            (dx, dy),
+            same_monitor,
+            work_rect,
+            release_px,
+        );
+        move_window_direct(&win, next_x, next_y);
+        if !released || !session.edge_snap {
+            return Ok("none".to_string());
+        }
+        let mid_x = next_x + session.win_w_phys / 2;
+        let mid_y = next_y + session.win_h_phys / 2;
+        let can_snap = can_snap_outer_edges(mon_rect, mid_x, mid_y);
+        let threshold = (DOCK_SNAP_THRESHOLD_LOGICAL * session.scale).round() as i32;
+        let preview = detect_snap_edge(next_x, next_y, session.win_w_phys, work_rect, can_snap, threshold);
+        return Ok(preview.to_string());
+    }
+
+    let next_x = session.start_win_x + dx;
+    let next_y = session.start_win_y + dy;
     move_window_direct(&win, next_x, next_y);
 
     if !session.edge_snap {
@@ -2697,9 +2898,98 @@ pub fn end_drag(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     };
     if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
-        if read_state(app).layer == "top" {
+        let state = read_state(app);
+        if state.layer == "top" {
             verify_and_restore_topmost(&win);
         }
+        if session.from_collapsed {
+            let (cx, cy) = get_cursor_pos().unwrap_or((session.start_cursor_x, session.start_cursor_y));
+            let dx = cx - session.start_cursor_x;
+            let dy = cy - session.start_cursor_y;
+            let min_move = (3.0 * session.scale).round() as i32;
+            if dx.abs().max(dy.abs()) <= min_move {
+                return Ok(());
+            }
+            let (mon_rect, work_rect) = monitor_rect_and_work(cx, cy);
+            let same_monitor = work_rect == session.start_work_rect;
+            let release_px = (DOCK_COLLAPSED_RELEASE_LOGICAL * session.scale).round() as i32;
+            let (cur_x, cur_y, released) = collapsed_drag_position(
+                session.initial_dock_edge,
+                (session.start_win_x, session.start_win_y),
+                (session.win_w_phys, session.win_h_phys),
+                (dx, dy),
+                same_monitor,
+                work_rect,
+                release_px,
+            );
+            let scale = win.scale_factor().unwrap_or(session.scale).max(1.0);
+            let target_edge = if !released {
+                session.initial_dock_edge
+            } else if session.edge_snap {
+                let can_snap = can_snap_outer_edges(
+                    mon_rect,
+                    cur_x + session.win_w_phys / 2,
+                    cur_y + session.win_h_phys / 2,
+                );
+                let threshold = (DOCK_SNAP_THRESHOLD_LOGICAL * scale).round() as i32;
+                detect_snap_edge(cur_x, cur_y, session.win_w_phys, work_rect, can_snap, threshold)
+            } else {
+                "none"
+            };
+            let (exp_w_log, exp_h_log) = logical_size_for_view(app, &state.view, false);
+            let exp_w = (exp_w_log * scale).round() as i32;
+            let exp_h = (exp_h_log * scale).round() as i32;
+
+            if target_edge != "none" {
+                let tab_size = dock_tab_size_for_view_px(target_edge, &state.view, scale);
+                let anchor_rect = (
+                    cur_x,
+                    cur_y,
+                    cur_x + session.win_w_phys,
+                    cur_y + session.win_h_phys,
+                );
+                if let Some((tx, ty, tw, th)) =
+                    docked_collapsed_rect(target_edge, anchor_rect, work_rect, tab_size)
+                {
+                    let (exp_x, exp_y) = collapsed_drag_expanded_anchor(
+                        target_edge,
+                        (tx, ty, tw, th),
+                        (exp_w, exp_h),
+                        work_rect,
+                    )
+                    .unwrap_or((work_rect.0, work_rect.1));
+                    let _ = write_setting(app, KEY_DOCKED_EDGE, target_edge);
+                    sync_active_dock_edge(app, true, target_edge);
+                    remember_expanded_rect(app, (exp_x, exp_y, exp_x + exp_w, exp_y + exp_h));
+                    save_window_position(app, exp_x, exp_y);
+                    runtime.dock_collapsed.store(true, Ordering::SeqCst);
+                    let _ = set_window_rect_sync(&win, tx, ty, tw, th);
+                    arm_wake_expand_suppression(app);
+                    ensure_dock_watcher(app);
+                    emit_floating_state(app);
+                    refresh_floating_window_surface(app, &win);
+                }
+            } else {
+                let _ = write_setting(app, KEY_DOCKED_EDGE, "");
+                sync_active_dock_edge(app, false, "none");
+                clear_remembered_expanded_rect(app);
+                runtime.dock_collapsed.store(false, Ordering::SeqCst);
+                let (ux, uy) = collapsed_drag_undocked_pos(
+                    session.initial_dock_edge,
+                    (cur_x, cur_y),
+                    (session.win_w_phys, session.win_h_phys),
+                    (exp_w, exp_h),
+                    work_rect,
+                );
+                let _ = set_window_rect_sync(&win, ux, uy, exp_w, exp_h);
+                save_window_position(app, ux, uy);
+                emit_floating_state(app);
+                refresh_floating_window_surface(app, &win);
+            }
+            crate::pomodoro_window::sync_sidebar_avoidance(app);
+            return Ok(());
+        }
+
         if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
             let w = size.width as i32;
             let h = size.height as i32;
@@ -3227,28 +3517,29 @@ mod win_impl {
     };
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+        GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+        MOD_SHIFT, MOD_WIN, VK_LBUTTON, VK_RBUTTON,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, FindWindowW, FlashWindowEx, GetCursorPos, GetForegroundWindow, GetMessageW,
-        GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-        IsChild, IsIconic, IsWindow, IsWindowVisible, PeekMessageW, PostQuitMessage,
-        PostThreadMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-        DEVICE_NOTIFY_WINDOW_HANDLE, FLASHWINFO, FLASHW_TRAY, GWL_EXSTYLE,
-        GWLP_HWNDPARENT, GWLP_WNDPROC, GW_OWNER, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP,
-        HWND_TOPMOST, MSG, PBT_APMRESUMEAUTOMATIC,
-        PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE, PM_NOREMOVE, PM_REMOVE, SPI_SETWORKAREA,
-        SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SWP_SHOWWINDOW, WINDOWPOS, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY,
-        WM_NCDESTROY, WM_POWERBROADCAST, WM_QUIT, WM_SETTINGCHANGE, WM_USER,
-        WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
+        GetShellWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
+        GetWindowThreadProcessId, IsChild, IsIconic, IsWindow, IsWindowVisible, PeekMessageW,
+        PostQuitMessage, PostThreadMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+        DEVICE_NOTIFY_WINDOW_HANDLE, FLASHWINFO, FLASHW_TRAY, GWL_EXSTYLE, GWLP_HWNDPARENT,
+        GWLP_WNDPROC, GW_OWNER, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, MSG,
+        PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE, PM_NOREMOVE,
+        PM_REMOVE, SM_SWAPBUTTON, SPI_SETWORKAREA, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_APP,
+        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_NCDESTROY, WM_POWERBROADCAST, WM_QUIT,
+        WM_SETTINGCHANGE, WM_USER, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
     };
 
     use super::{
-        acrylic_tint_and_alpha, active_collapsed_guard_edge, collapsed_dock_reposition_target,
-        dock_debug_log, dock_tab_size_px, enforce_collapsed_window_pos, handle_display_power_off,
-        has_topmost_ex_style, normalize_resolved_theme, schedule_display_recovery,
-        select_outer_dock_work_rect, trigger_quick_capture, ParsedShortcut,
+        acrylic_tint_and_alpha, active_collapsed_guard_target, collapsed_dock_reposition_target,
+        dock_debug_log, dock_tab_size_for_capsule_px, enforce_collapsed_window_pos,
+        handle_display_power_off, has_topmost_ex_style, normalize_resolved_theme,
+        schedule_display_recovery, select_outer_dock_work_rect, trigger_quick_capture,
+        ParsedShortcut,
     };
 
     const BINDING_IDS: [i32; 2] = [0x4457, 0x4458];
@@ -3392,7 +3683,7 @@ mod win_impl {
         if IsWindowVisible(hwnd) == 0 {
             return;
         }
-        let Some(edge) = active_collapsed_guard_edge(app) else {
+        let Some((edge, is_capsule)) = active_collapsed_guard_target(app) else {
             return;
         };
         if REENTRANT_REALIGN.swap(true, Ordering::SeqCst) {
@@ -3410,7 +3701,7 @@ mod win_impl {
             return;
         };
         let scale = get_window_dpi_scale(hwnd, dpi_override);
-        let tab_size = dock_tab_size_px(edge, scale);
+        let tab_size = dock_tab_size_for_capsule_px(edge, is_capsule, scale);
         if let Some((tx, ty, tw, th)) =
             collapsed_dock_reposition_target(edge, cur_rect, work_rect, tab_size)
         {
@@ -3461,11 +3752,14 @@ mod win_impl {
                     && (IsWindowVisible(hwnd) != 0 || (pos.flags & SWP_SHOWWINDOW) != 0)
                 {
                     if let Some(app) = current_subclassed_app() {
-                        if let Some(edge) = active_collapsed_guard_edge(&app) {
+                        if let Some((edge, is_capsule)) = active_collapsed_guard_target(&app) {
                             if let Some(cur_rect) = get_hwnd_rect(hwnd) {
                                 let monitors = enum_monitors();
-                                let tab_size =
-                                    dock_tab_size_px(edge, get_window_dpi_scale(hwnd, None));
+                                let tab_size = dock_tab_size_for_capsule_px(
+                                    edge,
+                                    is_capsule,
+                                    get_window_dpi_scale(hwnd, None),
+                                );
                                 if let Some(decision) = enforce_collapsed_window_pos(
                                     edge,
                                     cur_rect,
@@ -3876,11 +4170,11 @@ mod win_impl {
 
     pub fn raise_window_no_activate(win: &WebviewWindow, always_on_top: bool) {
         let Ok(raw_hwnd) = win.hwnd() else { return };
-        let hwnd = raw_hwnd.0 as HWND;
-        let insert_after = if always_on_top { HWND_TOPMOST } else { HWND_TOP };
-        unsafe {
+        let hwnd_raw = raw_hwnd.0 as isize;
+        let do_raise = move || unsafe {
+            let insert_after = if always_on_top { HWND_TOPMOST } else { HWND_TOP };
             SetWindowPos(
-                hwnd,
+                hwnd_raw as HWND,
                 insert_after,
                 0,
                 0,
@@ -3888,6 +4182,22 @@ mod win_impl {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
+        };
+        let win_tid = unsafe { GetWindowThreadProcessId(hwnd_raw as HWND, std::ptr::null_mut()) };
+        let cur_tid = unsafe { GetCurrentThreadId() };
+        if win_tid != 0 && win_tid == cur_tid {
+            do_raise();
+            return;
+        }
+        let (tx, rx) = mpsc::sync_channel::<()>(1);
+        if win
+            .run_on_main_thread(move || {
+                do_raise();
+                let _ = tx.send(());
+            })
+            .is_ok()
+        {
+            let _ = rx.recv_timeout(std::time::Duration::from_millis(300));
         }
     }
 
@@ -4008,6 +4318,17 @@ mod win_impl {
             Some((pt.x, pt.y))
         } else {
             None
+        }
+    }
+
+    pub fn is_primary_mouse_button_down() -> bool {
+        unsafe {
+            let vk = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+                VK_RBUTTON
+            } else {
+                VK_LBUTTON
+            };
+            (GetAsyncKeyState(i32::from(vk)) as u16 & 0x8000) != 0
         }
     }
 
@@ -4756,6 +5077,9 @@ mod win_impl {
     pub fn get_cursor_pos() -> Option<(i32, i32)> {
         None
     }
+    pub fn is_primary_mouse_button_down() -> bool {
+        false
+    }
     pub fn get_window_rect(_win: &WebviewWindow) -> Option<(i32, i32, i32, i32)> {
         None
     }
@@ -4796,10 +5120,10 @@ mod win_impl {
 use win_impl::{
     apply_layer_to_window, apply_main_window_chrome, apply_native_backdrop, can_snap_outer_edges,
     capture_previous_foreground, clamp_to_monitor_work_area, enum_monitors, flash_window_taskbar,
-    force_window_repaint,
-    get_cursor_pos, get_window_rect, install_floating_window_hooks, is_point_on_any_monitor,
-    lift_for_quick_capture, monitor_rect_and_work, monitor_work_rect, move_window_direct,
-    move_window_hwnd_async, move_window_hwnd_sync, raise_window_no_activate, read_system_prefers_dark,
+    force_window_repaint, get_cursor_pos, get_window_rect, install_floating_window_hooks,
+    is_point_on_any_monitor, is_primary_mouse_button_down, lift_for_quick_capture,
+    monitor_rect_and_work, monitor_work_rect, move_window_direct, move_window_hwnd_async,
+    move_window_hwnd_sync, raise_window_no_activate, read_system_prefers_dark,
     release_floating_focus, restore_desktop_layer_after_quick, set_window_rect_direct,
     set_window_rect_sync, show_window_no_activate, verify_and_restore_topmost, window_hwnd_raw,
 };
@@ -4814,6 +5138,14 @@ pub(crate) fn win_move_direct(win: &WebviewWindow, x: i32, y: i32) {
 
 pub(crate) fn win_set_rect_direct(win: &WebviewWindow, x: i32, y: i32, w: i32, h: i32) {
     set_window_rect_direct(win, x, y, w, h);
+}
+
+pub(crate) fn win_set_rect_sync(win: &WebviewWindow, x: i32, y: i32, w: i32, h: i32) -> bool {
+    set_window_rect_sync(win, x, y, w, h)
+}
+
+pub(crate) fn win_force_repaint(win: &WebviewWindow) {
+    force_window_repaint(win);
 }
 
 pub(crate) fn win_monitor_work_rect(x: i32, y: i32) -> (i32, i32, i32, i32) {
@@ -5096,7 +5428,7 @@ mod tests {
         let v_tab = dock_tab_size_px("right", 1.0);
         let h_tab = dock_tab_size_px("top", 1.0);
         assert_eq!(v_tab, (26, 132));
-        assert_eq!(h_tab, (144, 26));
+        assert_eq!(h_tab, (156, 26));
         // Expanded 332x480 at y=120..600 -> centered 132px tab starts at 120 + (480 - 132)/2 = 294
         assert_eq!(
             docked_collapsed_rect("left", (0, 120, 332, 600), work, v_tab),
@@ -5106,14 +5438,37 @@ mod tests {
             docked_collapsed_rect("right", (1588, 120, 1920, 600), work, v_tab),
             Some((1894, 294, 26, 132))
         );
-        // Expanded 332x480 at x=400..732 -> centered 144px tab starts at 400 + (332 - 144)/2 = 494
+        // Expanded 332x480 at x=400..732 -> centered 156px tab starts at 400 + (332 - 156)/2 = 488
         assert_eq!(
             docked_collapsed_rect("top", (400, 0, 732, 480), work, h_tab),
-            Some((494, 0, 144, 26))
+            Some((488, 0, 156, 26))
         );
         assert_eq!(
             docked_collapsed_rect("none", (400, 120, 732, 600), work, v_tab),
             None
+        );
+
+        // Capsule mode keeps a compact 32x64 side cap (24px drag icon + 40px expand) and 156x26 top bar
+        let cap_side = dock_tab_size_for_view_px("right", "capsule", 1.0);
+        let cap_top = dock_tab_size_for_view_px("top", "capsule", 1.0);
+        assert_eq!(cap_side, (32, 64));
+        assert_eq!(cap_top, (156, 26));
+        assert_eq!(dock_tab_size_for_view_px("left", "capsule", 1.5), (48, 96));
+        assert_eq!(dock_tab_size_for_view_px("top", "capsule", 1.5), (234, 39));
+        assert_eq!(dock_tab_size_for_view_px("right", "today", 1.0), (26, 132));
+        // Expanded capsule 364x46 at y=240..286 -> centered 64px side cap starts at 240 + (46 - 64)/2 = 231
+        assert_eq!(
+            docked_collapsed_rect("left", (0, 240, 364, 286), work, cap_side),
+            Some((0, 231, 32, 64))
+        );
+        assert_eq!(
+            docked_collapsed_rect("right", (1556, 240, 1920, 286), work, cap_side),
+            Some((1888, 231, 32, 64))
+        );
+        // Expanded capsule 364x46 at x=400..764 -> centered 156px top bar starts at 400 + (364 - 156)/2 = 504
+        assert_eq!(
+            docked_collapsed_rect("top", (400, 0, 764, 46), work, cap_top),
+            Some((504, 0, 156, 26))
         );
 
         // Undock steps clear of the 24px snap zone without altering Y/X axis
@@ -5121,6 +5476,61 @@ mod tests {
         assert_eq!(undocked_pos("right", 1588, 120, 332, 480, work, 32), Some((1556, 120)));
         assert_eq!(undocked_pos("top", 400, 0, 332, 480, work, 32), Some((400, 32)));
         assert_eq!(undocked_pos("none", 400, 120, 332, 480, work, 32), None);
+    }
+
+    #[test]
+    fn collapsed_handle_drag_slides_along_edge_and_releases_inward() {
+        let work = (0, 0, 1920, 1040);
+        // Right side capsule endcap slides vertically while horizontal jitter stays within 48px
+        assert_eq!(
+            collapsed_drag_position("right", (1888, 240), (32, 46), (-20, 120), true, work, 48),
+            (1888, 360, false)
+        );
+        // Clamps to top/bottom work bounds with 8px margin
+        assert_eq!(
+            collapsed_drag_position("right", (1888, 240), (32, 46), (-10, -500), true, work, 48),
+            (1888, 8, false)
+        );
+        assert_eq!(
+            collapsed_drag_position("left", (0, 240), (32, 46), (12, 950), true, work, 48),
+            (0, 986, false)
+        );
+        // Dragging inward past 48px releases from the docked edge
+        assert_eq!(
+            collapsed_drag_position("right", (1888, 240), (32, 46), (-80, 40), true, work, 48),
+            (1808, 280, true)
+        );
+        assert_eq!(
+            collapsed_drag_position("left", (0, 240), (32, 46), (72, 30), true, work, 48),
+            (72, 270, true)
+        );
+        // Top handle slides horizontally within 48px and releases downward past 48px
+        assert_eq!(
+            collapsed_drag_position("top", (514, 0), (136, 26), (100, 24), true, work, 48),
+            (614, 0, false)
+        );
+        assert_eq!(
+            collapsed_drag_position("top", (514, 0), (136, 26), (20, 72), true, work, 48),
+            (534, 72, true)
+        );
+        // Expanded anchor for same-height capsule preserves exact Y; large panel centers on tab
+        assert_eq!(
+            collapsed_drag_expanded_anchor("right", (1888, 360, 32, 46), (364, 46), work),
+            Some((1556, 360))
+        );
+        assert_eq!(
+            collapsed_drag_expanded_anchor("left", (0, 300, 26, 132), (364, 480), work),
+            Some((0, 126))
+        );
+        // Undocking from right aligns right edge of expanded panel; from left aligns left edge
+        assert_eq!(
+            collapsed_drag_undocked_pos("right", (1700, 300), (32, 46), (364, 46), work),
+            (1368, 300)
+        );
+        assert_eq!(
+            collapsed_drag_undocked_pos("left", (120, 300), (32, 46), (364, 46), work),
+            (120, 300)
+        );
     }
 
     #[test]
@@ -5461,6 +5871,55 @@ mod tests {
             }
         }
         assert!(triggered);
+    }
+
+    #[test]
+    fn dock_watcher_expands_at_90ms_and_excludes_move_icon_zone() {
+        let mut timers = DockWatchTimers::default();
+        let hover_input = DockWatchInput {
+            animating: false,
+            collapsed: true,
+            held: false,
+            in_grace: false,
+            in_safe_zone: false,
+            in_trigger: true,
+            expand_suppressed: false,
+        };
+
+        // 1st tick (45ms < 90ms): still waiting
+        let (act, reason) = dock_watch_step(
+            hover_input,
+            &mut timers,
+            DOCK_WATCH_TICK_MS,
+            DOCK_LEAVE_COLLAPSE_MS,
+        );
+        assert_eq!(act, DockWatchAction::None);
+        assert_eq!(reason, "hovering-edge");
+        assert_eq!(timers.hover_ms, 45);
+
+        // 2nd tick reaches 90ms and expands promptly
+        let (act, reason) = dock_watch_step(
+            hover_input,
+            &mut timers,
+            DOCK_WATCH_TICK_MS,
+            DOCK_LEAVE_COLLAPSE_MS,
+        );
+        assert_eq!(act, DockWatchAction::Expand);
+        assert_eq!(reason, "hover-expand");
+        assert_eq!(timers.hover_ms, 0);
+
+        // Dedicated move-icon zone (top 26px of side tabs, left 26px of top tab) is excluded from hover-expand
+        let right_tab = (1894, 294, 1920, 426);
+        assert!(cursor_in_dock_drag_zone("right", 1908, 304, right_tab, 26));
+        assert!(!cursor_in_dock_drag_zone("right", 1908, 330, right_tab, 26));
+
+        let left_tab = (0, 294, 26, 426);
+        assert!(cursor_in_dock_drag_zone("left", 12, 310, left_tab, 26));
+        assert!(!cursor_in_dock_drag_zone("left", 12, 340, left_tab, 26));
+
+        let top_tab = (488, 0, 644, 26);
+        assert!(cursor_in_dock_drag_zone("top", 500, 12, top_tab, 26));
+        assert!(!cursor_in_dock_drag_zone("top", 540, 12, top_tab, 26));
     }
 
     #[test]

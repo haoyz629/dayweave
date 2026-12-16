@@ -40,7 +40,8 @@ import type {
   WorkspaceSnapshot,
 } from "./types/dayweave";
 import { DEFAULT_FLOATING_STATE } from "./types/dayweave";
-import { isStatutoryWorkday, parseDateParts, shiftDate, todayDateStr, weekdayNumMon1 } from "./utils/dateUtils";
+import { isStatutoryWorkday, parseDateParts, shiftDate, todayDateStr } from "./utils/dateUtils";
+import { normalizeRecurringInterval, ruleOccursOn } from "./utils/recurring";
 
 export function isDesktopRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -355,6 +356,7 @@ function createInitialDevStore(): DevStore {
         tagId: "work",
         priority: "P2",
         frequency: "weekdays",
+        interval: 1,
         weekdays: [1, 2, 3, 4, 5],
         monthDay: null,
         mode: "timeline",
@@ -363,6 +365,7 @@ function createInitialDevStore(): DevStore {
         startsOn: shiftDate(today, -14),
         endsOn: null,
         active: true,
+        subtasks: [],
         createdAt: nowIso,
         updatedAt: nowIso,
       },
@@ -373,6 +376,7 @@ function createInitialDevStore(): DevStore {
         tagId: "study",
         priority: "",
         frequency: "weekly",
+        interval: 1,
         weekdays: [5],
         monthDay: null,
         mode: "timeline",
@@ -381,6 +385,10 @@ function createInitialDevStore(): DevStore {
         startsOn: shiftDate(today, -14),
         endsOn: null,
         active: true,
+        subtasks: [
+          { id: "rs-demo-1", text: "复盘本周 P1 完成情况" },
+          { id: "rs-demo-2", text: "清理草稿箱与待安排池" },
+        ],
         createdAt: nowIso,
         updatedAt: nowIso,
       },
@@ -418,42 +426,46 @@ function writeDevStore(store: DevStore) {
   window.localStorage.setItem(DEV_STORE_KEY, JSON.stringify(store));
 }
 
+function normalizeDevRule(rule: RecurringRule): RecurringRule {
+  return {
+    ...rule,
+    interval: normalizeRecurringInterval(rule.frequency, rule.interval),
+    subtasks: Array.isArray(rule.subtasks) ? rule.subtasks : [],
+  };
+}
+
 function devRuleOccursOn(rule: RecurringRule, dateStr: string): boolean {
-  if (!rule.active) return false;
-  if (dateStr < rule.startsOn) return false;
-  if (rule.endsOn && dateStr > rule.endsOn) return false;
-  if (rule.frequency === "daily") return true;
-  if (rule.frequency === "weekdays") return isStatutoryWorkday(dateStr);
-  if (rule.frequency === "weekly") return rule.weekdays.includes(weekdayNumMon1(dateStr));
-  if (rule.frequency === "monthly") {
-    const p = parseDateParts(dateStr);
-    const maxDay = new Date(Date.UTC(p.year, p.month, 0)).getUTCDate();
-    const target = Math.min(rule.monthDay ?? parseDateParts(rule.startsOn).day, maxDay);
-    return p.day === target;
-  }
-  return false;
+  return ruleOccursOn(normalizeDevRule(rule), dateStr, isStatutoryWorkday);
 }
 
 function devOccurrenceFromRule(rule: RecurringRule, date: string): RecurringOccurrence {
+  const norm = normalizeDevRule(rule);
   return {
-    id: `ro:${rule.id}:${date}`,
-    ruleId: rule.id,
+    id: `ro:${norm.id}:${date}`,
+    ruleId: norm.id,
     occurrenceDate: date,
-    title: rule.title,
-    note: rule.note,
-    tagId: rule.tagId,
-    priority: rule.priority,
-    mode: rule.mode,
-    startMin: rule.startMin,
-    duration: rule.duration,
+    title: norm.title,
+    note: norm.note,
+    tagId: norm.tagId,
+    priority: norm.priority,
+    mode: norm.mode,
+    startMin: norm.startMin,
+    duration: norm.duration,
     done: false,
     skipped: false,
+    subtasks: norm.subtasks.map((sub) => ({
+      id: sub.id,
+      text: sub.text,
+      done: false,
+      completedAt: null,
+    })),
   };
 }
 
 function resolveDevOccurrence(record: DevOccurrenceRecord): RecurringOccurrence {
   return {
     ...record.occurrence,
+    subtasks: Array.isArray(record.occurrence.subtasks) ? record.occurrence.subtasks : [],
     startMin: record.overrideStartMin ?? record.occurrence.startMin,
     duration: record.overrideDuration ?? record.occurrence.duration,
   };
@@ -485,8 +497,8 @@ export async function getWorkspaceSnapshot(): Promise<WorkspaceSnapshot> {
     tasks: s.tasks,
     trash: s.trash,
     drafts: s.drafts,
-    recurringRules: s.recurringRules,
-    archivedRecurringRules: s.archivedRecurringRules ?? [],
+    recurringRules: s.recurringRules.map(normalizeDevRule),
+    archivedRecurringRules: (s.archivedRecurringRules ?? []).map(normalizeDevRule),
     settings: s.settings,
   };
 }
@@ -719,8 +731,13 @@ export async function createRecurringRule(input: RecurringRuleInput): Promise<Re
   if (isDesktopRuntime()) return invokeDesktop<RecurringRule>("create_recurring_rule", { input });
   const s = readDevStore();
   const now = new Date().toISOString();
+  const subtasks = (input.subtasks ?? [])
+    .map((sub, i) => ({ id: sub.id?.trim() || `rs-${Date.now()}-${i}`, text: sub.text.trim() }))
+    .filter((sub) => sub.text.length > 0);
   const rule: RecurringRule = {
     ...input,
+    interval: normalizeRecurringInterval(input.frequency, input.interval),
+    subtasks,
     id: `r-${Date.now()}`,
     createdAt: now,
     updatedAt: now,
@@ -735,7 +752,16 @@ export async function updateRecurringRule(ruleId: string, input: RecurringRuleIn
   const s = readDevStore();
   const idx = s.recurringRules.findIndex((r) => r.id === ruleId);
   if (idx === -1) throw new Error("找不到指定重复规则");
-  const updated: RecurringRule = { ...s.recurringRules[idx], ...input, updatedAt: new Date().toISOString() };
+  const subtasks = (input.subtasks ?? [])
+    .map((sub, i) => ({ id: sub.id?.trim() || `rs-${Date.now()}-${i}`, text: sub.text.trim() }))
+    .filter((sub) => sub.text.length > 0);
+  const updated: RecurringRule = {
+    ...s.recurringRules[idx],
+    ...input,
+    interval: normalizeRecurringInterval(input.frequency, input.interval),
+    subtasks,
+    updatedAt: new Date().toISOString(),
+  };
   s.recurringRules[idx] = updated;
   writeDevStore(s);
   return updated;
@@ -828,8 +854,59 @@ export async function setRecurringOccurrenceState(input: RecurringOccurrenceStat
   if (input.overrideStartMin !== undefined) record.overrideStartMin = input.overrideStartMin;
   if (input.overrideDuration !== undefined) record.overrideDuration = input.overrideDuration;
   const hasOverrides = record.overrideStartMin !== null || record.overrideDuration !== null;
+  const hasSubtaskProgress = (record.occurrence.subtasks ?? []).some((sub) => sub.done);
   const ruleIsActive = s.recurringRules.some((r) => r.id === input.ruleId && r.active);
-  if (!record.occurrence.done && !record.occurrence.skipped && (!hasOverrides || !ruleIsActive)) {
+  if (
+    !record.occurrence.done &&
+    !record.occurrence.skipped &&
+    (!hasOverrides || !ruleIsActive) &&
+    (!hasSubtaskProgress || !ruleIsActive)
+  ) {
+    delete s.occurrenceRecords[key];
+  } else {
+    s.occurrenceRecords[key] = record;
+  }
+  writeDevStore(s);
+  return resolveDevOccurrence(record);
+}
+
+export async function setRecurringOccurrenceSubtaskDone(
+  ruleId: string,
+  occurrenceDate: string,
+  subtaskId: string,
+  done: boolean,
+): Promise<RecurringOccurrence> {
+  if (isDesktopRuntime()) {
+    return invokeDesktop<RecurringOccurrence>("set_recurring_occurrence_subtask_done", {
+      ruleId,
+      occurrenceDate,
+      subtaskId,
+      done,
+    });
+  }
+  const s = readDevStore();
+  const key = `ro:${ruleId}:${occurrenceDate}`;
+  let record = s.occurrenceRecords[key];
+  if (!record) {
+    const rule = s.recurringRules.find((r) => r.id === ruleId && devRuleOccursOn(r, occurrenceDate));
+    if (!rule) throw new Error("指定日期没有可记录的重复事项");
+    record = { occurrence: devOccurrenceFromRule(rule, occurrenceDate), overrideStartMin: null, overrideDuration: null };
+  }
+  const subs = record.occurrence.subtasks ?? [];
+  const sub = subs.find((item) => item.id === subtaskId);
+  if (!sub) throw new Error("该重复事项中找不到指定子任务");
+  if (sub.done === done) return resolveDevOccurrence(record);
+  sub.done = done;
+  sub.completedAt = done ? new Date().toISOString() : null;
+  const hasOverrides = record.overrideStartMin !== null || record.overrideDuration !== null;
+  const hasSubtaskProgress = subs.some((item) => item.done);
+  const ruleIsActive = s.recurringRules.some((r) => r.id === ruleId && r.active);
+  if (
+    !record.occurrence.done &&
+    !record.occurrence.skipped &&
+    (!hasOverrides || !ruleIsActive) &&
+    (!hasSubtaskProgress || !ruleIsActive)
+  ) {
     delete s.occurrenceRecords[key];
   } else {
     s.occurrenceRecords[key] = record;
@@ -906,12 +983,13 @@ export async function rescheduleRecurringOccurrence(
   });
   for (const k of futureKeys) {
     const rec = s.occurrenceRecords[k];
-    if (!rec.occurrence.done && !rec.occurrence.skipped) {
+    const hasSubtaskProgress = (rec.occurrence.subtasks ?? []).some((sub) => sub.done);
+    if (!rec.occurrence.done && !rec.occurrence.skipped && !hasSubtaskProgress) {
       delete s.occurrenceRecords[k];
-    } else if (rec.occurrence.done) {
+    } else if (rec.occurrence.done || (!rec.occurrence.skipped && hasSubtaskProgress)) {
       rec.overrideStartMin = null;
       rec.overrideDuration = null;
-      if (rec.occurrence.occurrenceDate === input.occurrenceDate) {
+      if (rec.occurrence.occurrenceDate === input.occurrenceDate || !rec.occurrence.done) {
         rec.occurrence.mode = "timeline";
         rec.occurrence.startMin = nextStartMin;
         rec.occurrence.duration = nextDuration;
@@ -991,7 +1069,13 @@ export async function postponeRecurringOccurrence(
     duration: resolved.duration,
     dateStart: targetDate,
     dateEnd: targetDate,
-    subtasks: [],
+    subtasks: (resolved.subtasks ?? []).map((sub, i) => ({
+      id: `st-${Date.now()}-${i}`,
+      text: sub.text,
+      done: sub.done,
+      completedAt: sub.done ? (sub.completedAt ?? now) : null,
+      schedule: null,
+    })),
     deletedAt: null,
     createdAt: now,
     updatedAt: now,
@@ -1020,8 +1104,14 @@ export async function undoPostponeRecurringOccurrence(
   if (!record) throw new Error("找不到可撤销的重复事项记录");
   record.occurrence.skipped = false;
   const hasOverrides = record.overrideStartMin !== null || record.overrideDuration !== null;
+  const hasSubtaskProgress = (record.occurrence.subtasks ?? []).some((sub) => sub.done);
   const ruleIsActive = s.recurringRules.some((r) => r.id === input.ruleId && r.active);
-  if (!record.occurrence.done && !record.occurrence.skipped && (!hasOverrides || !ruleIsActive)) {
+  if (
+    !record.occurrence.done &&
+    !record.occurrence.skipped &&
+    (!hasOverrides || !ruleIsActive) &&
+    (!hasSubtaskProgress || !ruleIsActive)
+  ) {
     delete s.occurrenceRecords[key];
   } else {
     s.occurrenceRecords[key] = record;

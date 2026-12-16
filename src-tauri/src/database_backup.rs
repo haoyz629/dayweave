@@ -1,7 +1,8 @@
 use super::{
-    now_rfc3339, shanghai_now, validate_date, AppError, AppResult, Connection, Database,
-    Priority, RecurrenceFrequency, RecurringOccurrenceRecord, ScheduleMode, TagColor, Uuid,
-    BASE_SCHEMA_SQL, OCCURRENCE_SCHEMA_SQL,
+    migrate_recurring_enhancements, now_rfc3339, shanghai_now, validate_date, AppError, AppResult,
+    Connection, Database, Priority, RecurrenceFrequency, RecurringOccurrenceRecord,
+    RecurringSubtaskTemplateDto, ScheduleMode, TagColor, Uuid, BASE_SCHEMA_SQL,
+    OCCURRENCE_SCHEMA_SQL,
 };
 use crate::{with_database, AppState};
 use rusqlite::{params_from_iter, types::Value, TransactionBehavior};
@@ -28,7 +29,7 @@ const TABLES: &[(&str, &str)] = &[
     ("tasks", "id,title,note,mode,tag_id,priority,done,date,start_min,duration,date_start,date_end,deleted_at,created_at,updated_at"),
     ("task_subtasks", "id,task_id,text,done,sort_order,completed_at,scheduled_date,scheduled_start_min,scheduled_duration"),
     ("drafts", "id,title,note,mode,tag_id,priority,duration,start_min,date_start,date_end,updated_at"),
-    ("recurring_rules", "id,title,note,tag_id,priority,frequency,weekdays_json,month_day,mode,start_min,duration,starts_on,ends_on,active,archived,created_at,updated_at"),
+    ("recurring_rules", "id,title,note,tag_id,priority,frequency,weekdays_json,month_day,mode,start_min,duration,starts_on,ends_on,active,archived,created_at,updated_at,interval_count,subtasks_json"),
     ("recurring_occurrences", "id,rule_id,occurrence_date,record_json"),
     ("pomodoro_sessions", "id,date,phase,task_id,subtask_id,task_title_snapshot,planned_minutes,actual_seconds,started_at,ended_at,completed"),
 ];
@@ -148,6 +149,13 @@ fn validate_field(column: &str, value: &Cell) -> AppResult<()> {
         ("start_min", Cell::Integer(n)) if !(0..=1425).contains(n) => return Err(invalid("备份含有无效的开始时间")),
         ("duration", Cell::Integer(n)) if !(15..=1440).contains(n) => return Err(invalid("备份含有无效的任务时长")),
         ("month_day", Cell::Integer(n)) if !(1..=31).contains(n) => return Err(invalid("备份含有无效的每月重复日期")),
+        ("interval_count", Cell::Integer(n)) if !(1..=99).contains(n) => return Err(invalid("备份含有无效的重复间隔")),
+        ("subtasks_json", Cell::Text(s)) => {
+            let subs: Vec<RecurringSubtaskTemplateDto> = serde_json::from_str(s)?;
+            if subs.iter().any(|sub| sub.id.trim().is_empty() || sub.text.trim().is_empty()) {
+                return Err(invalid("备份含有无效的重复子任务清单"));
+            }
+        }
         ("done" | "active" | "archived", Cell::Integer(n)) if !(0..=1).contains(n) => return Err(invalid("备份含有无效的任务状态")),
         _ => {}
     }
@@ -177,7 +185,24 @@ fn insert_rows(connection: &Connection, backup: &Backup, validate: bool) -> AppR
         if table == "tags" && rows.is_empty() {
             return Err(invalid("备份至少需要保留一个任务标签"));
         }
-        for row in rows {
+        for raw_row in rows {
+            let mut normalized;
+            let row = if table == "recurring_rules" && raw_row.len() == names.len() - 2 {
+                // Earlier v1 backups predate custom interval_count and subtasks_json columns.
+                normalized = Vec::with_capacity(names.len());
+                for cell in raw_row {
+                    normalized.push(match cell {
+                        Cell::Null => Cell::Null,
+                        Cell::Integer(n) => Cell::Integer(*n),
+                        Cell::Text(s) => Cell::Text(s.clone()),
+                    });
+                }
+                normalized.push(Cell::Integer(1));
+                normalized.push(Cell::Text("[]".into()));
+                &normalized
+            } else {
+                raw_row
+            };
             if row.len() != names.len() {
                 return Err(invalid(format!("备份中的 {table} 字段不完整")));
             }
@@ -237,6 +262,7 @@ fn validate_backup(backup: &Backup, file_name: String) -> AppResult<Preview> {
     conn.execute_batch(OCCURRENCE_SCHEMA_SQL)?;
     conn.execute_batch(super::database_subtasks::MIGRATION)?;
     conn.execute_batch(super::database_pomodoro::MIGRATION)?;
+    migrate_recurring_enhancements(&conn)?;
     let tx = conn.transaction()?;
     insert_rows(&tx, backup, true)?;
     let tasks = tx.query_row("SELECT count(*) FROM tasks WHERE deleted_at IS NULL", [], |r| r.get(0))?;
@@ -348,11 +374,11 @@ mod tests {
                   ('a','active','第二项',0,0,NULL,NULL,NULL,NULL);
             INSERT INTO drafts (id,title,tag_id,date_start,date_end,updated_at)
             VALUES('draft','草稿','work','2026-08-10','2026-08-10','2026-08-10T08:00:00+08:00');
-            INSERT INTO recurring_rules(id,title,frequency,starts_on,start_min,archived,active,created_at,updated_at)
-            VALUES('rule','已归档','daily','2026-08-10',600,1,0,'2026-08-10T08:00:00+08:00','2026-08-10T08:00:00+08:00');
+            INSERT INTO recurring_rules(id,title,frequency,interval_count,starts_on,start_min,archived,active,subtasks_json,created_at,updated_at)
+            VALUES('rule','已归档','weekly',2,'2026-08-10',600,1,0,'[{"id":"rs-1","text":"检查发版清单"}]','2026-08-10T08:00:00+08:00','2026-08-10T08:00:00+08:00');
             INSERT INTO recurring_occurrences(id,rule_id,occurrence_date,record_json)
             VALUES('ro:rule:2026-08-10','rule','2026-08-10',
-              '{"occurrence":{"id":"ro:rule:2026-08-10","ruleId":"rule","occurrenceDate":"2026-08-10","title":"原标题","note":"原备注","tagId":"work","priority":"P2","mode":"timeline","startMin":600,"duration":60,"done":true,"skipped":false},"override_start_min":630,"override_duration":30}');
+              '{"occurrence":{"id":"ro:rule:2026-08-10","ruleId":"rule","occurrenceDate":"2026-08-10","title":"原标题","note":"原备注","tagId":"work","priority":"P2","mode":"timeline","startMin":600,"duration":60,"done":true,"skipped":false,"subtasks":[{"id":"rs-1","text":"检查发版清单","done":true,"completedAt":"2026-08-10T10:15:00+08:00"}]},"override_start_min":630,"override_duration":30}');
         "#).unwrap();
         db.insert_pomodoro_session(&crate::database::PomodoroSession {
             date: "2026-08-10".into(),
@@ -429,6 +455,16 @@ mod tests {
         let restored = capture(&target.connection).unwrap();
         assert!(restored.data["pomodoro_sessions"].is_empty());
         assert!(restored.data["tasks"].is_empty());
+
+        // Legacy 17-column recurring_rules rows (before interval_count/subtasks_json) still restore cleanly.
+        let mut legacy_rules = before;
+        legacy_rules.data.get_mut("recurring_rules").unwrap()[0].truncate(17);
+        validate_backup(&legacy_rules, "legacy-rules".into()).unwrap();
+        target.restore_backup(&legacy_rules, dir.path()).unwrap();
+        let archived = target.list_archived_recurring_rules().unwrap();
+        assert_eq!(archived.len(), 1);
+        assert_eq!(archived[0].interval, 1);
+        assert!(archived[0].subtasks.is_empty());
     }
 
     #[test]

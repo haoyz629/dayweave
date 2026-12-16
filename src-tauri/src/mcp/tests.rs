@@ -239,6 +239,7 @@ fn end_to_end_task_crud_batch_subtasks_recurring_and_tags() {
                     tag_id: "work".into(),
                     priority: "P2".into(),
                     frequency: "daily".into(),
+                    interval: 1,
                     weekdays: vec![],
                     month_day: None,
                     mode: "timeline".into(),
@@ -247,6 +248,7 @@ fn end_to_end_task_crud_batch_subtasks_recurring_and_tags() {
                     starts_on: "2026-12-01".into(),
                     ends_on: None,
                     active: true,
+                    subtasks: vec![],
                 })?;
                 let weekly = db.create_recurring_rule(RecurringRuleInput {
                     title: "每周复盘".into(),
@@ -254,6 +256,7 @@ fn end_to_end_task_crud_batch_subtasks_recurring_and_tags() {
                     tag_id: String::new(),
                     priority: "P1".into(),
                     frequency: "weekly".into(),
+                    interval: 1,
                     weekdays: vec![4], // Thursday 2026-12-10
                     month_day: None,
                     mode: "timeline".into(),
@@ -262,6 +265,7 @@ fn end_to_end_task_crud_batch_subtasks_recurring_and_tags() {
                     starts_on: "2026-12-01".into(),
                     ends_on: None,
                     active: true,
+                    subtasks: vec![],
                 })?;
                 Ok((rule.id, weekly.id))
             })

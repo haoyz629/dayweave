@@ -490,6 +490,7 @@ export function collectBoardItems(
   for (const occ of occurrences) {
     if (occ.skipped) continue;
     if (occ.occurrenceDate < from || occ.occurrenceDate > to) continue;
+    const occSubs = occ.subtasks ?? [];
     items.push({
       id: `occ:${occ.id}`,
       entityId: occ.id,
@@ -505,8 +506,8 @@ export function collectBoardItems(
       startMin: occ.mode === "timeline" ? (occ.startMin ?? 9 * 60 + 30) : null,
       duration: occ.mode === "timeline" ? occ.duration : 0,
       done: occ.done,
-      subtasksTotal: 0,
-      subtasksDone: 0,
+      subtasksTotal: occSubs.length,
+      subtasksDone: occSubs.filter((s) => s.done).length,
       occRef: occ,
     });
   }
@@ -1395,8 +1396,9 @@ export function buildInsightsExportText(opts: InsightsExportOptions): string {
             ? `\`${fmtMinHHMM(it.startMin)}–${fmtMinHHMM(it.startMin + it.duration)}\` `
             : "";
         lines.push(`- ${check}${timeStr}${it.title}`);
-        if (it.taskRef && it.taskRef.subtasks.length > 0) {
-          for (const st of it.taskRef.subtasks) {
+        const subItems = it.taskRef?.subtasks ?? it.occRef?.subtasks ?? [];
+        if (subItems.length > 0) {
+          for (const st of subItems) {
             lines.push(`  - ${st.done ? "[x]" : "[ ]"} ${st.text}${fmtSubtaskTimeNote(st)}`);
           }
         }

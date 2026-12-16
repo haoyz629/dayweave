@@ -73,6 +73,7 @@ interface DayTimelineProps {
   onToggleSubtaskDone: (task: Task, subtaskId: string) => void;
   onReorderSubtasks: (task: Task, subtasks: Task["subtasks"]) => Promise<void>;
   onToggleOccurrenceDone: (occ: RecurringOccurrence) => void;
+  onToggleOccurrenceSubtaskDone?: (occ: RecurringOccurrence, subtaskId: string) => void;
   onPostponeOccurrence: (occ: RecurringOccurrence) => void;
   onPostponeTask: (task: Task) => void;
   onSkipOccurrence: (occ: RecurringOccurrence) => void;
@@ -202,6 +203,7 @@ export function DayTimeline({
   onToggleSubtaskDone,
   onReorderSubtasks,
   onToggleOccurrenceDone,
+  onToggleOccurrenceSubtaskDone,
   onPostponeOccurrence,
   onPostponeTask,
   onSkipOccurrence,
@@ -269,7 +271,8 @@ export function DayTimeline({
   const [inlinePriority, setInlinePriority] = useState<Priority>("");
   const [pinnedBatchStart, setPinnedBatchStart] = useState<Record<string, number>>({});
   const [subPopover, setSubPopover] = useState<{
-    taskId: string;
+    kind: "task" | "occ";
+    id: string;
     rect: { left: number; top: number; bottom: number; width: number; height: number };
   } | null>(null);
   const [subPopoverCoords, setSubPopoverCoords] = useState<{ left: number; top: number } | null>(null);
@@ -393,13 +396,18 @@ export function DayTimeline({
     };
   }, [subPopover]);
 
-  const activeSubPopoverTask = useMemo(
-    () => (subPopover ? tasks.find((t) => t.id === subPopover.taskId) ?? null : null),
-    [subPopover, tasks],
-  );
+  const activeSubPopoverEntity = useMemo(() => {
+    if (!subPopover) return null;
+    if (subPopover.kind === "task") {
+      const task = tasks.find((t) => t.id === subPopover.id) ?? null;
+      return task ? { kind: "task" as const, task } : null;
+    }
+    const occ = occurrences.find((o) => o.id === subPopover.id) ?? null;
+    return occ ? { kind: "occ" as const, occ } : null;
+  }, [subPopover, tasks, occurrences]);
 
   useLayoutEffect(() => {
-    if (!subPopover || !activeSubPopoverTask || !subPopoverRef.current) {
+    if (!subPopover || !activeSubPopoverEntity || !subPopoverRef.current) {
       setSubPopoverCoords(null);
       return;
     }
@@ -413,20 +421,66 @@ export function DayTimeline({
       top = Math.round(Math.max(12, r.top - ph - 8));
     }
     setSubPopoverCoords({ left, top });
-  }, [subPopover, activeSubPopoverTask]);
+  }, [subPopover, activeSubPopoverEntity]);
 
   const handleOpenSubPopover = useCallback(
-    (taskId: string, anchorEl: HTMLElement) => {
+    (id: string, anchorEl: HTMLElement, kind: "task" | "occ" = "task") => {
       setSubPopover((prev) => {
-        if (prev?.taskId === taskId) return null;
+        if (prev?.kind === kind && prev?.id === id) return null;
         const r = anchorEl.getBoundingClientRect();
         return {
-          taskId,
+          kind,
+          id,
           rect: { left: r.left, top: r.top, bottom: r.bottom, width: r.width, height: r.height },
         };
       });
     },
     [],
+  );
+
+  const handleOccCardSubtaskToggle = useCallback(
+    (occ: RecurringOccurrence, subtaskId: string, displayHeight: number) => {
+      const occSubs = occ.subtasks ?? [];
+      const maxSubs = getMaxVisibleSubtasks(displayHeight, occ.note.trim().length > 0);
+      const currentPinned = pinnedBatchStart[occ.id];
+      const prevWin = selectSubtaskWindow(occSubs, maxSubs, currentPinned);
+      const prevStart = prevWin.batchStart;
+
+      const nextSubtasks = occSubs.map((s) => (s.id === subtaskId ? { ...s, done: !s.done } : s));
+      const curBatch = nextSubtasks.slice(prevStart, prevStart + maxSubs);
+      const curBatchAllDone = curBatch.length > 0 && curBatch.every((s) => s.done);
+      const hasOtherUndone = nextSubtasks.some(
+        (s, idx) => !s.done && (idx < prevStart || idx >= prevStart + maxSubs),
+      );
+
+      if (batchTimersRef.current[occ.id] !== undefined) {
+        window.clearTimeout(batchTimersRef.current[occ.id]);
+        delete batchTimersRef.current[occ.id];
+      }
+
+      if (maxSubs > 0 && curBatchAllDone && hasOtherUndone) {
+        setPinnedBatchStart((prev) => ({ ...prev, [occ.id]: prevStart }));
+        batchTimersRef.current[occ.id] = window.setTimeout(() => {
+          delete batchTimersRef.current[occ.id];
+          setPinnedBatchStart((prev) => {
+            if (prev[occ.id] === undefined) return prev;
+            const next = { ...prev };
+            delete next[occ.id];
+            return next;
+          });
+        }, 650);
+      } else if (currentPinned !== undefined) {
+        setPinnedBatchStart((prev) => {
+          if (prev[occ.id] === undefined) return prev;
+          const next = { ...prev };
+          delete next[occ.id];
+          return next;
+        });
+      }
+
+      onToggleOccurrenceSubtaskDone?.(occ, subtaskId);
+    },
+    [onToggleOccurrenceSubtaskDone, pinnedBatchStart],
   );
 
   const handleCardSubtaskToggle = useCallback(
@@ -1235,7 +1289,7 @@ export function DayTimeline({
                       startMin + duration > scrollElForHud.scrollTop + scrollElForHud.clientHeight - 36,
                   );
                 const timeRangeStr = `${fmtMinutes(startMin)}–${fmtMinutes(startMin + duration)}`;
-                const isPopOpen = subPopover?.taskId === ev.id;
+                const isPopOpen = subPopover?.kind === "task" && subPopover.id === ev.id;
                 const subTipAttrs = hasSubs
                   ? tip(`子任务 ${subDone}/${ev.subtasks.length}`, {
                       sub: firstUndone ? `${firstUndoneIdx + 1}. ${firstUndone.text}` : "全部已完成",
@@ -1719,8 +1773,112 @@ export function DayTimeline({
                 const leftPct = pos.col * widthPct;
                 const tg = getTag(occ.tagId);
                 const tagHex = resolveTaskDotCss(tg);
+                const occSubs = occ.subtasks ?? [];
+                const subDone = occSubs.filter((s) => s.done).length;
+                const allSubDone = occSubs.length > 0 && subDone === occSubs.length;
+                const firstUndoneIdx = occSubs.findIndex((s) => !s.done);
+                const firstUndone = firstUndoneIdx >= 0 ? occSubs[firstUndoneIdx] : null;
+                const hasSubs = occSubs.length > 0;
                 const noteText = occ.note.trim();
                 const hasNote = noteText.length > 0;
+                const maxSubs = getMaxVisibleSubtasks(height, hasNote);
+                const subWin: SubtaskWindowResult = selectSubtaskWindow(
+                  occSubs,
+                  maxSubs,
+                  pinnedBatchStart[occ.id],
+                );
+                const isPopOpen = subPopover?.kind === "occ" && subPopover.id === occ.id;
+                const subTipAttrs = hasSubs
+                  ? tip(`子任务 ${subDone}/${occSubs.length}`, {
+                      sub: firstUndone ? `${firstUndoneIdx + 1}. ${firstUndone.text}` : "全部已完成",
+                      side: "top",
+                    })
+                  : {};
+                const narrowNoteCollapsed = hasNote && (height < 55 || hasSubs);
+                const advCls = subWin.isAdvancing ? " is-advancing" : "";
+
+                const renderOccSubItem = (sub: IndexedSubtask) => (
+                  <div key={sub.id} className={`dw-sub-item${sub.done ? " is-done" : ""}`} data-dw-tip="">
+                    <button
+                      type="button"
+                      className={`dw-sub-check-btn${sub.done ? " is-checked" : ""}`}
+                      aria-label={`${sub.done ? "取消完成" : "完成"}第 ${sub.stepNum} 步：${sub.text}`}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOccCardSubtaskToggle(occ, sub.id, height);
+                      }}
+                    >
+                      {sub.done && <MiniCheckIcon />}
+                    </button>
+                    <span className="dw-sub-step-num tabular-nums">{sub.stepNum}.</span>
+                    <span className="dw-sub-text">{sub.text}</span>
+                    {sub.done && subtaskCompletionLabel(sub, selectedDate) && (
+                      <span className="dw-timeline-child-stamp">{subtaskCompletionLabel(sub, selectedDate)}</span>
+                    )}
+                  </div>
+                );
+
+                const renderOccMoreBtn = () => {
+                  if (subWin.hiddenTotal <= 0) return null;
+                  const hasUndone = subWin.hiddenUndone > 0;
+                  return (
+                    <button
+                      type="button"
+                      className={`dw-sub-more-btn dw-sub-popover-trigger${hasUndone ? " has-undone" : ""}${
+                        isPopOpen ? " is-open" : ""
+                      }`}
+                      aria-label={`展开全部 ${occSubs.length} 步子任务`}
+                      aria-expanded={isPopOpen}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenSubPopover(occ.id, e.currentTarget, "occ");
+                      }}
+                      {...subTipAttrs}
+                    >
+                      <ChevronDownIcon />
+                    </button>
+                  );
+                };
+
+                const renderOccSubStackRow = (sub: IndexedSubtask, idx: number, totalShown: number) => {
+                  if (idx === totalShown - 1 && subWin.hiddenTotal > 0) {
+                    return (
+                      <div key={sub.id} className="dw-sub-row-wrap">
+                        {renderOccSubItem(sub)}
+                        {renderOccMoreBtn()}
+                      </div>
+                    );
+                  }
+                  return renderOccSubItem(sub);
+                };
+
+                const renderOccSubChip = () => {
+                  if (!hasSubs) return null;
+                  return (
+                    <button
+                      type="button"
+                      className={`dw-event-micro-chip is-mono is-clickable dw-sub-popover-trigger${
+                        allSubDone ? " is-complete" : ""
+                      }${isPopOpen ? " is-open" : ""}`}
+                      aria-label={`展开子任务清单（${subDone}/${occSubs.length}）`}
+                      aria-expanded={isPopOpen}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenSubPopover(occ.id, e.currentTarget, "occ");
+                      }}
+                      {...subTipAttrs}
+                    >
+                      <SubtaskIcon />
+                      <span>
+                        {subDone}/{occSubs.length}
+                      </span>
+                      <ChevronDownIcon />
+                    </button>
+                  );
+                };
                 const scrollElForHud = scrollRef.current;
                 const hudAbove =
                   startMin + duration > 22 * 60 ||
@@ -1766,6 +1924,7 @@ export function DayTimeline({
                         schedule: `${timeRangeStr}（${fmtDuration(duration)}）`,
                         priority: occ.priority,
                         tagName: tg?.name,
+                        subtasks: hasSubs ? `${subDone}/${occSubs.length}` : undefined,
                         note: noteText,
                         done: occ.done,
                       },
@@ -1809,6 +1968,7 @@ export function DayTimeline({
                             </span>
                           )}
                           <span className="dw-event-micro-chip">重复</span>
+                          {renderOccSubChip()}
                           {compact && hasNote && renderCompactNoteBadge(occ.id, noteText)}
                           <span className="dw-event-head-time font-mono tabular-nums">
                             {timeRangeStr}
@@ -1818,6 +1978,7 @@ export function DayTimeline({
 
                         {compact && (
                           <div className="dw-event-narrow-head-right">
+                            {renderOccSubChip()}
                             {hasNote && renderCompactNoteBadge(occ.id, noteText)}
                             <span className="dw-event-head-time font-mono tabular-nums">{timeRangeStr}</span>
                           </div>
@@ -1834,28 +1995,124 @@ export function DayTimeline({
                             </span>
                           )}
                           <span className="dw-event-micro-chip">重复</span>
-                          {height < 55 && hasNote && renderCompactNoteBadge(occ.id, noteText)}
+                          {renderOccSubChip()}
+                          {narrowNoteCollapsed && renderCompactNoteBadge(occ.id, noteText)}
                         </div>
                       )}
 
-                      {!compact && hasNote && (
-                        <div className="dw-event-body">
-                          <div
-                            className={`dw-event-note-strip${height >= 55 ? " is-box" : ""}`}
-                            {...noteTip(noteText)}
-                          >
-                            <span className="dw-note-icon-lead" aria-label="备注">
-                              <NoteIcon />
-                            </span>
-                            <span
-                              className={`dw-note-text${
-                                height >= 85 ? " is-clamp-3" : height >= 55 ? " is-clamp-2" : ""
-                              }`}
-                            >
-                              {noteText}
-                            </span>
-                            {renderNoteCopyBtn(occ.id, noteText)}
-                          </div>
+                      {!compact && (hasSubs || hasNote) && (
+                        <div
+                          className="dw-event-body"
+                          style={height >= 70 && height < 85 && hasSubs && hasNote ? { gap: 1 } : undefined}
+                        >
+                          {height < 55 ? (
+                            hasSubs && hasNote ? (
+                              <div className={`dw-event-combo-row${advCls}`}>
+                                {subWin.visible[0] && renderOccSubItem(subWin.visible[0])}
+                                {renderOccMoreBtn()}
+                                <span className="dw-event-combo-sep is-hide-narrow" aria-hidden="true" />
+                                <div className="dw-event-combo-note is-hide-narrow" {...noteTip(noteText)}>
+                                  <span className="dw-note-icon-lead" aria-label="备注">
+                                    <NoteIcon />
+                                  </span>
+                                  <span className="dw-note-text">{noteText}</span>
+                                  {renderNoteCopyBtn(occ.id, noteText)}
+                                </div>
+                              </div>
+                            ) : hasSubs ? (
+                              <div
+                                className={`dw-event-sub-inline-row${subWin.visible.length === 1 ? " is-single" : ""}${advCls}`}
+                              >
+                                {subWin.visible.map((s) => renderOccSubItem(s))}
+                                {renderOccMoreBtn()}
+                              </div>
+                            ) : (
+                              <div className="dw-event-note-strip" {...noteTip(noteText)}>
+                                <span className="dw-note-icon-lead" aria-label="备注">
+                                  <NoteIcon />
+                                </span>
+                                <span className="dw-note-text">{noteText}</span>
+                                {renderNoteCopyBtn(occ.id, noteText)}
+                              </div>
+                            )
+                          ) : height < 70 ? (
+                            hasSubs && hasNote ? (
+                              <>
+                                <div
+                                  className={`dw-event-sub-inline-row${subWin.visible.length === 1 ? " is-single" : ""}${advCls}`}
+                                >
+                                  {subWin.visible.map((s) => renderOccSubItem(s))}
+                                  {renderOccMoreBtn()}
+                                </div>
+                                <div className="dw-event-note-strip has-top-sep" {...noteTip(noteText)}>
+                                  <span className="dw-note-icon-lead" aria-label="备注">
+                                    <NoteIcon />
+                                  </span>
+                                  <span className="dw-note-text">{noteText}</span>
+                                  {renderNoteCopyBtn(occ.id, noteText)}
+                                </div>
+                              </>
+                            ) : hasSubs ? (
+                              <div className={`dw-event-sub-stack${advCls}`}>
+                                {subWin.visible.map((s, idx) => renderOccSubStackRow(s, idx, subWin.visible.length))}
+                              </div>
+                            ) : (
+                              <div className="dw-event-note-strip is-box" {...noteTip(noteText)}>
+                                <span className="dw-note-icon-lead" aria-label="备注">
+                                  <NoteIcon />
+                                </span>
+                                <span className="dw-note-text is-clamp-2">{noteText}</span>
+                                {renderNoteCopyBtn(occ.id, noteText)}
+                              </div>
+                            )
+                          ) : height < 85 ? (
+                            hasSubs && hasNote ? (
+                              <>
+                                <div className={`dw-event-sub-stack${advCls}`} style={{ gap: 1 }}>
+                                  {subWin.visible.map((s, idx) => renderOccSubStackRow(s, idx, subWin.visible.length))}
+                                </div>
+                                <div className="dw-event-note-strip has-top-sep" {...noteTip(noteText)}>
+                                  <span className="dw-note-icon-lead" aria-label="备注">
+                                    <NoteIcon />
+                                  </span>
+                                  <span className="dw-note-text">{noteText}</span>
+                                  {renderNoteCopyBtn(occ.id, noteText)}
+                                </div>
+                              </>
+                            ) : hasSubs ? (
+                              <div className={`dw-event-sub-stack${advCls}`}>
+                                {subWin.visible.map((s, idx) => renderOccSubStackRow(s, idx, subWin.visible.length))}
+                              </div>
+                            ) : (
+                              <div className="dw-event-note-strip is-box" {...noteTip(noteText)}>
+                                <span className="dw-note-icon-lead" aria-label="备注">
+                                  <NoteIcon />
+                                </span>
+                                <span className="dw-note-text is-clamp-2">{noteText}</span>
+                                {renderNoteCopyBtn(occ.id, noteText)}
+                              </div>
+                            )
+                          ) : (
+                            <>
+                              {hasSubs && (
+                                <div className={`dw-event-sub-stack${advCls}`}>
+                                  {subWin.visible.map((s, idx) => renderOccSubStackRow(s, idx, subWin.visible.length))}
+                                </div>
+                              )}
+                              {hasNote && (
+                                <div
+                                  className={`dw-event-note-strip${hasSubs ? " has-top-sep" : " is-box"}`}
+                                  {...noteTip(noteText)}
+                                >
+                                  <span className="dw-note-icon-lead" aria-label="备注">
+                                    <NoteIcon />
+                                  </span>
+                                  <span className={`dw-note-text${hasSubs ? "" : " is-clamp-3"}`}>{noteText}</span>
+                                  {renderNoteCopyBtn(occ.id, noteText)}
+                                </div>
+                              )}
+                            </>
+                          )}
                         </div>
                       )}
                     </div>
@@ -2074,18 +2331,24 @@ export function DayTimeline({
       </div>
 
       {/* In-Place Quick Subtask Checklist Popover (Portal, Zero Redundant Copy) */}
-      {subPopover && activeSubPopoverTask && activeSubPopoverTask.subtasks.length > 0 && (() => {
-        const popTask = activeSubPopoverTask;
-        const popTg = getTag(popTask.tagId);
+      {subPopover && activeSubPopoverEntity && (() => {
+        const isTask = activeSubPopoverEntity.kind === "task";
+        const popSubs = isTask
+          ? activeSubPopoverEntity.task.subtasks
+          : (activeSubPopoverEntity.occ.subtasks ?? []);
+        if (popSubs.length === 0) return null;
+        const popTitle = isTask ? activeSubPopoverEntity.task.title : activeSubPopoverEntity.occ.title;
+        const popTagId = isTask ? activeSubPopoverEntity.task.tagId : activeSubPopoverEntity.occ.tagId;
+        const popTg = getTag(popTagId);
         const popHex = resolveTaskDotCss(popTg);
-        const popDone = popTask.subtasks.filter((s) => s.done).length;
-        const popAllDone = popDone === popTask.subtasks.length;
+        const popDone = popSubs.filter((s) => s.done).length;
+        const popAllDone = popDone === popSubs.length;
         return createPortal(
           <div
             ref={subPopoverRef}
             className="dw-sub-popover"
             role="dialog"
-            aria-label={`${popTask.title} 子任务清单`}
+            aria-label={`${popTitle} 子任务清单`}
             style={
               subPopoverCoords
                 ? { left: `${subPopoverCoords.left}px`, top: `${subPopoverCoords.top}px`, visibility: "visible" }
@@ -2097,11 +2360,11 @@ export function DayTimeline({
             <div className="dw-sub-pop-head">
               <div className="dw-sub-pop-title-wrap">
                 <span className="dw-sub-pop-dot" style={{ background: popHex }} aria-hidden="true" />
-                <span className="dw-sub-pop-title">{popTask.title}</span>
+                <span className="dw-sub-pop-title">{popTitle}</span>
               </div>
               <div className="dw-sub-pop-actions">
                 <span className={`dw-sub-pop-count tabular-nums${popAllDone ? " is-complete" : ""}`}>
-                  {popDone}/{popTask.subtasks.length}
+                  {popDone}/{popSubs.length}
                 </span>
                 <button
                   type="button"
@@ -2113,30 +2376,61 @@ export function DayTimeline({
                 </button>
               </div>
             </div>
-            <SortableSubtasks key={popTask.id} className="dw-sub-pop-list win-scroll" subtasks={popTask.subtasks}
-              onReorder={(subtasks) => onReorderSubtasks(popTask, subtasks)}>
-              {(s, idx) => (
-                <button
-                  type="button"
-                  className={`dw-sub-pop-item${s.done ? " is-done" : ""}`}
-                  aria-pressed={s.done}
-                  onClick={() => onToggleSubtaskDone(popTask, s.id)}
-                >
-                  <span
-                    className={`dw-sub-check-btn${s.done ? " is-checked" : ""}`}
-                    style={{ ["--ev-bar" as string]: popHex }}
-                    aria-hidden="true"
+            {isTask ? (
+              <SortableSubtasks
+                key={activeSubPopoverEntity.task.id}
+                className="dw-sub-pop-list win-scroll"
+                subtasks={activeSubPopoverEntity.task.subtasks}
+                onReorder={(subtasks) => onReorderSubtasks(activeSubPopoverEntity.task, subtasks)}
+              >
+                {(s, idx) => (
+                  <button
+                    type="button"
+                    className={`dw-sub-pop-item${s.done ? " is-done" : ""}`}
+                    aria-pressed={s.done}
+                    onClick={() => onToggleSubtaskDone(activeSubPopoverEntity.task, s.id)}
                   >
-                    {s.done && <MiniCheckIcon />}
-                  </span>
-                  <span className="dw-sub-pop-num tabular-nums">{idx + 1}.</span>
-                  <span className="dw-sub-pop-text">{s.text}</span>
-                  {s.done && subtaskCompletionLabel(s) && (
-                    <span className="dw-timeline-child-stamp">{subtaskCompletionLabel(s)}</span>
-                  )}
-                </button>
-              )}
-            </SortableSubtasks>
+                    <span
+                      className={`dw-sub-check-btn${s.done ? " is-checked" : ""}`}
+                      style={{ ["--ev-bar" as string]: popHex }}
+                      aria-hidden="true"
+                    >
+                      {s.done && <MiniCheckIcon />}
+                    </span>
+                    <span className="dw-sub-pop-num tabular-nums">{idx + 1}.</span>
+                    <span className="dw-sub-pop-text">{s.text}</span>
+                    {s.done && subtaskCompletionLabel(s) && (
+                      <span className="dw-timeline-child-stamp">{subtaskCompletionLabel(s)}</span>
+                    )}
+                  </button>
+                )}
+              </SortableSubtasks>
+            ) : (
+              <div className="dw-sub-pop-list win-scroll">
+                {popSubs.map((s, idx) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className={`dw-sub-pop-item${s.done ? " is-done" : ""}`}
+                    aria-pressed={s.done}
+                    onClick={() => onToggleOccurrenceSubtaskDone?.(activeSubPopoverEntity.occ, s.id)}
+                  >
+                    <span
+                      className={`dw-sub-check-btn${s.done ? " is-checked" : ""}`}
+                      style={{ ["--ev-bar" as string]: popHex }}
+                      aria-hidden="true"
+                    >
+                      {s.done && <MiniCheckIcon />}
+                    </span>
+                    <span className="dw-sub-pop-num tabular-nums">{idx + 1}.</span>
+                    <span className="dw-sub-pop-text">{s.text}</span>
+                    {s.done && subtaskCompletionLabel(s) && (
+                      <span className="dw-timeline-child-stamp">{subtaskCompletionLabel(s)}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>,
           document.body,
         );

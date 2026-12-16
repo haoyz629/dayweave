@@ -79,6 +79,7 @@ import {
   THEME_BOOT_STORAGE_KEY,
   useSystemPrefersDark,
 } from "../utils/theme";
+import { DockDragGrip } from "./DockDragGrip";
 import {
   ENDING_WARNING_SECONDS,
   flowTimerText,
@@ -359,6 +360,7 @@ export function PomodoroWindowApp() {
   const [hovered, setHovered] = useState(false);
   const [dragging, setDragging] = useState(false);
   const suppressHoverRef = useRef(false);
+  const suppressHoverUntilRef = useRef(0);
   const docked = Boolean(winState.dockedEdge);
   const collapsed = docked && Boolean(winState.dockCollapsed);
   const [searchQuery, setSearchQuery] = useState("");
@@ -383,9 +385,8 @@ export function PomodoroWindowApp() {
   const rulerRef = useRef<HTMLDivElement>(null);
   const rulerFillRef = useRef<HTMLDivElement>(null);
   const rulerNeedleRef = useRef<HTMLDivElement>(null);
-  const vernierTargetRef = useRef<HTMLSpanElement>(null);
-  const liveClockRef = useRef<HTMLDivElement>(null);
-  const chipRowRef = useRef<HTMLDivElement>(null);
+  const scrubbingRef = useRef(false);
+  const [scrubPreview, setScrubPreview] = useState<{ phase: PomodoroPhase; minutes: number } | null>(null);
 
   const dragActiveRef = useRef(false);
   const dragMovedRef = useRef(false);
@@ -393,6 +394,9 @@ export function PomodoroWindowApp() {
   const savesRef = useRef(Promise.resolve());
   const prevStatusRef = useRef<string | undefined>(undefined);
   const [flowPendingCollapse, setFlowPendingCollapse] = useState(false);
+  const [startHoldActive, setStartHoldActive] = useState(false);
+  const startHoldTimerRef = useRef<number | null>(null);
+  const dockHoverTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback((text: string, isError = false) => {
     setToast({ text, isError });
@@ -431,12 +435,21 @@ export function PomodoroWindowApp() {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       if (switchedTimerRef.current) window.clearTimeout(switchedTimerRef.current);
+      if (startHoldTimerRef.current) window.clearTimeout(startHoldTimerRef.current);
+      if (dockHoverTimerRef.current !== null) window.clearTimeout(dockHoverTimerRef.current);
     };
   }, []);
 
   useEffect(() => {
     clearConfirm();
+    setScrubPreview(null);
   }, [pomo?.phaseId, clearConfirm]);
+
+  useEffect(() => {
+    if (pomo?.status !== "idle") {
+      setScrubPreview(null);
+    }
+  }, [pomo?.status]);
 
   // Track automatic transition into Flow to trigger 2-second auto-collapse ONLY when edge-docked
   useEffect(() => {
@@ -653,13 +666,22 @@ export function PomodoroWindowApp() {
     !!completionAlert ||
     isGrace ||
     breakStarted ||
+    startHoldActive ||
     !!pomo?.settings.keepDockedVisible;
   const connected = !!pomo;
   useEffect(() => {
     if (!docked || !winState.visible || !connected || dragging) return;
     if (collapsed ? !hovered || suppressHoverRef.current : hovered || holdOpen) return;
-    const id = window.setTimeout(() => void changeDock(!collapsed), collapsed ? 180 : 420);
-    return () => window.clearTimeout(id);
+    const id = window.setTimeout(() => {
+      dockHoverTimerRef.current = null;
+      if (dragActiveRef.current) return;
+      void changeDock(!collapsed);
+    }, collapsed ? 180 : 420);
+    dockHoverTimerRef.current = id;
+    return () => {
+      window.clearTimeout(id);
+      if (dockHoverTimerRef.current === id) dockHoverTimerRef.current = null;
+    };
   }, [docked, winState.visible, connected, dragging, collapsed, hovered, holdOpen, changeDock]);
 
   const clearHover = useCallback(() => {
@@ -706,32 +728,66 @@ export function PomodoroWindowApp() {
   const handleDragPointerDown = useCallback((e: ReactPointerEvent<HTMLElement>) => {
     if (e.button !== 0 || dragActiveRef.current) return;
     const target = e.target as HTMLElement | null;
-    if (target?.closest("button, input, label, select, textarea, [data-no-drag='true']")) return;
+    if (target?.closest("button:not([data-drag-handle='true']), input, label, select, textarea, [data-no-drag='true']")) return;
+    e.preventDefault();
+    if (dockHoverTimerRef.current !== null) {
+      window.clearTimeout(dockHoverTimerRef.current);
+      dockHoverTimerRef.current = null;
+    }
     const handle = e.currentTarget;
-    handle.setPointerCapture(e.pointerId);
+    const pointerId = e.pointerId;
+    try {
+      handle.setPointerCapture(pointerId);
+    } catch {
+      // ignore capture error
+    }
     dragActiveRef.current = true;
     setDragging(true);
     dragMovedRef.current = false;
     dragStartRef.current = { x: e.screenX, y: e.screenY };
     if (isDesktopRuntime()) void beginPomodoroDrag().catch(() => {});
 
+    let rafId: number | null = null;
+    let pendingUpdate = false;
+    const scheduleUpdate = () => {
+      if (pendingUpdate || !isDesktopRuntime()) return;
+      pendingUpdate = true;
+      rafId = window.requestAnimationFrame(() => {
+        pendingUpdate = false;
+        if (!dragActiveRef.current) return;
+        void updatePomodoroDrag().catch(() => {});
+      });
+    };
+
     const onMove = (ev: PointerEvent) => {
       if (!dragActiveRef.current) return;
       if (Math.hypot(ev.screenX - dragStartRef.current.x, ev.screenY - dragStartRef.current.y) > 3) {
         dragMovedRef.current = true;
       }
-      if (dragMovedRef.current && isDesktopRuntime()) void updatePomodoroDrag().catch(() => {});
+      if (dragMovedRef.current) scheduleUpdate();
     };
     const onUp = () => {
       if (!dragActiveRef.current) return;
       dragActiveRef.current = false;
       setDragging(false);
-      if (dragMovedRef.current) suppressHoverRef.current = true;
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (dragMovedRef.current) {
+        suppressHoverRef.current = true;
+        suppressHoverUntilRef.current = performance.now() + 180;
+      }
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
       handle.removeEventListener("lostpointercapture", onUp);
       window.removeEventListener("blur", onUp);
+      try {
+        if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+      } catch {
+        // ignore
+      }
       if (isDesktopRuntime()) void endPomodoroDrag().catch(() => {});
     };
     window.addEventListener("pointermove", onMove);
@@ -968,10 +1024,20 @@ export function PomodoroWindowApp() {
 
   const handleToggleRun = useCallback(() => {
     if (!pomo) return;
+    if (docked && !collapsed && pomo.status !== "running") {
+      // Starting focus removes the idle ruler and shrinks card height under the cursor;
+      // hold the docked card open briefly so the user sees the active timer before it retracts.
+      setStartHoldActive(true);
+      if (startHoldTimerRef.current) window.clearTimeout(startHoldTimerRef.current);
+      startHoldTimerRef.current = window.setTimeout(() => {
+        startHoldTimerRef.current = null;
+        setStartHoldActive(false);
+      }, 1600);
+    }
     setInlineConfirm(null);
     setLastCompletion(null);
     void run(pomodoroToggle({ expectedPhaseId: pomo.phaseId }));
-  }, [pomo, run]);
+  }, [pomo, run, docked, collapsed]);
 
   const handleFinishFlow = useCallback(
     (startBreak: boolean) => {
@@ -1108,7 +1174,8 @@ export function PomodoroWindowApp() {
     }
   }, []);
 
-  // 60fps direct-DOM continuous ruler pointer scrubbing (zero React re-renders mid-drag)
+  // 60fps direct-DOM continuous needle/fill scrubbing; text & chip state stays React-owned
+  // so mutating DOM text nodes can never desync React's fiber tree on unmount.
   const handleRulerPointerDown = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
       if (e.button !== 0 || !pomo || pomo.status !== "idle") return;
@@ -1118,10 +1185,14 @@ export function PomodoroWindowApp() {
       const lockedRect = ruler.getBoundingClientRect();
       const innerLeft = lockedRect.left + ruler.clientLeft;
       const innerWidth = Math.max(1, ruler.clientWidth);
-      const bounds = phaseBounds(pomo.phase);
-      const key = phaseDurationKey(pomo.phase);
+      const phase = pomo.phase;
+      const bounds = phaseBounds(phase);
+      const key = phaseDurationKey(phase);
       let latestMinutes = latestPomoSettingsRef.current?.[key] ?? pomo.settings[key];
+      let lastCommittedPreview = latestMinutes;
+      let finished = false;
 
+      scrubbingRef.current = true;
       ruler.classList.add("is-scrubbing");
       try {
         ruler.setPointerCapture(e.pointerId);
@@ -1143,12 +1214,9 @@ export function PomodoroWindowApp() {
         if (rulerNeedleRef.current) {
           rulerNeedleRef.current.style.transform = `translateX(${(centerX - 1.5).toFixed(1)}px)`;
         }
-        if (liveClockRef.current) liveClockRef.current.textContent = timerText(mins * 60);
-        if (vernierTargetRef.current) vernierTargetRef.current.textContent = `目标 ${mins} 分钟`;
-        if (chipRowRef.current) {
-          chipRowRef.current.querySelectorAll<HTMLButtonElement>("[data-quick-min]").forEach((btn) => {
-            btn.classList.toggle("is-selected", Number(btn.dataset.quickMin) === mins);
-          });
+        if (mins !== lastCommittedPreview) {
+          lastCommittedPreview = mins;
+          setScrubPreview({ phase, minutes: mins });
         }
       };
 
@@ -1156,19 +1224,38 @@ export function PomodoroWindowApp() {
 
       const onMove = (ev: PointerEvent) => updateVisual(ev.clientX);
       const onFinish = () => {
+        if (finished) return;
+        finished = true;
+        scrubbingRef.current = false;
         ruler.classList.remove("is-scrubbing");
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onFinish);
         window.removeEventListener("pointercancel", onFinish);
+        window.removeEventListener("blur", onFinish);
+        try {
+          if (ruler.hasPointerCapture(e.pointerId)) ruler.releasePointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        const snappedRatio = (latestMinutes - bounds.min) / (bounds.max - bounds.min);
+        updateVernierVisual(snappedRatio);
         if (latestMinutes !== (latestPomoSettingsRef.current?.[key] ?? pomo.settings[key])) {
           savePomoSettings({ [key]: latestMinutes });
+          void savesRef.current.finally(() => {
+            setScrubPreview((prev) =>
+              prev && prev.phase === phase && prev.minutes === latestMinutes ? null : prev,
+            );
+          });
+        } else {
+          setScrubPreview(null);
         }
       };
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onFinish);
       window.addEventListener("pointercancel", onFinish);
+      window.addEventListener("blur", onFinish);
     },
-    [pomo, savePomoSettings],
+    [pomo, savePomoSettings, updateVernierVisual],
   );
 
   const boundLabel = pomo?.boundTitle ?? "自由专注";
@@ -1379,15 +1466,23 @@ export function PomodoroWindowApp() {
     : 0;
   const curPhaseKey = pomo ? phaseDurationKey(pomo.phase) : "focusMinutes";
   const curMins = pomo ? pomo.settings[curPhaseKey] : 25;
+  const displayMins =
+    pomo && pomo.status === "idle" && !completionAlert && scrubPreview?.phase === pomo.phase
+      ? scrubPreview.minutes
+      : curMins;
   const bounds = pomo ? phaseBounds(pomo.phase) : { min: 1, max: 90 };
-  const idleRulerRatio = Math.min(1, Math.max(0, (curMins - bounds.min) / (bounds.max - bounds.min)));
+  const idleRulerRatio = Math.min(1, Math.max(0, (displayMins - bounds.min) / (bounds.max - bounds.min)));
 
   useLayoutEffect(() => {
     if (!pomo || winState.mini || collapsed || view !== "timer" || pomo.status !== "idle" || completionAlert) return;
-    updateVernierVisual(idleRulerRatio);
+    if (!scrubbingRef.current) {
+      updateVernierVisual(idleRulerRatio);
+    }
     const ruler = rulerRef.current;
     if (!ruler || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => updateVernierVisual(idleRulerRatio));
+    const ro = new ResizeObserver(() => {
+      if (!scrubbingRef.current) updateVernierVisual(idleRulerRatio);
+    });
     ro.observe(ruler);
     return () => ro.disconnect();
   }, [pomo, winState.mini, collapsed, view, completionAlert, idleRulerRatio, updateVernierVisual]);
@@ -1528,7 +1623,7 @@ export function PomodoroWindowApp() {
             ? `${phaseLabel}已暂停`
             : `${phaseLabel}就绪`;
 
-  const rootProps = {
+  const rootDataProps = {
     "data-theme": effectiveTheme,
     "data-phase": pomo.phase,
     "data-edge": winState.dockedEdge,
@@ -1536,42 +1631,64 @@ export function PomodoroWindowApp() {
     "data-running": running || isFlow,
     "data-complete": !!(completionAlert || isGrace),
     "data-flow": isFlow,
+  };
+
+  const rootProps = {
+    ...rootDataProps,
     ...dockEvents,
   };
 
-  // FORM 3: Edge-Docked Tab (120x68px, Flush Screen Edge Geometry + Clear Horizontal Progress Gauge)
+  // FORM 3: Edge-Docked Tab (120x88px = 22px move-icon bar + 66px expand body)
   if (collapsed) {
     return (
-      <div className="dw-pw-root is-dock-tab" {...rootProps}>
+      <div className="dw-pw-root is-dock-tab" {...rootDataProps}>
         <div className="dw-pw-frame">
-          <div
-            className={`dw-pw-edge-tab${noticeClass}`}
-            role="button"
-            tabIndex={0}
-            aria-label={`${statusText}，进度 ${progressPct}%，展开番茄时钟`}
-            title="悬停展开，沿边拖动调整位置，向内拖动取消吸附"
-            onPointerDown={handleDragPointerDown}
-            onClick={() => {
-              if (!dragMovedRef.current) void handleToggleMini(false);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                void handleToggleMini(false);
-              }
-            }}
-          >
-            <div className="dw-pw-edge-top">
-              <span className="dw-pw-edge-time dw-pw-tabular">
-                {(running || isFlow) && <i className="dw-pw-live-dot" aria-hidden="true" />}
-                <span role="timer">
-                  {isFlow ? flowTimerText(flowSecs) : completionAlert || isGrace ? "00:00" : timerText(pomo.remainingSeconds)}
+          <div className={`dw-pw-edge-tab${noticeClass}${dragging ? " is-dragging" : ""}`}>
+            <button
+              type="button"
+              className="dw-pw-edge-drag"
+              data-drag-handle="true"
+              aria-label="按住拖动调整番茄浮窗位置"
+              title="按住左键沿边拖动调位置，向内拖动取消吸附"
+              onPointerEnter={() => setHovered(false)}
+              onPointerDown={(e) => {
+                setHovered(false);
+                handleDragPointerDown(e);
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <DockDragGrip />
+            </button>
+            <button
+              type="button"
+              className="dw-pw-edge-expand"
+              aria-label={`${statusText}，进度 ${progressPct}%，展开番茄时钟`}
+              title="悬停或点击展开番茄时钟"
+              onPointerEnter={() => {
+                if (performance.now() < suppressHoverUntilRef.current) return;
+                suppressHoverRef.current = false;
+                setHovered(true);
+              }}
+              onPointerMove={() => {
+                if (performance.now() < suppressHoverUntilRef.current) return;
+                suppressHoverRef.current = false;
+                setHovered(true);
+              }}
+              onPointerLeave={clearHover}
+              onClick={() => void handleToggleMini(false)}
+            >
+              <div className="dw-pw-edge-top">
+                <span className="dw-pw-edge-time dw-pw-tabular">
+                  {(running || isFlow) && <i className="dw-pw-live-dot" aria-hidden="true" />}
+                  <span role="timer">
+                    {isFlow ? flowTimerText(flowSecs) : completionAlert || isGrace ? "00:00" : timerText(pomo.remainingSeconds)}
+                  </span>
                 </span>
-              </span>
-              <span className="dw-pw-edge-pct dw-pw-tabular">{progressPct}%</span>
-            </div>
-            {renderGauge("dw-pw-edge-gauge", `${phaseLabel}进度`)}
-            {dots}
+                <span className="dw-pw-edge-pct dw-pw-tabular">{progressPct}%</span>
+              </div>
+              {renderGauge("dw-pw-edge-gauge", `${phaseLabel}进度`)}
+              {dots}
+            </button>
           </div>
         </div>
       </div>
@@ -2156,12 +2273,14 @@ export function PomodoroWindowApp() {
 
               <section className="dw-pw-readout-deck" aria-label="计时仪表区">
                 <div className="dw-pw-readout-row" onPointerDown={handleDragPointerDown}>
-                  <div ref={liveClockRef} className="dw-pw-clock-num dw-pw-tabular" role="timer">
+                  <div className="dw-pw-clock-num dw-pw-tabular" role="timer">
                     {isFlow
                       ? flowTimerText(flowSecs)
                       : completionAlert || isGrace
                         ? "00:00"
-                        : timerText(pomo.remainingSeconds)}
+                        : idle
+                          ? timerText(displayMins * 60)
+                          : timerText(pomo.remainingSeconds)}
                   </div>
                   <div className="dw-pw-telemetry">
                     <div className="dw-pw-state-line">
@@ -2180,7 +2299,7 @@ export function PomodoroWindowApp() {
                           : running
                             ? `预计 ${formatEta(pomo.remainingSeconds)} 结束`
                             : idle
-                              ? `设定 ${curMins} 分钟`
+                              ? `设定 ${displayMins} 分钟`
                               : "按空格继续"}
                     </div>
                     <div className="dw-pw-rounds-block">
@@ -2199,7 +2318,7 @@ export function PomodoroWindowApp() {
                   <div className="dw-pw-scale-wrap">
                     <div className="dw-pw-vernier-meta dw-pw-tabular">
                       <span>{bounds.min} 分</span>
-                      <span ref={vernierTargetRef} className="dw-pw-vernier-current">目标 {curMins} 分钟</span>
+                      <span className="dw-pw-vernier-current">{`目标 ${displayMins} 分钟`}</span>
                       <span>{bounds.max} 分</span>
                     </div>
                     <div className="dw-pw-vernier-row">
@@ -2211,7 +2330,7 @@ export function PomodoroWindowApp() {
                         aria-label={`拖动或滚轮调节${phaseLabel}时长`}
                         aria-valuemin={bounds.min}
                         aria-valuemax={bounds.max}
-                        aria-valuenow={curMins}
+                        aria-valuenow={displayMins}
                         title="拖动或滚轮微调时长"
                         onPointerDown={handleRulerPointerDown}
                         onKeyDown={(e) => {
@@ -2233,14 +2352,14 @@ export function PomodoroWindowApp() {
                       </div>
                     </div>
 
-                    <div ref={chipRowRef} className="dw-pw-preset-pills">
+                    <div className="dw-pw-preset-pills">
                       <div className="dw-pw-quick-chips" role="group" aria-label="快捷时长">
                         {quickOptions.map((m) => (
                           <button
                             key={m}
                             type="button"
                             data-quick-min={m}
-                            className={`dw-pw-chip dw-pw-tabular${curMins === m ? " is-selected" : ""}`}
+                            className={`dw-pw-chip dw-pw-tabular${displayMins === m ? " is-selected" : ""}`}
                             onClick={() => savePomoSettings({ [curPhaseKey]: m })}
                           >
                             {m} 分

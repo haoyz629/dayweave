@@ -1822,21 +1822,192 @@ html[data-theme="dark"] .dw-settings-minimap-preview {
   color: var(--w-text-3);
 }
 
-/* Weekday selector pills inside Recurring Modal */
-.dw-weekday-picks {
+/* Recurring Rule Modal — Wide Two-Column Layout */
+.dw-recurring-modal {
+  max-width: 760px;
+}
+.dw-recurring-modal-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.dw-recurring-modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-size: 13px;
+}
+.dw-recurring-modal-footer {
+  flex-shrink: 0;
+  padding: 12px 20px;
+  background: var(--w-surface);
+}
+.dw-recurring-title-input {
+  width: 100%;
+  height: 38px;
+  flex-shrink: 0;
+  padding: 0 12px;
+  font-size: 14px;
+  font-weight: 500;
+}
+.dw-recurring-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+}
+.dw-recurring-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.dw-recurring-section {
+  gap: 12px;
+}
+.dw-recurring-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 24px;
+}
+.dw-recurring-section-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--w-text);
+  flex-shrink: 0;
+}
+.dw-recurring-section-meta {
+  font-size: 12px;
+  color: var(--w-text-3);
+  flex-shrink: 0;
+}
+.dw-recurring-summary-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 66%;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--w-radius-sm);
+  border: 1px solid var(--w-accent-border);
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dw-recurring-freq-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: end;
+}
+.dw-recurring-freq-row > * {
+  min-width: 0;
+}
+.dw-recurring-interval-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  font-size: 12.5px;
+  color: var(--w-text-2);
+  white-space: nowrap;
+}
+.dw-recurring-cycle-card {
+  flex: 1;
+}
+.dw-recurring-interval-input {
+  width: 56px;
+  height: 32px;
+  padding: 0 6px;
+  text-align: center;
+  -moz-appearance: textfield;
+}
+.dw-recurring-interval-input::-webkit-inner-spin-button,
+.dw-recurring-interval-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.dw-recurring-preset-row {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
-.dw-weekday-btn {
-  width: 34px;
-  height: 30px;
-  border-radius: var(--w-radius-md);
+.dw-recurring-preset-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--w-radius-sm);
   border: 1px solid var(--w-border);
-  background: var(--w-card);
+  background: var(--w-control-bg);
+  color: var(--w-text-2);
+  font-size: 12px;
+  font-family: var(--w-font-sans);
+  cursor: pointer;
+  transition: border-color var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease), background-color var(--w-dur-fast) var(--w-ease);
+}
+.dw-recurring-preset-btn:hover {
+  border-color: var(--w-accent-border);
+  color: var(--w-accent-ink);
+}
+.dw-recurring-preset-btn.is-accent {
+  border-color: var(--w-accent-border);
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+  font-weight: 600;
+}
+.dw-recurring-preset-btn.is-accent:hover {
+  background: var(--w-accent);
+  border-color: var(--w-accent);
+  color: var(--w-accent-on);
+}
+.dw-recurring-monthday-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.dw-recurring-inline-note {
+  font-size: 12px;
+  color: var(--w-text-3);
+}
+.dw-recurring-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--w-text-3);
+}
+.dw-recurring-divider {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--w-border);
+}
+
+/* Weekday selector grid inside Recurring Modal */
+.dw-weekday-picks {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+.dw-weekday-btn {
+  width: 100%;
+  height: 30px;
+  border-radius: var(--w-radius-sm);
+  border: 1px solid var(--w-border);
+  background: var(--w-control-bg);
   color: var(--w-text-2);
   font-size: 12px;
   cursor: pointer;
+  transition: border-color var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease), background-color var(--w-dur-fast) var(--w-ease);
 }
 .dw-weekday-btn:hover:not(.is-active) {
   border-color: var(--w-border-strong);
@@ -1847,6 +2018,98 @@ html[data-theme="dark"] .dw-settings-minimap-preview {
   border-color: var(--w-accent);
   color: var(--w-accent-on);
   font-weight: 600;
+}
+
+/* Schedule mode segmented control & duration grid inside Recurring Modal */
+.dw-recurring-mode-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--w-radius-md);
+  border: 1px solid var(--w-seg-track-border);
+  background: var(--w-seg-track);
+  gap: 2px;
+  flex-shrink: 0;
+}
+.dw-recurring-mode-btn {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--w-radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--w-text-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 150ms var(--w-ease), color 150ms var(--w-ease), border-color 150ms var(--w-ease);
+}
+.dw-recurring-mode-btn:hover:not(.is-active) {
+  background: var(--w-seg-hover);
+  color: var(--w-text);
+}
+.dw-recurring-mode-btn.is-active {
+  background: var(--w-seg-thumb);
+  border-color: var(--w-seg-thumb-border);
+  color: var(--w-seg-active-text);
+  font-weight: 600;
+}
+.dw-recurring-dur-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+}
+.dw-recurring-dur-grid .dw-dur-quick-btn {
+  width: 100%;
+  padding: 0;
+  text-align: center;
+}
+
+/* Template checklist card inside Recurring Modal */
+.dw-recurring-subtask-card {
+  flex: 1;
+}
+.dw-recurring-subtask-list {
+  max-height: 196px;
+  overflow-y: auto;
+  margin-bottom: 0;
+}
+.dw-recurring-subtask-idx {
+  font-size: 11.5px;
+  color: var(--w-text-3);
+  min-width: 16px;
+  flex-shrink: 0;
+}
+.dw-recurring-subtask-add {
+  display: flex;
+  gap: 6px;
+}
+.dw-recurring-subtask-add .dw-btn-ghost {
+  height: 32px;
+  padding: 0 12px;
+  flex-shrink: 0;
+}
+@media (max-width: 720px) {
+  .dw-recurring-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.dw-occ-subtask-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+.dw-occ-subtask-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--w-text-2);
+  cursor: pointer;
+}
+.dw-occ-subtask-row.is-done {
+  color: var(--w-text-3);
+  text-decoration: line-through;
 }
 
 /* About & App Updates Card */

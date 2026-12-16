@@ -67,6 +67,7 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-popover-border: var(--w-card-border);
   --fl-popover-shadow: var(--w-shadow-float);
   --fl-dock-radius: 10px;
+  --fl-cap-dock-radius: 12px;
   --fl-dock-bg: color-mix(in oklab, var(--w-surface) 88%, var(--w-bg-base));
   --fl-dock-bg-hover: var(--w-card-hover);
   --fl-dock-border: var(--w-border-strong);
@@ -2325,7 +2326,8 @@ html.dw-floating-doc .dw-tooltip-sub {
   border-radius: 0 0 var(--fl-dock-radius) var(--fl-dock-radius);
   border-top-width: 0;
 }
-.dw-fl-root[data-dock-collapsed="true"]:hover .dw-fl-surface {
+.dw-fl-root[data-dock-collapsed="true"]:hover .dw-fl-surface,
+.dw-fl-root[data-dock-collapsed="true"].is-interacting .dw-fl-surface {
   background: var(--fl-dock-bg-hover);
   border-color: var(--w-accent-border);
 }
@@ -2335,6 +2337,67 @@ html.dw-floating-doc .dw-tooltip-sub {
   inset: 0;
   width: 100%;
   height: 100%;
+  display: flex;
+  align-items: stretch;
+  justify-content: stretch;
+  user-select: none;
+  overflow: hidden;
+  z-index: 70;
+}
+.dw-fl-dock-handle.is-vertical {
+  flex-direction: column;
+}
+.dw-fl-dock-handle.is-horizontal {
+  flex-direction: row;
+}
+
+.dw-fl-dock-drag {
+  flex: 0 0 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  background: color-mix(in oklab, var(--fl-ink-primary) 4.5%, transparent);
+  color: var(--fl-ink-muted);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  transition: background 140ms var(--w-ease), color 140ms var(--w-ease);
+}
+.dw-fl-dock-handle.is-vertical .dw-fl-dock-drag {
+  width: 100%;
+  height: 24px;
+  border-bottom: 1px solid color-mix(in oklab, var(--fl-dock-border) 78%, transparent);
+}
+.dw-fl-dock-handle.is-horizontal .dw-fl-dock-drag {
+  width: 24px;
+  height: 100%;
+  border-right: 1px solid color-mix(in oklab, var(--fl-dock-border) 78%, transparent);
+}
+.dw-fl-dock-drag:hover {
+  background: color-mix(in oklab, var(--w-accent) 12%, transparent);
+  color: var(--fl-ink-primary);
+}
+.dw-fl-dock-drag:active,
+.dw-fl-root[data-dock-collapsed="true"].is-interacting .dw-fl-dock-drag {
+  cursor: grabbing;
+  background: color-mix(in oklab, var(--w-accent) 18%, transparent);
+  color: var(--w-accent-ink);
+}
+.dw-fl-dock-drag:focus-visible {
+  outline: 2px solid var(--w-focus-outline);
+  outline-offset: -2px;
+}
+.dw-fl-dock-handle.is-horizontal .dw-dock-grip {
+  transform: rotate(90deg);
+}
+
+.dw-fl-dock-expand {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   padding: 0;
   border: none;
   background: transparent;
@@ -2343,13 +2406,13 @@ html.dw-floating-doc .dw-tooltip-sub {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  z-index: 70;
+  user-select: none;
   transition: background 150ms var(--w-ease), color 150ms var(--w-ease);
 }
-.dw-fl-dock-handle:hover {
+.dw-fl-dock-expand:hover {
   color: var(--fl-ink-primary);
 }
-.dw-fl-dock-handle:focus-visible {
+.dw-fl-dock-expand:focus-visible {
   outline: 2px solid var(--w-focus-outline);
   outline-offset: -2px;
 }
@@ -2361,13 +2424,13 @@ html.dw-floating-doc .dw-tooltip-sub {
 }
 .dw-fl-dock-handle.is-vertical .dw-fl-dock-tab-inner {
   flex-direction: column;
-  gap: 6px;
-  padding: 7px 0;
+  gap: 5px;
+  padding: 6px 0;
 }
 .dw-fl-dock-handle.is-horizontal .dw-fl-dock-tab-inner {
   flex-direction: row;
   gap: 7px;
-  padding: 0 10px;
+  padding: 0 9px;
 }
 
 .dw-fl-dock-active-dot {
@@ -2435,8 +2498,166 @@ html.dw-floating-doc .dw-tooltip-sub {
   max-width: none;
   padding: 0 5px;
 }
-.dw-fl-dock-handle:hover .dw-fl-dock-count {
+.dw-fl-dock-expand:hover .dw-fl-dock-count {
   transform: scale(1.04);
+}
+
+/* Capsule Mode Edge-Collapsed Endcap (Side 32x46 · Top 136x26) */
+.dw-fl-root[data-view="capsule"][data-dock-collapsed="true"][data-docked="right"] .dw-fl-surface {
+  border-radius: var(--fl-cap-dock-radius) 0 0 var(--fl-cap-dock-radius);
+  border-right-width: 0;
+}
+.dw-fl-root[data-view="capsule"][data-dock-collapsed="true"][data-docked="left"] .dw-fl-surface {
+  border-radius: 0 var(--fl-cap-dock-radius) var(--fl-cap-dock-radius) 0;
+  border-left-width: 0;
+}
+.dw-fl-dock-handle.is-capsule {
+  overflow: hidden;
+}
+.dw-fl-dock-handle.is-capsule.is-vertical .dw-fl-dock-tab-inner {
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+  gap: 5px;
+  padding: 4px 2px;
+}
+.dw-fl-dock-handle.is-capsule.is-vertical.is-edge-right[data-dock-state="active"] .dw-fl-dock-tab-inner {
+  padding-right: 3.5px;
+  padding-left: 1.5px;
+}
+.dw-fl-dock-handle.is-capsule.is-vertical.is-edge-left[data-dock-state="active"] .dw-fl-dock-tab-inner {
+  padding-left: 3.5px;
+  padding-right: 1.5px;
+}
+.dw-fl-dock-handle.is-capsule.is-horizontal .dw-fl-dock-tab-inner {
+  width: 100%;
+  height: 100%;
+  flex-direction: row;
+  gap: 6px;
+  padding: 0 9px;
+}
+.dw-fl-dock-handle.is-capsule.is-horizontal[data-dock-state="active"] .dw-fl-dock-tab-inner {
+  padding-bottom: 1px;
+}
+.dw-fl-dock-handle.is-capsule .dw-fl-dock-active-dot {
+  width: 5.5px;
+  height: 5.5px;
+}
+.dw-fl-dock-handle.is-capsule .dw-fl-dock-active-dot.is-subtle {
+  width: 5px;
+  height: 5px;
+  opacity: 0.78;
+  box-shadow: none;
+}
+.dw-fl-cap-dock-cue {
+  width: 10px;
+  height: 2.5px;
+  border-radius: var(--fl-pill-radius);
+  background: var(--fl-ink-faint);
+  flex-shrink: 0;
+  transition: width 150ms var(--w-ease), background-color 150ms var(--w-ease);
+}
+.dw-fl-dock-handle.is-capsule .dw-fl-dock-expand:hover .dw-fl-cap-dock-cue {
+  width: 12px;
+  background: var(--w-accent);
+}
+.dw-fl-dock-handle.is-capsule[data-dock-state="empty"] .dw-fl-dock-expand:hover .dw-fl-cap-dock-cue {
+  background: var(--fl-ink-muted);
+}
+.dw-fl-dock-handle.is-capsule.is-vertical .dw-fl-dock-count {
+  min-width: 20px;
+  max-width: 24px;
+  height: 18px;
+  padding: 0 3px;
+}
+.dw-fl-dock-handle.is-capsule.is-vertical .dw-fl-dock-count.is-compact {
+  min-width: 21px;
+  max-width: 24px;
+  padding: 0 1px;
+  font-size: 9px;
+  letter-spacing: -0.06em;
+}
+.dw-fl-dock-handle.is-capsule.is-vertical[data-dock-state="done"] .dw-fl-dock-count.is-done {
+  width: 22px;
+  min-width: 22px;
+  max-width: 22px;
+  height: 22px;
+  font-size: 12px;
+}
+.dw-fl-dock-handle.is-capsule.is-horizontal .dw-fl-dock-count {
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  font-size: 10.5px;
+}
+.dw-fl-cap-dock-time {
+  font-family: var(--w-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.015em;
+  color: var(--fl-ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.dw-fl-cap-dock-time.is-active {
+  color: var(--w-accent-ink);
+  font-weight: 700;
+}
+.dw-fl-cap-dock-time.is-done {
+  font-family: var(--w-font-sans);
+  color: var(--w-success-text);
+}
+.dw-fl-cap-dock-time.is-empty {
+  font-family: var(--w-font-sans);
+  color: var(--fl-ink-muted);
+}
+.dw-fl-cap-dock-rail {
+  position: absolute;
+  background: var(--w-progress-track);
+  border-radius: var(--fl-pill-radius);
+  overflow: hidden;
+  pointer-events: none;
+}
+.dw-fl-cap-dock-rail > i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  transition: transform 300ms var(--w-ease);
+}
+.dw-fl-cap-dock-rail.is-vertical {
+  top: 4px;
+  bottom: 4px;
+  width: 2.5px;
+}
+.dw-fl-dock-handle.is-edge-right .dw-fl-cap-dock-rail.is-vertical {
+  right: 0;
+}
+.dw-fl-dock-handle.is-edge-left .dw-fl-cap-dock-rail.is-vertical {
+  left: 0;
+}
+.dw-fl-cap-dock-rail.is-vertical > i {
+  transform-origin: top center;
+}
+.dw-fl-cap-dock-rail.is-horizontal {
+  left: 6px;
+  right: 6px;
+  bottom: 0;
+  height: 2px;
+}
+.dw-fl-cap-dock-rail.is-horizontal > i {
+  transform-origin: left center;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dw-fl-cap-dock-cue,
+  .dw-fl-cap-dock-rail > i,
+  .dw-fl-dock-count {
+    transition: none;
+  }
 }
 
 /* =========================================================================
@@ -2502,7 +2723,7 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-card-bd: var(--w-border-strong);
 }
 
-.dw-fl-root[data-theme="dark"].is-interacting .dw-fl-surface {
+.dw-fl-root[data-theme="dark"].is-interacting:not([data-dock-collapsed="true"]) .dw-fl-surface {
   background: color-mix(in oklab, var(--w-canvas) 84%, transparent);
   border-color: var(--w-accent-border);
 }
@@ -2858,6 +3079,7 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-well-bg: color-mix(in oklab, var(--w-input) 82%, transparent);
   --fl-well-border: var(--w-quick-border);
   --fl-dock-radius: 10px;
+  --fl-cap-dock-radius: 12px;
   --fl-dock-bg: color-mix(in oklab, var(--w-card) 94%, var(--w-bg-base));
   --fl-dock-bg-hover: var(--w-card-hover);
   --fl-dock-border: var(--w-card-border);
@@ -2923,6 +3145,7 @@ html.dw-floating-doc .dw-tooltip-sub {
     0 10px 24px -6px oklch(14% 0.010 60 / 0.22),
     0 2px 6px oklch(14% 0.010 60 / 0.10);
   --fl-dock-radius: 0px;
+  --fl-cap-dock-radius: 0px;
   --fl-dock-bg: var(--w-card);
   --fl-dock-bg-hover: var(--w-panel);
   --fl-dock-border: var(--w-card-border);
@@ -2980,10 +3203,34 @@ html.dw-floating-doc .dw-tooltip-sub {
 :root[data-style="terrazzo"] .dw-fl-dock-active-dot {
   box-shadow: none;
 }
+:root[data-style="terrazzo"] .dw-fl-cap-dock-cue {
+  width: 8px;
+  height: 2px;
+  border-radius: 0px;
+}
+:root[data-style="terrazzo"] .dw-fl-cap-dock-rail {
+  border-radius: 0px;
+}
+:root[data-style="terrazzo"] .dw-fl-cap-dock-rail.is-vertical {
+  top: 0;
+  bottom: 0;
+  width: 3px;
+}
+:root[data-style="terrazzo"] .dw-fl-cap-dock-rail.is-horizontal {
+  left: 0;
+  right: 0;
+  height: 2.5px;
+}
+:root[data-style="terrazzo"] .dw-fl-dock-handle.is-vertical .dw-fl-dock-drag {
+  border-bottom: 1.5px solid var(--w-card-border);
+}
+:root[data-style="terrazzo"] .dw-fl-dock-handle.is-horizontal .dw-fl-dock-drag {
+  border-right: 1.5px solid var(--w-card-border);
+}
 :root[data-style="terrazzo"] .dw-fl-root[data-dock-collapsed="true"]:hover .dw-fl-surface {
   border-color: var(--w-accent);
 }
-:root[data-style="terrazzo"] .dw-fl-root[data-dock-collapsed="true"]:hover .dw-fl-dock-count:not(.is-done):not(.is-zero) {
+:root[data-style="terrazzo"] .dw-fl-root[data-dock-collapsed="true"] .dw-fl-dock-expand:hover .dw-fl-dock-count:not(.is-done):not(.is-zero) {
   background: var(--w-accent);
   color: var(--w-accent-on);
   border-color: var(--w-accent);

@@ -439,22 +439,80 @@
 }
 
 /* =========================================================================
-   FORM 3: EDGE-DOCKED TAB (120x68px, Flush Screen Edge + Clear Progress Gauge)
+   FORM 3: EDGE-DOCKED TAB (120x88px = 22px Move-Icon Bar + 66px Expand Body)
    ========================================================================= */
 
 .dw-pw-edge-tab {
   width: 120px;
-  height: 68px;
-  gap: var(--pw-sp-2);
-  padding: var(--pw-sp-2) var(--pw-sp-3);
+  height: 88px;
+  padding: 0;
+  gap: 0;
   align-items: stretch;
-  justify-content: center;
-  cursor: grab;
-  touch-action: none;
+  justify-content: stretch;
+  user-select: none;
 }
 
-.dw-pw-edge-tab:active {
+.dw-pw-edge-drag {
+  flex: 0 0 22px;
+  height: 22px;
+  width: 100%;
+  padding: 0;
+  border: none;
+  border-bottom: 1px solid var(--pw-hairline);
+  background: var(--pw-surface-sub);
+  color: var(--w-text-3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  transition: background-color var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-pw-edge-drag:hover {
+  background: color-mix(in oklab, var(--p-color) 11%, var(--pw-surface-sub));
+  color: var(--w-text);
+}
+
+.dw-pw-edge-drag:active,
+.dw-pw-edge-tab.is-dragging .dw-pw-edge-drag {
   cursor: grabbing;
+  background: color-mix(in oklab, var(--p-color) 16%, var(--pw-surface-sub));
+  color: var(--p-ink);
+}
+
+.dw-pw-edge-drag:focus-visible,
+.dw-pw-edge-expand:focus-visible {
+  outline: 2px solid var(--w-focus-outline);
+  outline-offset: -2px;
+}
+
+:root[data-style="terrazzo"] .dw-pw-edge-drag {
+  border-bottom: 1.5px solid var(--w-card-border);
+}
+
+.dw-pw-edge-expand {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  padding: 7px var(--pw-sp-3);
+  border: none;
+  background: transparent;
+  color: inherit;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  user-select: none;
+  text-align: left;
+  transition: background-color var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-pw-edge-expand:hover {
+  background: color-mix(in oklab, var(--p-color) 5%, transparent);
 }
 
 .dw-pw-edge-top {
@@ -563,6 +621,7 @@
   padding: var(--pw-sp-2) var(--pw-sp-3) var(--pw-sp-2) var(--pw-sp-3);
   border-bottom: 1px solid var(--pw-hairline);
   cursor: grab;
+  user-select: none;
   touch-action: none;
 }
 
@@ -678,6 +737,7 @@
   justify-content: space-between;
   gap: var(--pw-sp-3);
   cursor: grab;
+  user-select: none;
   touch-action: none;
 }
 

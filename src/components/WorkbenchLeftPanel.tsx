@@ -47,6 +47,7 @@ interface WorkbenchLeftPanelProps {
   onInspectRecurringRule?: (ruleId: string) => void;
   onToggleTaskDone: (task: Task) => void;
   onToggleOccurrenceDone: (occ: RecurringOccurrence) => void;
+  onToggleOccurrenceSubtaskDone?: (occ: RecurringOccurrence, subtaskId: string) => void;
   onToggleSubtaskDone: (task: Task, subtaskId: string) => void;
   onQuickScheduleSubtask: (task: Task, subtask: Subtask) => void;
   onLocateSubtaskSchedule: (task: Task, subtask: Subtask) => void;
@@ -104,6 +105,88 @@ const SubtaskMiniIcon = () => (
   </svg>
 );
 
+function OccurrenceSubtasks({
+  occ,
+  onToggle,
+  onExpand,
+  onCollapse,
+}: {
+  occ: RecurringOccurrence;
+  onToggle?: (occ: RecurringOccurrence, subtaskId: string) => void;
+  onExpand?: (trigger: HTMLButtonElement) => void;
+  onCollapse?: (trigger: HTMLButtonElement) => void;
+}) {
+  const subs = occ.subtasks ?? [];
+  const [expanded, setExpanded] = useState(false);
+  const prevExpandedRef = useRef(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const prev = prevExpandedRef.current;
+    prevExpandedRef.current = expanded;
+    if (!triggerRef.current) return;
+    if (expanded && !prev) onExpand?.(triggerRef.current);
+    else if (!expanded && prev) onCollapse?.(triggerRef.current);
+  }, [expanded, onExpand, onCollapse]);
+  if (subs.length === 0) return null;
+  const doneCount = subs.filter((s) => s.done).length;
+  const allDone = doneCount === subs.length;
+  const toggleText = expanded ? "收起子任务" : "查看子任务";
+  return (
+    <div
+      className="dw-all-task-subtasks"
+      aria-label={`${occ.title} 子任务`}
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => event.stopPropagation()}
+    >
+      <button
+        ref={triggerRef}
+        type="button"
+        className={`dw-all-task-subtasks-toggle${allDone ? " is-complete" : ""}`}
+        aria-expanded={expanded}
+        aria-label={`${toggleText}（${doneCount}/${subs.length}）`}
+        onClick={(event) => {
+          event.stopPropagation();
+          setExpanded((v) => !v);
+        }}
+        {...tip(toggleText, { side: "top" })}
+      >
+        <span className="dw-all-task-subtasks-pill">
+          <SubtaskMiniIcon />
+          <span className="tabular-nums">{doneCount}/{subs.length}</span>
+          <svg
+            className="dw-all-task-subtasks-chev"
+            width="10"
+            height="10"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.9"
+            aria-hidden="true"
+          >
+            <path strokeLinecap="round" strokeLinejoin="round" d="M4.25 6.25L8 10l3.75-3.75" />
+          </svg>
+        </span>
+      </button>
+      {expanded && (
+        <div className="dw-occ-subtask-list">
+          {subs.map((sub) => (
+            <label key={sub.id} className={`dw-occ-subtask-row${sub.done ? " is-done" : ""}`}>
+              <input
+                type="checkbox"
+                className="dw-checkbox"
+                checked={sub.done}
+                aria-label={sub.text}
+                onChange={() => onToggle?.(occ, sub.id)}
+              />
+              <span {...tip(sub.text, { side: "top" })}>{sub.text}</span>
+            </label>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 
 
 function formatCompactRange(start: string, end: string): string {
@@ -151,6 +234,7 @@ export function WorkbenchLeftPanel({
   onInspectRecurringRule,
   onToggleTaskDone,
   onToggleOccurrenceDone,
+  onToggleOccurrenceSubtaskDone,
   onToggleSubtaskDone,
   onQuickScheduleSubtask,
   onLocateSubtaskSchedule,
@@ -749,6 +833,12 @@ export function WorkbenchLeftPanel({
                             <span className="dw-event-micro-chip">重复</span>
                           </div>
                           {occ.note.trim() && <div className="dw-woven-item-note">{occ.note.trim()}</div>}
+                          <OccurrenceSubtasks
+                            occ={occ}
+                            onToggle={onToggleOccurrenceSubtaskDone}
+                            onExpand={locateExpandedFlexTask}
+                            onCollapse={keepCollapsedCardVisible}
+                          />
                         </div>
                       </div>
                       {!occ.done ? (
@@ -969,8 +1059,26 @@ export function WorkbenchLeftPanel({
                               </span>
                             )}
                             <span className="dw-event-micro-chip is-mono">{fmtDuration(occ.duration)}</span>
+                            {(occ.subtasks?.length ?? 0) > 0 && (() => {
+                              const occSubs = occ.subtasks ?? [];
+                              const subDone = occSubs.filter((s) => s.done).length;
+                              return (
+                                <span
+                                  className={`dw-event-micro-chip is-mono${subDone === occSubs.length ? " is-complete" : ""}`}
+                                >
+                                  <SubtaskMiniIcon />
+                                  {subDone}/{occSubs.length}
+                                </span>
+                              );
+                            })()}
                           </div>
                           {noteText && <div className="dw-woven-item-note">{noteText}</div>}
+                          <OccurrenceSubtasks
+                            occ={occ}
+                            onToggle={onToggleOccurrenceSubtaskDone}
+                            onExpand={locateExpandedFlexTask}
+                            onCollapse={keepCollapsedCardVisible}
+                          />
                         </div>
                       </div>
                       {!occ.done ? (
@@ -1197,25 +1305,33 @@ export function WorkbenchLeftPanel({
                       className={`dw-flex-card has-hover-action${!occ.done ? " has-dual-hover-action" : ""}`}
                       style={{ "--dw-flex-accent": getTaskDotHex(occ.tagId) } as CSSProperties}
                     >
-                      <div className="dw-flex-card-left">
-                        <input
-                          type="checkbox"
-                          className="dw-checkbox"
-                          checked={occ.done}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={() => onToggleOccurrenceDone(occ)}
-                        />
-                        <RecurringIcon />
-                        <span className={`dw-flex-card-title${occ.done ? " is-done" : ""}`}>
-                          {occ.title}
-                        </span>
-                        <FocusCount taskId={occ.id} />
+                      <div className="dw-flex-card-head">
+                        <div className="dw-flex-card-left">
+                          <input
+                            type="checkbox"
+                            className="dw-checkbox"
+                            checked={occ.done}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => onToggleOccurrenceDone(occ)}
+                          />
+                          <RecurringIcon />
+                          <span className={`dw-flex-card-title${occ.done ? " is-done" : ""}`}>
+                            {occ.title}
+                          </span>
+                          <FocusCount taskId={occ.id} />
+                        </div>
+                        <div className="dw-flex-card-right">
+                          {occ.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
+                          {occ.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
+                          <span className="dw-meta-inline">全天</span>
+                        </div>
                       </div>
-                      <div className="dw-flex-card-right">
-                        {occ.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
-                        {occ.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
-                        <span className="dw-meta-inline">全天</span>
-                      </div>
+                      <OccurrenceSubtasks
+                        occ={occ}
+                        onToggle={onToggleOccurrenceSubtaskDone}
+                        onExpand={locateExpandedFlexTask}
+                        onCollapse={keepCollapsedCardVisible}
+                      />
                       {!occ.done ? (
                         <div className="dw-hover-action-group dw-flex-hover-action is-dual">
                           {onStartFocus && (

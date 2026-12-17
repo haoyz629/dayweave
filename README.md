@@ -2,56 +2,99 @@
   <img src="src-tauri/icons/dayweave.svg" width="72" height="72" alt="今序图标" />
   <h1>今序 · Dayweave</h1>
   <p><strong>把待办放进真实的一天。</strong></p>
-  <p>Windows 上的本地任务与日程工作台。无需注册，离线也能安排、查看和完成任务。</p>
-  <p><strong><a href="https://github.com/haoyz629/dayweave/releases/latest">下载 Windows 安装包</a></strong> · <a href="#本地开发">本地开发</a> · <a href="LICENSE">MIT License</a></p>
+  <p>Windows 本地任务排程与番茄计时工具。不用注册账号，数据存在本机 SQLite 里，断网也能正常用。</p>
+  <p>
+    <strong><a href="https://github.com/haoyz629/dayweave/releases/latest">下载 Windows 安装包</a></strong>
+    · <a href="#从待办到时间轴">功能演示</a>
+    · <a href="#本地-mcp">本地 MCP</a>
+    · <a href="#本地开发">本地开发</a>
+    · <a href="LICENSE">MIT License</a>
+  </p>
+  <p>
+    <sub>本地 SQLite · 三套主题 · 独立番茄窗 · 桌面浮窗 · 可选本地 MCP</sub>
+  </p>
 </div>
 
-<img src="docs/assets/preview-day-split.png" alt="今序的日视图：斜线分割的浅色与深色界面，左侧是待安排与全天／多日任务，右侧时间轴可并排显示重叠任务" />
+<img src="docs/assets/readme-hero-split.png" alt="今序日视图：浅色与暗色分屏，左侧是待安排和跨日任务，右侧时间轴可以并排查看重叠日程" />
 
-## 从待办到日程
+---
 
-1. **先记下。** 不确定什么时候做，就放进「待安排」。快录支持直接输入时长、时间和标签，例如 `评审方案 14:30 1.5h #工作`。
-2. **给任务合适的位置。** 没有固定时段的事设为「全天／多日」；有明确时间的事拖到日时间轴。同一时段的多件事可以并排查看。
-3. **给大任务先排下一步。** 保留父任务的日期范围，把一个子任务单独排进今天。完成后，它会计入当天进度。
+## 从待办到时间轴
 
-任务、排期和完成记录保存在本机 SQLite 数据库中。安排、查看和完成任务不依赖云端账号；检查更新、更新节假日数据等功能需要联网。
+- **直接输入排期**：在顶部输入 `今天 评审发布清单 15:30 1h #工作 #P1`，会自动识别日期、时间、标签和优先级，回车就能排到时间轴上。
+- **拖拽安排与子任务**：还没定时间的事先放「待安排」，想做时直接拖进时间轴；跨日的大任务可以只把下一步子任务排进今天，勾掉后会计入当天进度。
+- **昨天没做完的直接接上**：逾期任务会汇总在顶部「逾期」里，点一下就能避开今天已有安排、填进最近的空档，排错了也能撤回。
 
-## 日常使用
+![今序日视图演示：快捷输入、待安排拖进时间轴与逾期任务排入今日空档](docs/assets/demo-day-workflow.gif)
 
-- **月历**：查看跨日任务、农历、节气和法定节假日，也可直接把待安排任务拖放到日期上。
-- **重复事项与提醒**：支持每天、法定工作日、每周指定日期或每月固定日期；调整规则保留历史记录。定时任务可设置 Windows 开始前或结束前提醒。
-- **桌面浮窗**：在悬浮胶囊、今日轻单、紧凑月历和桌面大月历之间切换；可用全局快捷键唤出快录，不必先打开主窗口。
-- **多维看板**：回看完成趋势、活跃时段与标签分布，或检查未来哪些天排得太满、哪些时段有重叠。
-- **离线备份**：在「偏好设置 → 数据管理」导出 `.dayweave-backup` 文件，或将备份复制到新电脑后恢复。恢复会先在 `%APPDATA%\com.dayweave.desktop\backups` 留存原数据，再替换任务、标签、草稿、重复历史和回收站；不合并数据，也不改动设备设置。备份文件未加密，请妥善保管。
+---
+
+## 三套主题，浅色与暗色都支持
+
+主窗口、番茄计时窗和桌面浮窗会同步切换外观，三套风格都支持跟随系统、浅色和暗色：
+
+| 主题 | 风格说明 |
+| :--- | :--- |
+| **Skylight 天光云母**（默认） | 浅蓝云母底色配蓝色强调，暗色为纯中性灰阶 |
+| **Coral 温润棉纸** | 暖灰底色配白卡，当前时刻与重点用暖珊瑚红标出 |
+| **Terrazzo 建筑暖纸** | 暖米白纸面、直角深色边框与砖红强调 |
+
+![今序三套主题演示：Skylight 天光云母、Coral 温润棉纸、Terrazzo 建筑暖纸及浅暗模式切换](docs/assets/demo-themes.gif)
+
+---
+
+## 番茄计时与专注记录
+
+- **独立番茄窗**：可以绑定具体任务或子任务开始倒计时。窗口支持吸附在屏幕左右边缘，贴边收成窄条、悬停展开；到点时如果还在状态，也可以顺着继续记心流时间。
+- **专注复盘**：完成的番茄会自动记录下来。在多维看板里可以看到每天专注了多久、哪些时段最常专注，以及花在每个任务和标签上的时间。
+
+![今序番茄计时演示：独立番茄窗计时与多维看板专注趋势、时段热力图和任务专注排行](docs/assets/demo-pomodoro-focus.gif)
+
+---
+
+## 其他常用功能
+
+- **月历与节假日**：查看跨日任务、农历、节气和休/班标记，也可以把待安排任务直接拖到具体日期上。
+- **重复事项与提醒**：支持每天、法定工作日、每周、每月以及自定义间隔，重复任务也能带子任务；改规则不影响历史完成记录，定时任务可以开 Windows 提醒。
+- **桌面浮窗**：可以在悬浮胶囊、今日轻单、紧凑月历和桌面大月历之间切换，按全局快捷键随时记一条，不用切回主窗口。
+- **离线备份与恢复**：在「偏好设置 → 数据管理」导出 `.dayweave-backup` 文件就能迁到新电脑。恢复前会先把原数据存到 `%APPDATA%\com.dayweave.desktop\backups`，再替换任务、标签、草稿、重复历史和回收站，不动设备设置（备份文件未加密，请自行保管）。
+
+> 任务、排期、番茄和完成记录都存在本机 SQLite 里，日常使用不依赖联网；只有检查应用更新、更新年度节假日数据时才会访问网络。
 
 <details>
-<summary>查看更多界面截图</summary>
+<summary>查看更多界面截图（月历 · 桌面浮窗 · 多维看板）</summary>
 
-**月历**
+**月历视图**
 
-![今序月历：跨日任务、节气和休班标记](docs/assets/preview-month-view.png)
+![今序月历：跨日任务条、农历节气与休班标记](docs/assets/readme-month-view.png)
 
-**桌面浮窗**
+**桌面浮窗（今日轻单 · 桌面月历 · 悬浮胶囊）**
 
-![今序桌面浮窗的任务清单与日历](docs/assets/preview-floating-widget.png)
+![今序桌面浮窗的任务清单、月历与悬浮胶囊](docs/assets/readme-floating-widget.png)
 
-**多维看板**
+**多维看板（任务复盘）**
 
-![今序多维看板：完成趋势、日历热力图与标签分布](docs/assets/preview-insights-board.png)
+![今序多维看板：周期完成率、趋势曲线与标签分布](docs/assets/readme-insights-board.png)
 
 </details>
 
-## 下载与安装
-
-支持 **Windows 10／11（64 位）**。到 [GitHub Releases](https://github.com/haoyz629/dayweave/releases/latest) 下载 `.exe` 安装包。已发布版本支持哪些功能，以对应的发布说明为准；本页介绍的是仓库当前源码（`0.2.15`）。
+---
 
 ## 本地 MCP
 
-当前源码提供可选的本地 MCP 服务，默认关闭。需要让支持 MCP 的客户端查询或修改任务时，在「偏好设置 → 本地 MCP」启用服务，并复制接入配置。默认地址为 `http://127.0.0.1:38471/mcp`；服务仅监听本机，要求 Bearer Token 鉴权。日常使用今序无需开启 MCP。
+今序内置了可选的本地 MCP 服务，默认关闭。如果你想让支持 MCP 的 AI 客户端查询或修改任务：
+
+- 在「偏好设置 → 本地 MCP」里打开服务，复制接入配置即可；
+- 默认地址是 `http://127.0.0.1:38471/mcp`，只监听本机，访问需要 Bearer Token；
+- 日常使用今序不需要开启。
+
+## 下载与安装
+
+支持 **Windows 10 / 11（64 位）**，到 [GitHub Releases](https://github.com/haoyz629/dayweave/releases/latest) 下载最新的 `.exe` 安装包。
 
 ## 本地开发
 
-技术栈：**Tauri v2 · React · TypeScript · Rust · SQLite**。在 Windows 上准备 Node.js 22+、Rust 工具链和 [Tauri 构建依赖](https://v2.tauri.app/start/prerequisites/#windows)，然后在仓库根目录运行：
+技术栈：**Tauri v2 · React · TypeScript · Rust · SQLite**。在 Windows 上准备好 Node.js 22+、Rust 工具链和 [Tauri 构建依赖](https://v2.tauri.app/start/prerequisites/#windows)，然后在仓库根目录运行：
 
 ```powershell
 npm ci
@@ -60,6 +103,6 @@ npm run tauri:dev
 
 ## 反馈与许可
 
-欢迎在 [GitHub Issues](https://github.com/haoyz629/dayweave/issues) 反馈问题或建议。报错时可以附上应用版本、Windows 版本和复现步骤，记得隐去截图中的私人任务和 MCP 令牌。
+有问题或建议欢迎提 [GitHub Issues](https://github.com/haoyz629/dayweave/issues)。反馈报错时尽量带上应用版本、Windows 版本和复现步骤，记得挡住截图里的私人任务和 MCP 令牌。
 
 本项目采用 [MIT License](LICENSE)；第三方依赖与素材适用各自的许可证。感谢 [Linux.do 社区](https://linux.do/)。

@@ -68,7 +68,7 @@ html:not(.dw-floating-doc), body:not(.dw-floating-doc) { overflow-x: clip; }
   cursor: not-allowed;
 }
 .dw-task-focus > button:focus-visible, .dw-focus-group > button:focus-visible,
-.dw-focus-plot:focus-within, .dw-focus-hour span:focus-visible {
+.dw-focus-hour span:focus-visible {
   outline: 2px solid var(--w-focus-outline);
   outline-offset: -2px;
 }
@@ -127,12 +127,68 @@ html:not(.dw-floating-doc), body:not(.dw-floating-doc) { overflow-x: clip; }
 }
 .dw-focus-trend, .dw-focus-slots { padding: 16px 24px; }
 .dw-focus-readout { color: var(--w-text-2); font-size: 13px; }
+.dw-focus-readout-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+}
+.dw-focus-readout-row .dw-focus-readout {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  line-height: 1.4;
+}
+.dw-focus-readout-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--w-border-strong);
+  flex: none;
+}
+.dw-focus-readout-dot.is-active {
+  background: var(--w-accent-ink);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--w-accent-ink) 24%, transparent);
+}
+.dw-focus-readout-date {
+  font-family: var(--w-font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--w-text);
+}
+.dw-focus-review .dw-focus-readout-dur {
+  color: var(--w-text-2);
+  font-weight: 600;
+}
+.dw-focus-review .dw-focus-readout-dur.is-active { color: var(--w-accent-ink); }
+.dw-focus-readout-sep {
+  color: var(--w-text-3);
+  opacity: 0.6;
+}
+.dw-focus-readout-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--w-text-3);
+}
 .dw-focus-plot {
   position: relative;
-  height: 150px;
-  margin: 20px 16px 28px 56px;
-  font-size: 12px;
-  color: var(--w-text-2);
+  height: 168px;
+  margin: 22px 12px 30px 56px;
+  font-size: 11px;
+  color: var(--w-text-3);
+}
+.dw-focus-plot:has(> input:focus-visible) {
+  outline: 2px solid var(--w-focus-outline);
+  outline-offset: 8px;
+  border-radius: var(--w-radius-sm);
+}
+.dw-focus-plot:has(> input:focus-visible) .dw-focus-marker span {
+  box-shadow: 0 0 0 2px var(--w-card), 0 0 0 4px var(--w-focus-outline);
 }
 .dw-focus-plot svg, .dw-focus-plot input {
   position: absolute;
@@ -141,41 +197,81 @@ html:not(.dw-floating-doc), body:not(.dw-floating-doc) { overflow-x: clip; }
   height: 100%;
   color: var(--w-accent-ink);
 }
+.dw-focus-plot svg {
+  overflow: visible;
+  pointer-events: none;
+}
 .dw-focus-plot input {
   margin: 0;
   opacity: 0;
   cursor: crosshair;
 }
+.dw-focus-plot input:focus { outline: none; }
 .dw-focus-gridline {
   position: absolute;
-  width: 100%;
-  border-top: 1px solid var(--w-border);
+  left: 0;
+  right: 0;
+  border-top: 1px dashed var(--w-grid-line);
+  pointer-events: none;
+}
+.dw-focus-gridline.is-base {
+  border-top-style: solid;
+  border-top-color: var(--w-border);
 }
 .dw-focus-gridline span {
   position: absolute;
   right: calc(100% + 10px);
+  top: 0;
+  font-family: var(--w-font-mono);
+  font-size: 11px;
+  color: var(--w-text-3);
   white-space: nowrap;
   transform: translateY(-50%);
 }
 .dw-focus-date {
   position: absolute;
-  top: calc(100% + 8px);
+  top: calc(100% + 10px);
+  font-family: var(--w-font-mono);
+  font-size: 11px;
+  color: var(--w-text-3);
+  white-space: nowrap;
   transform: translateX(-50%);
+  pointer-events: none;
+}
+.dw-focus-date.is-start { transform: translateX(0); }
+.dw-focus-date.is-end { transform: translateX(-100%); }
+.dw-focus-dot {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--w-card);
+  border: 1.75px solid var(--w-accent-ink);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
 }
 .dw-focus-marker {
   position: absolute;
-  height: 100%;
-  width: 1px;
-  background: var(--w-accent-border);
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1px dashed var(--w-accent-border);
+  pointer-events: none;
 }
 .dw-focus-marker span {
   position: absolute;
+  left: -0.5px;
   transform: translate(-50%, -50%);
-  width: 9px;
-  height: 9px;
-  background: var(--w-accent-ink);
+  width: 10px;
+  height: 10px;
+  background: var(--w-text-3);
   border: 2px solid var(--w-card);
   border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--w-border);
+}
+.dw-focus-marker span.is-active {
+  background: var(--w-accent-ink);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--w-accent-ink) 26%, transparent);
 }
 .dw-focus-matrix {
   display: grid;
@@ -229,5 +325,7 @@ html:not(.dw-floating-doc), body:not(.dw-floating-doc) { overflow-x: clip; }
   .dw-focus-group > button strong { grid-column: 2 / -1; padding-bottom: 8px; }
   .dw-focus-group .dw-focus-track { display: none; }
   .dw-focus-group .dw-focus-entry > div:first-child { display: block; }
-  .dw-focus-date:not(:first-of-type):not(:last-of-type) { display: none; }
+  .dw-focus-trend, .dw-focus-slots { padding: 14px 16px; }
+  .dw-focus-plot { margin: 20px 8px 28px 48px; }
+  .dw-focus-date:not(.is-start):not(.is-end):not(.is-only) { display: none; }
 }

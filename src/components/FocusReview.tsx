@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import type { RecurringOccurrence, Tag, Task } from "../types/dayweave";
 import { buildFocusReview, focusDuration, type FocusGroup } from "../utils/focusStats";
 import { useFocusHistory, SessionList } from "./FocusHistory";
@@ -41,7 +41,7 @@ export function FocusReview({ from, to, tasks, occurrences, tags }: ReviewProps)
             className={`dw-tab-btn${heatmap ? " is-active" : ""}`}>时段热力图</button>
         </div>
       </div>
-      {heatmap ? <FocusSlots slots={data.slots} /> : <DailyTrend days={data.days} />}
+      {heatmap ? <FocusSlots slots={data.slots} /> : <DailyTrend key={`${from}:${to}`} days={data.days} />}
     </section>
     <section className="dw-insights-list-card dw-focus-review" aria-label="专注时长分布">
       <div className="dw-insights-list-head">
@@ -61,39 +61,135 @@ export function FocusReview({ from, to, tasks, occurrences, tags }: ReviewProps)
   </>;
 }
 
+const Y_TICK_STEPS = [5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 120, 150, 200, 250, 300];
+
+function buildYScale(maxSeconds: number) {
+  const maxMin = maxSeconds / 60;
+  const step = Y_TICK_STEPS.find(s => s * 3 >= Math.max(15, maxMin)) ?? Math.ceil(maxMin / 180) * 60;
+  return {
+    ceiling: step * 3,
+    ticks: [
+      { pos: 0, value: step * 3 },
+      { pos: 1 / 3, value: step * 2 },
+      { pos: 2 / 3, value: step },
+      { pos: 1, value: 0 },
+    ],
+  };
+}
+
+function smoothTrendPath(points: [number, number][]): string {
+  if (points.length === 0) return "";
+  if (points.length === 1) return `M ${points[0][0]} ${points[0][1]}`;
+  let d = `M ${points[0][0]} ${points[0][1]}`;
+  for (let i = 0; i < points.length - 1; i++) {
+    const [x0, y0] = points[i];
+    const [x1, y1] = points[i + 1];
+    const cx = (x0 + x1) / 2;
+    d += ` C ${cx} ${y0}, ${cx} ${y1}, ${x1} ${y1}`;
+  }
+  return d;
+}
+
 function DailyTrend({ days }: { days: ReturnType<typeof buildFocusReview>["days"] }) {
+  const gradId = useId();
   const [cursor, setCursor] = useState<number>();
-  const max = Math.max(...days.map(day => day.seconds));
-  const ceiling = Math.max(10, Math.ceil(max / 600) * 10);
-  const last = days.length - 1;
-  const index = cursor ?? days.reduce((previous, day, i) => day.count ? i : previous, 0);
+  const last = Math.max(0, days.length - 1);
+  const { maxSeconds, peakDay, totalSeconds, activeDays, lastActiveIndex } = useMemo(() => {
+    let maxS = 0;
+    let peak = days[0];
+    let totalS = 0;
+    let active = 0;
+    let lastActive = 0;
+    for (let i = 0; i < days.length; i++) {
+      const d = days[i];
+      totalS += d.seconds;
+      if (d.count) {
+        active++;
+        lastActive = i;
+      }
+      if (d.seconds > maxS) {
+        maxS = d.seconds;
+        peak = d;
+      }
+    }
+    return { maxSeconds: maxS, peakDay: peak, totalSeconds: totalS, activeDays: active, lastActiveIndex: lastActive };
+  }, [days]);
+  const { ceiling, ticks: yTicks } = useMemo(() => buildYScale(maxSeconds), [maxSeconds]);
+  const index = Math.max(0, Math.min(last, cursor ?? lastActiveIndex));
   const day = days[index];
   const x = (i: number) => last ? i / last : 0.5;
   const y = (i: number) => 1 - days[i].seconds / (ceiling * 60);
   const value = `${day.date}，${focusDuration(day.seconds)}，${day.count} 次`;
-  const ticks = Math.min(5, last);
+  const xTickCount = Math.min(5, last);
+  const points = useMemo<[number, number][]>(
+    () => days.map((_, i) => [x(i) * 1000, y(i) * 160]),
+    [days, ceiling, last],
+  );
+  const linePath = useMemo(() => smoothTrendPath(points), [points]);
+  const areaPath = points.length > 1
+    ? `${linePath} L ${points[points.length - 1][0]} 160 L ${points[0][0]} 160 Z`
+    : "";
+  const avgSeconds = activeDays ? Math.round(totalSeconds / activeDays) : 0;
+  const displayAvgSeconds = avgSeconds >= 60 ? Math.round(avgSeconds / 60) * 60 : avgSeconds;
+  const showPassiveDots = days.length <= 45;
   return <div className="dw-focus-trend">
-    <div className="dw-focus-readout">{value}</div>
+    <div className="dw-focus-readout-row">
+      <div className="dw-focus-readout">
+        <span className={`dw-focus-readout-dot${day.seconds ? " is-active" : ""}`} aria-hidden="true" />
+        <span className="dw-focus-readout-date">{day.date}</span>
+        <span className="dw-focus-readout-sep" aria-hidden="true">·</span>
+        <strong className={`dw-focus-readout-dur${day.seconds ? " is-active" : ""}`}>{focusDuration(day.seconds)}</strong>
+        <span className="dw-focus-readout-sep" aria-hidden="true">·</span>
+        <span>{day.count} 次</span>
+      </div>
+      {activeDays > 0 && peakDay && (
+        <div className="dw-focus-readout-meta">
+          <span>峰值 {focusDuration(peakDay.seconds)}（{peakDay.date.slice(5).replace("-", "/")}）</span>
+          {activeDays > 1 && <>
+            <span className="dw-focus-readout-sep" aria-hidden="true">·</span>
+            <span>专注日均 {focusDuration(displayAvgSeconds)}</span>
+          </>}
+        </div>
+      )}
+    </div>
     <div className="dw-focus-plot">
-      {[0, 0.5, 1].map(pos => <div key={pos} className="dw-focus-gridline" style={{ top: `${pos * 100}%` }}>
-        <span>{(1 - pos) * ceiling} 分</span>
-      </div>)}
+      {yTicks.map(({ pos, value: tickMin }) => (
+        <div key={pos} className={`dw-focus-gridline${pos === 1 ? " is-base" : ""}`} style={{ top: `${pos * 100}%` }}>
+          <span>{tickMin} 分</span>
+        </div>
+      ))}
       <svg viewBox="0 0 1000 160" preserveAspectRatio="none" aria-hidden="true">
-        <polyline points={days.map((_, i) => `${x(i) * 1000},${y(i) * 160}`).join(" ")}
-          stroke="currentColor" strokeWidth="2" strokeLinejoin="round" fill="none" vectorEffect="non-scaling-stroke" />
+        <defs>
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="var(--w-accent-ink)" stopOpacity="0.22" />
+            <stop offset="76%" stopColor="var(--w-accent-ink)" stopOpacity="0.05" />
+            <stop offset="100%" stopColor="var(--w-accent-ink)" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        {areaPath && <path d={areaPath} fill={`url(#${gradId})`} />}
+        {points.length > 1 && (
+          <path d={linePath} stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"
+            strokeLinejoin="round" fill="none" vectorEffect="non-scaling-stroke" />
+        )}
       </svg>
+      {showPassiveDots && days.map((d, i) => d.seconds > 0 && i !== index ? (
+        <span key={d.date} className="dw-focus-dot" aria-hidden="true"
+          style={{ left: `${100 * x(i)}%`, top: `${100 * y(i)}%` }} />
+      ) : null)}
       <div className="dw-focus-marker" style={{ left: `${100 * x(index)}%` }}>
-        <span style={{ top: `${100 * y(index)}%` }} />
+        <span className={day.seconds ? "is-active" : undefined} style={{ top: `${100 * y(index)}%` }} />
       </div>
       {last > 0 && <input type="range" min={0} max={last} value={index} aria-label="查看每日专注时长"
         aria-valuetext={value} onChange={e => setCursor(e.currentTarget.valueAsNumber)}
         onPointerMove={e => {
           const rect = e.currentTarget.getBoundingClientRect();
+          if (!rect.width) return;
           setCursor(Math.max(0, Math.min(last, Math.round((e.clientX - rect.left) / rect.width * last))));
         }} />}
-      {Array.from({ length: ticks + 1 }, (_, i) => {
-        const n = ticks ? Math.round(i * last / ticks) : 0;
-        return <span key={n} className="dw-focus-date" style={{ left: `${100 * x(n)}%` }}>
+      {Array.from({ length: xTickCount + 1 }, (_, i) => {
+        const n = xTickCount ? Math.round(i * last / xTickCount) : 0;
+        const alignClass = last === 0 ? " is-only" : i === 0 ? " is-start" : i === xTickCount ? " is-end" : "";
+        return <span key={n} className={`dw-focus-date${alignClass}`} style={{ left: `${100 * x(n)}%` }}>
           {days[n].date.slice(5).replace("-", "/")}
         </span>;
       })}

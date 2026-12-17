@@ -58,8 +58,9 @@ try {
     assert.equal(item.paths, 1); assert.equal(item.masks, 0);
     assert.deepEqual(item, geometry[0], 'All icon sizes preserve the same untrimmed geometry');
   }
-  const native = await page.evaluate(async () => {
-    const image = new Image(); image.src = '/src/assets/logo-windows.png'; await image.decode();
+  const nativePngBase64 = (await readFile(path.join(root, 'src-tauri/icons/128x128@2x.png'))).toString('base64');
+  const native = await page.evaluate(async pngBase64 => {
+    const image = new Image(); image.src = `data:image/png;base64,${pngBase64}`; await image.decode();
     const canvas = document.createElement('canvas'); canvas.width = canvas.height = 256;
     const context = canvas.getContext('2d'); context.drawImage(image, 0, 0);
     const rgba = context.getImageData(0, 0, 256, 256).data;
@@ -70,7 +71,7 @@ try {
       if (rgba[i] === 38 && rgba[i + 1] === 40 && rgba[i + 2] === 37 && rgba[i + 3] === 255) dark++;
     }
     return { width: image.naturalWidth, height: image.naturalHeight, corner: rgba[3], opaque, soft, dark };
-  });
+  }, nativePngBase64);
   assert.equal(native.width, 256); assert.equal(native.height, 256); assert.equal(native.corner, 0);
   assert(native.opaque > 1000); assert(native.soft > 0); assert(native.dark > 1000);
   for (const theme of ['default', 'github', 'codex']) for (const mode of ['light', 'dark']) {

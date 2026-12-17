@@ -43,10 +43,7 @@ async function checkSources() {
   console.log("SVG source outputs match.");
 }
 export const pngOutputs = new Map([
-  ["src/assets/logo-windows.png", 256],
-  ["src/assets/logo-navigation.png", 256],
-  ...[["32x32.png", 32], ["64x64.png", 64], ["128x128.png", 128], ["128x128@2x.png", 256], ["icon.png", 1024], ["StoreLogo.png", 50],
-    ...[30, 44, 71, 89, 107, 142, 150, 284, 310].map(size => [`Square${size}x${size}Logo.png`, size])]
+  ...[["32x32.png", 32], ["64x64.png", 64], ["128x128.png", 128], ["128x128@2x.png", 256], ["icon.png", 1024]]
     .map(([name, size]) => [`src-tauri/icons/${name}`, size])
 ]);
 export async function renderWindowsAssets(check = false) {
@@ -80,7 +77,6 @@ export async function renderWindowsAssets(check = false) {
     }
     const ico = Buffer.concat([header,...sizes.map(size => pngs.get(size))]);
     outputs.set("src-tauri/icons/icon.ico", ico);
-    outputs.set("src/assets/logo-favicon.ico", ico);
     for (const [relative, bytes] of outputs) {
       if (check) {
         if (!(await readFile(path.join(root,relative))).equals(bytes)) throw new Error(`Native render differs: ${relative}`);

@@ -1,5 +1,4 @@
 import navigationLogo from "./assets/logo-light.svg";
-import windowsLogo from "./assets/logo-windows.png";
 import { CopySeparator } from "./copy-separator";
 
 // Shared porcelain tile: the SVG already includes its border and shadows.
@@ -22,8 +21,4 @@ export function ProductBrand({ weekLabel }: { weekLabel?: string } = {}) {
       </div>
     </div>
   </section>;
-}
-
-export function logoUrl(_mode?: string) {
-  return windowsLogo;
 }

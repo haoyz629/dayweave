@@ -50,9 +50,8 @@ test("native RGBA has transparent margins, an opaque tile and soft alpha",()=>{
   const alphas=[]; for(let i=3;i<rgba.length;i+=4) alphas.push(rgba[i]);
   assert(alphas.includes(255)); assert(alphas.some(a=>a>0&&a<255));
 });
-test("Windows and favicon ICOs include seven identical size-specific renders",()=>{
+test("Windows ICO includes seven size-specific renders",()=>{
   const ico=bytes("src-tauri/icons/icon.ico");
-  assert.deepEqual(bytes("src/assets/logo-favicon.ico"),ico);
   assert.equal(ico.readUInt16LE(2),1); assert.equal(ico.readUInt16LE(4),7);
   for(const [i,size] of [16,24,32,48,64,128,256].entries()) {
     const p=6+i*16; assert.equal(ico[p]||256,size);assert.equal(ico[p+1]||256,size);
@@ -60,12 +59,12 @@ test("Windows and favicon ICOs include seven identical size-specific renders",()
   }
   assert(asset("src-tauri/build.rs").includes('cargo:rerun-if-changed=icons/icon.ico'));
 });
-test("homepage uses the shared tile without a second CSS shadow",()=>{
+test("homepage uses the shared tile without a second CSS shadow or redundant bundled icons",()=>{
   const component=asset("src/logo.tsx"), css=asset("src/styles/shell.css");
   assert(component.includes('from "./assets/logo-light.svg"'));
-  assert(component.includes('from "./assets/logo-windows.png"'));
+  assert(!component.includes('logo-windows.png'));
   assert(!css.includes('filter: drop-shadow('));
-  assert(asset("index.html").includes('/src/assets/logo-favicon.ico'));
+  assert(!asset("index.html").includes('logo-favicon.ico'));
 });
 test("integrated brand keeps approved logo assets and single-line native text",()=>{
   const component=asset("src/logo.tsx"), titlebar=asset("src/components/TitleBar.tsx"), css=asset("src/styles/shell.css");

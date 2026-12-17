@@ -19,6 +19,7 @@ design-previews/
 design-references/
 design-demos/
 .impeccable/
+.hallmark/
 
 # Local AI workflows & editor/sync metadata
 .agent/
@@ -26,6 +27,7 @@ design-demos/
 .pi/
 .stfolder/
 AGENTS.md
+docs/local-mcp-server-plan.md
 
 # Machine-specific Cargo mirror config
 .cargo/

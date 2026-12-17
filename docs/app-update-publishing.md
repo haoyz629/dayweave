@@ -23,7 +23,7 @@
    if (Test-Path -LiteralPath $release) { throw "Release directory already exists: $release" }
    New-Item -ItemType Directory -Path "$release/github" -ErrorAction Stop | Out-Null
    [IO.File]::Copy($installer, (Join-Path $release $name), $false)
-   .\scripts\new-update-manifest.ps1 -Installer $installer -DownloadUrl "https://github.com/haoyz629/dayweave/releases/download/v$version/$name" -OutputPath "$release/github/latest.json"
+   .\.agents\skills\dayweave-signed-updater-release\scripts\new-update-manifest.ps1 -Installer $installer -DownloadUrl "https://github.com/haoyz629/dayweave/releases/download/v$version/$name" -OutputPath "$release/github/latest.json"
    ```
 
 4. 将 `.exe` 与 `github/latest.json` 上传到 `haoyz629/dayweave` 对应版本的 GitHub Release，再发布为最新稳定版。验证官方清单可匿名读取、安装包可下载且 SHA-256 与原包一致。
@@ -35,7 +35,7 @@
 
 ```powershell
 New-Item -ItemType Directory -Path "$release/gitee" -ErrorAction Stop | Out-Null
-.\scripts\new-update-manifest.ps1 -Installer $installer -DownloadUrl "https://gitee.com/haoyz629/dayweave/releases/download/v$version/$name" -OutputPath "$release/gitee/latest.json"
+.\.agents\skills\dayweave-signed-updater-release\scripts\new-update-manifest.ps1 -Installer $installer -DownloadUrl "https://gitee.com/haoyz629/dayweave/releases/download/v$version/$name" -OutputPath "$release/gitee/latest.json"
 ```
 
 将同一个已验签的 `.exe` 上传到 `haoyz629/dayweave` 的 Gitee 发行版。先验证附件能匿名通过 HTTPS 下载且 SHA-256 与原包一致；如实际地址不同，按实际地址重新生成清单。然后把 `gitee/latest.json` 提交到镜像仓库 `master` 分支根目录，验证[原始清单](https://gitee.com/haoyz629/dayweave/raw/master/latest.json)可匿名读取。不要在附件就绪前更新线上清单，也不要混用两份清单。

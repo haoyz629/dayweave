@@ -356,7 +356,7 @@ export function InsightsBoardView({
 
   const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags]);
   const poolBacklogCount = useMemo(
-    () => tasks.filter((t) => !t.deletedAt && t.mode === "pool" && !t.done).length,
+    () => tasks.filter((t) => !t.deletedAt && !t.cancelledAt && t.mode === "pool" && !t.done).length,
     [tasks],
   );
 

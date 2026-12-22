@@ -13,7 +13,7 @@ import type {
 } from "./insightsBoard";
 import type { PoolFilter } from "./poolFilter";
 
-export type AllTasksStatusTab = "all" | "active" | "pool" | "overdue" | "done";
+export type AllTasksStatusTab = "all" | "active" | "pool" | "overdue" | "done" | "cancelled";
 
 export interface WorkbenchLeftPanelSnapshot {
   miniExpanded: boolean;

@@ -24,6 +24,7 @@ import { useAppUpdate } from "./app-update";
 import { useHolidayCalendarSync } from "./holiday-calendar-sync";
 import {
   archiveRecurringRule,
+  cancelTask,
   createRecurringRule,
   createTag,
   createTask,
@@ -44,6 +45,7 @@ import {
   postponeRecurringOccurrence,
   purgeTask,
   rescheduleRecurringOccurrence,
+  restartTask,
   restoreRecurringRule,
   restoreTask,
   setAppWindowTitle,
@@ -55,7 +57,9 @@ import {
   softDeleteTask,
   syncMainWindowTheme,
   toggleRecurringRule,
+  undoCancelTask,
   undoPostponeRecurringOccurrence,
+  undoRestartTask,
   updateRecurringRule,
   updateTask,
   updateTaskSchedules,
@@ -94,6 +98,7 @@ import {
 import { parseQuickCapture } from "./utils/quickCapture";
 import { isShortcutRecorderTarget, matchesNewTaskShortcut } from "./utils/newTaskShortcut";
 import { isMultiDay, overdueTasksOn, planOverdue, scheduleState, todayOccupancy, type OverdueAction, type TaskScheduleChange } from "./utils/overdueRollover";
+import { getTaskCancelBlockReason, isRestartTaskExpired } from "./utils/taskCancel";
 import {
   applyDocumentTheme,
   applyDocumentThemeStyle,
@@ -615,6 +620,15 @@ export default function App() {
         : tasks,
     [tasks, inspectorPreview, selectedTaskId],
   );
+  const activeDisplayedTasks = useMemo(
+    () => displayedTasks.filter((t) => !t.cancelledAt),
+    [displayedTasks],
+  );
+  const activeTasksCount = useMemo(
+    () => tasks.filter((t) => !t.cancelledAt).length,
+    [tasks],
+  );
+  const activeFocusTaskId = pomo && pomo.status !== "idle" ? pomo.boundTaskId : null;
 
   // ---- Task Mutations ----
 
@@ -644,6 +658,45 @@ export default function App() {
     if (!before.length || before.some((task) => postponingTaskIds.current.has(task.id))) return;
     if (isInspectorDirty && before.some((task) => task.id === selectedTaskId)) {
       showToast("请先保存或放弃任务详情中的修改", true);
+      return;
+    }
+    if (action === "cancel") {
+      const target = before[0];
+      const blockReason = getTaskCancelBlockReason(target, activeFocusTaskId);
+      if (blockReason) {
+        showToast(blockReason, true);
+        return;
+      }
+      const lockCancel = (busy: boolean) => {
+        overduePending.current = busy;
+        setOverdueBusy(busy);
+        if (busy) postponingTaskIds.current.add(target.id);
+        else postponingTaskIds.current.delete(target.id);
+      };
+      lockCancel(true);
+      try {
+        const cancelled = await cancelTask(target.id);
+        setTasks((prev) => prev.map((t) => (t.id === cancelled.id ? cancelled : t)));
+        if (selectedTaskId === cancelled.id) {
+          setSelectedTaskId(null);
+          setInspectorPreview(null);
+        }
+        showToast(`已取消「${cancelled.title}」`, false, async () => {
+          try {
+            const restored = await undoCancelTask(cancelled.id, cancelled.updatedAt);
+            setTasks((prev) => prev.map((t) => (t.id === restored.id ? restored : t)));
+            showToast(`已撤销取消「${restored.title}」`);
+          } catch (error) {
+            showToast(`撤销取消失败：${String(error)}`, true);
+            void refreshWorkspace();
+          }
+        });
+      } catch (error) {
+        showToast(`取消任务失败：${String(error)}`, true);
+        void refreshWorkspace();
+      } finally {
+        lockCancel(false);
+      }
       return;
     }
     const occupancy = overdueOccupancy && todayOccupancy(latestTasks.current, occurrences, now.date);
@@ -705,7 +758,7 @@ export default function App() {
   const handlePostponeTask = useCallback(async (task: Task) => {
     const pending = postponingTaskIds.current;
     const current = latestTasks.current.find((item) => item.id === task.id);
-    if (!current || current.done || current.deletedAt || current.mode === "pool" || pending.has(current.id)) return;
+    if (!current || current.done || current.deletedAt || current.cancelledAt || current.mode === "pool" || pending.has(current.id)) return;
     if (isInspectorDirty && selectedTaskId === current.id) {
       showToast("请先保存或放弃任务详情中的修改", true);
       return;
@@ -1139,8 +1192,8 @@ export default function App() {
   }, [isPoolDragSession, settings.snapStep, handleDropPoolTaskAt, handleDropPoolTaskOnDate]);
 
   const subtaskParents = useMemo(
-    () => displayedTasks.filter((task) => task.mode === "flex" && !task.deletedAt),
-    [displayedTasks],
+    () => activeDisplayedTasks.filter((task) => task.mode === "flex" && !task.deletedAt),
+    [activeDisplayedTasks],
   );
   const subtaskDropPendingRef = useRef(new Set<string>());
   const handleDropSubtask = useCallback(
@@ -1297,6 +1350,85 @@ export default function App() {
       }
     },
     [showToast],
+  );
+
+  const handleCancelTask = useCallback(
+    async (task: Task): Promise<boolean> => {
+      const current = latestTasks.current.find((t) => t.id === task.id) ?? task;
+      const reason = getTaskCancelBlockReason(current, activeFocusTaskId);
+      if (reason) {
+        showToast(reason, true);
+        return false;
+      }
+      try {
+        const cancelled = await cancelTask(current.id);
+        setTasks((prev) => prev.map((t) => (t.id === cancelled.id ? cancelled : t)));
+        if (selectedTaskIdRef.current === cancelled.id) {
+          setSelectedTaskId(null);
+          setInspectorPreview(null);
+        }
+        showToast(`已取消「${cancelled.title}」`, false, async () => {
+          try {
+            const restored = await undoCancelTask(cancelled.id, cancelled.updatedAt);
+            setTasks((prev) => prev.map((t) => (t.id === restored.id ? restored : t)));
+            showToast(`已撤销取消「${restored.title}」`);
+          } catch (error) {
+            showToast(`撤销取消失败：${String(error)}`, true);
+            void refreshWorkspace();
+          }
+        });
+        return true;
+      } catch (error) {
+        showToast(`取消任务失败：${String(error)}`, true);
+        return false;
+      }
+    },
+    [activeFocusTaskId, showToast, refreshWorkspace],
+  );
+
+  const handleRestartTask = useCallback(
+    async (task: Task): Promise<boolean> => {
+      const current = latestTasks.current.find((t) => t.id === task.id) ?? task;
+      if (!current.cancelledAt) return false;
+      const prevCancelledAt = current.cancelledAt;
+      const wasExpired = isRestartTaskExpired(current, clock.date);
+      try {
+        const restarted = await restartTask(current.id);
+        setTasks((prev) => prev.map((t) => (t.id === restarted.id ? restarted : t)));
+        if (selectedTaskIdRef.current === restarted.id) {
+          setInspectorPreview(null);
+        }
+        showToast(
+          wasExpired && restarted.mode === "pool"
+            ? `已重启「${restarted.title}」，已放入待安排`
+            : `已重启「${restarted.title}」`,
+          false,
+          async () => {
+            try {
+              const reverted = await undoRestartTask({
+                taskId: restarted.id,
+                expectedUpdatedAt: restarted.updatedAt,
+                mode: current.mode,
+                date: current.date,
+                dateStart: current.dateStart,
+                dateEnd: current.dateEnd,
+                cancelledAt: prevCancelledAt,
+              });
+              setTasks((prev) => prev.map((t) => (t.id === reverted.id ? reverted : t)));
+              showToast(`已撤销重启「${reverted.title}」`);
+            } catch (error) {
+              showToast(`撤销重启失败：${String(error)}`, true);
+              void refreshWorkspace();
+            }
+          },
+        );
+        return true;
+      } catch (error) {
+        showToast(`重启任务失败：${String(error)}`, true);
+        return false;
+      }
+    },
+    [clock.date, showToast, refreshWorkspace],
   );
 
   const handleSoftDeleteTask = useCallback(
@@ -1898,7 +2030,7 @@ export default function App() {
         <IconRail
           activeModule={activeModule}
           draftsOpen={draftsOpen}
-          totalTasksCount={tasks.length}
+          totalTasksCount={activeTasksCount}
           draftsCount={drafts.length}
           trashCount={trash.length}
           themeMode={settings.themeMode}
@@ -1933,7 +2065,7 @@ export default function App() {
               todayDate={clock.date}
               showLunar={settings.showLunar}
               tags={tags}
-              tasks={displayedTasks}
+              tasks={activeDisplayedTasks}
               occurrences={occurrences}
               selectedTaskId={selectedTaskId}
               justWovenTaskId={justWovenTaskId}
@@ -1994,7 +2126,7 @@ export default function App() {
                     scrollTopGetterRef={dayScrollGetterRef}
                     settings={settings}
                     tags={tags}
-                    tasks={displayedTasks}
+                    tasks={activeDisplayedTasks}
                     subtaskParents={subtaskParents}
                     onScheduleSubtask={handleScheduleSubtask}
                     occurrences={occurrences}
@@ -2003,6 +2135,7 @@ export default function App() {
                     overdueTasks={overdueTasks}
                     overdueOccupancy={overdueOccupancy}
                     overdueBusy={overdueBusy}
+                    activeFocusTaskId={activeFocusTaskId}
                     onOverdueAction={handleOverdueAction}
                     pointerDropGhost={
                       poolDrag?.moved && poolDrag.hoverTimelineStartMin !== null
@@ -2046,7 +2179,7 @@ export default function App() {
                     todayDate={clock.date}
                     showLunar={settings.showLunar}
                     tags={tags}
-                    tasks={displayedTasks}
+                    tasks={activeDisplayedTasks}
                     occurrences={occurrences}
                     selectedTaskId={selectedTaskId}
                     pointerDropDate={poolDrag?.moved ? poolDrag.hoverMonthDate : null}
@@ -2083,6 +2216,7 @@ export default function App() {
             onOpenInspector={(id) => requestInspectorLeave({ kind: "switchTask", taskId: id })}
             onToggleTaskDone={handleToggleTaskDone}
             onQuickWeaveTask={(task) => handleQuickWeaveTask(task)}
+            onRestartTask={handleRestartTask}
             onToggleSubtaskDone={handleToggleSubtaskDone}
             onReorderSubtasks={handleReorderSubtasks}
             onStartFocus={pomo ? (target) => void handleStartFocus(target) : undefined}
@@ -2092,7 +2226,7 @@ export default function App() {
         {/* MODULE 2.5: MULTI-DIMENSIONAL INSIGHTS & UPCOMING BOARD */}
         {activeModule === "insights" && (
           <InsightsBoardView
-            tasks={displayedTasks}
+            tasks={activeDisplayedTasks}
             tags={tags}
             recurringRules={recurringRules}
             todayDate={clock.date}
@@ -2182,6 +2316,7 @@ export default function App() {
           tags={tags}
           selectedDate={selectedDate}
           todayDate={clock.date}
+          activeFocusTaskId={activeFocusTaskId}
           pendingLeave={Boolean(pendingInspectorLeave)}
           onClose={() => requestInspectorLeave({ kind: "close" })}
           onCancelLeave={() => setPendingInspectorLeave(null)}
@@ -2189,6 +2324,8 @@ export default function App() {
           onSaveAndLeave={handleSaveAndLeaveInspector}
           onPreviewChange={setInspectorPreview}
           onSaveTask={handleSaveInspectorTask}
+          onCancelTask={handleCancelTask}
+          onRestartTask={handleRestartTask}
           onDeleteTask={handleSoftDeleteTask}
           onNotify={showToast}
           onStartFocus={pomo ? handleStartFocus : undefined}

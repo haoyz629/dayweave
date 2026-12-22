@@ -205,6 +205,13 @@ impl PomodoroRuntime {
         self.0.lock().is_ok_and(|timer| timer.mutes(task, block))
     }
 
+    pub fn is_task_actively_bound(&self, task_id: &str) -> bool {
+        self.0.lock().is_ok_and(|timer| {
+            timer.state.status != Status::Idle
+                && timer.state.bound_task_id.as_deref() == Some(task_id)
+        })
+    }
+
     pub fn window_prefs(&self) -> (bool, bool) {
         self.0
             .lock()

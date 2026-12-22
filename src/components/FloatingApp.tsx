@@ -206,6 +206,17 @@ function buildDockFinGeometry(edge: FloatingDockEdge, isCapsule: boolean): DockF
       chamferEdge: "M 0.6,0 L 8,8 L 124,8 L 131.4,0",
     };
   }
+  if (edge === "bottom") {
+    return {
+      w: 132,
+      h: 10,
+      organicFill: "M 0,10 C 6,10 8.5,2 16,2 L 116,2 C 123.5,2 126,10 132,10 Z",
+      organicEdge: "M 0.5,10 C 6.2,10 8.8,2 16,2 L 116,2 C 123.2,2 125.8,10 131.5,10",
+      organicRim: "M 16.5,3 L 115.5,3",
+      chamferFill: "M 0,10 L 8,2 L 124,2 L 132,10 Z",
+      chamferEdge: "M 0.6,10 L 8,2 L 124,2 L 131.4,10",
+    };
+  }
   const h = isCapsule ? 46 : 108;
   const s = isCapsule ? 11.5 : 16;
   const c1 = isCapsule ? 4.5 : 6;
@@ -405,7 +416,7 @@ export function FloatingApp() {
       ]);
       if (seq !== refreshSeqRef.current) return;
       setTags(snap.tags);
-      setTasks(snap.tasks);
+      setTasks(snap.tasks.filter((t) => !t.cancelledAt));
       setSettings(parseSettingsMap(snap.settings));
       setSettingsLoaded(true);
       setLiveMainTheme(null);
@@ -1559,13 +1570,15 @@ export function FloatingApp() {
       focusTitle?: string;
     },
   ) => {
-    const isTopDock = flState.dockedEdge === "top";
+    const isHorizontalDock = flState.dockedEdge === "top" || flState.dockedEdge === "bottom";
     const edgeClass =
       flState.dockedEdge === "left"
         ? "is-edge-left"
         : flState.dockedEdge === "right"
           ? "is-edge-right"
-          : "is-edge-top";
+          : flState.dockedEdge === "bottom"
+            ? "is-edge-bottom"
+            : "is-edge-top";
 
     const dockState: "active" | "upcoming" | "done" | "empty" =
       capsuleDock?.state ??
@@ -1607,7 +1620,13 @@ export function FloatingApp() {
         {snapPreview !== "none" && (
           <div
             className={`dw-fl-snap-guide ${
-              snapPreview === "left" ? "is-left" : snapPreview === "right" ? "is-right" : "is-top"
+              snapPreview === "left"
+                ? "is-left"
+                : snapPreview === "right"
+                  ? "is-right"
+                  : snapPreview === "bottom"
+                    ? "is-bottom"
+                    : "is-top"
             }`}
             aria-hidden="true"
           />
@@ -1615,7 +1634,7 @@ export function FloatingApp() {
         {flState.dockCollapsed && flState.dockedEdge !== "none" && (
           <button
             type="button"
-            className={`dw-fl-dock-handle ${edgeClass} ${isTopDock ? "is-horizontal" : "is-vertical"}${isCapsule ? " is-capsule" : ""}`}
+            className={`dw-fl-dock-handle ${edgeClass} ${isHorizontalDock ? "is-horizontal" : "is-vertical"}${isCapsule ? " is-capsule" : ""}`}
             data-dock-state={dockState}
             style={accentStyle}
             aria-label={dockAriaLabel}
@@ -1649,7 +1668,7 @@ export function FloatingApp() {
                   <i
                     className="dw-fl-dock-progress"
                     style={{
-                      transform: isTopDock
+                      transform: isHorizontalDock
                         ? `scaleX(${activeProgressRatio})`
                         : `scaleY(${activeProgressRatio})`,
                     }}
@@ -3157,6 +3176,11 @@ export function FloatingApp() {
               })}
             </div>
           </>
+        )}
+
+        {/* Allow upward height resize from top edge when docked flush against screen bottom */}
+        {flState.view !== "month-board" && flState.dockedEdge === "bottom" && (
+          <div className="dw-fl-edge dw-fl-edge-t" onPointerDown={handleResizePointerDown("top")} />
         )}
 
         {/* Full 8-way Edge & Corner Resize Zones for Desktop Month Board */}

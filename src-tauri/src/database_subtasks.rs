@@ -124,6 +124,9 @@ impl Database {
         if task.deleted_at.is_some() {
             return Err(AppError::NotFound("找不到可编辑的任务".into()));
         }
+        if task.cancelled_at.is_some() {
+            return Err(AppError::Domain("已取消的任务不可编辑，请先重启任务".into()));
+        }
         task.subtasks.iter().find(|s| s.id == subtask_id)
             .ok_or_else(|| AppError::NotFound("该任务中找不到指定子任务".into()))
     }

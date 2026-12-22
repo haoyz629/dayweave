@@ -28,7 +28,7 @@ use database::{
     RecurringOccurrenceDto, RecurringOccurrenceStateInput, RecurringRuleDto, RecurringRuleInput,
     RescheduleRecurringOccurrenceInput, RescheduleRecurringResultDto, SubtaskSchedule, TagDto,
     TaskBlockNotificationDto, TaskDto, TaskInput, TaskScheduleChange,
-    UndoPostponeRecurringOccurrenceInput, WorkspaceSnapshotDto,
+    UndoPostponeRecurringOccurrenceInput, UndoRestartTaskInput, WorkspaceSnapshotDto,
 };
 use floating_window::FloatingStateDto;
 use tauri::{
@@ -212,6 +212,53 @@ fn set_subtask_schedule(
     schedule: Option<SubtaskSchedule>,
 ) -> Result<TaskDto, String> {
     with_database_emit(&app, &state, |db| db.set_subtask_schedule(&task_id, &subtask_id, schedule))
+}
+
+#[tauri::command]
+fn cancel_task(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pomo: State<'_, pomodoro::PomodoroRuntime>,
+    task_id: String,
+) -> Result<TaskDto, String> {
+    if pomo.is_task_actively_bound(&task_id) {
+        return Err("该任务正在番茄专注中，请先结束或解绑当前专注后再取消".into());
+    }
+    with_database_emit(&app, &state, |db| db.cancel_task(&task_id))
+}
+
+#[tauri::command]
+fn undo_cancel_task(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+    expected_updated_at: Option<String>,
+) -> Result<TaskDto, String> {
+    with_database_emit(&app, &state, |db| {
+        db.undo_cancel_task(&task_id, expected_updated_at.as_deref())
+    })
+}
+
+#[tauri::command]
+fn restart_task(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<TaskDto, String> {
+    with_database_emit(&app, &state, |db| db.restart_task(&task_id))
+}
+
+#[tauri::command]
+fn undo_restart_task(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pomo: State<'_, pomodoro::PomodoroRuntime>,
+    input: UndoRestartTaskInput,
+) -> Result<TaskDto, String> {
+    if pomo.is_task_actively_bound(&input.task_id) {
+        return Err("该任务正在番茄专注中，暂无法撤销重启".into());
+    }
+    with_database_emit(&app, &state, |db| db.undo_restart_task(input))
 }
 
 #[tauri::command]
@@ -1478,6 +1525,10 @@ pub fn run() {
             update_task_schedules,
             set_subtask_done,
             set_subtask_schedule,
+            cancel_task,
+            undo_cancel_task,
+            restart_task,
+            undo_restart_task,
             soft_delete_task,
             restore_task,
             purge_task,

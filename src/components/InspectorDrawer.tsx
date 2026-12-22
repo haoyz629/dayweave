@@ -10,8 +10,10 @@ import {
   fmtDuration,
   fmtMinutes,
   formatDateShortCn,
+  formatRelativeTimestamp,
   parseTimeToMinutes,
 } from "../utils/dateUtils";
+import { getTaskCancelBlockReason, isRestartTaskExpired } from "../utils/taskCancel";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
 import { copyTextToClipboard } from "../utils/clipboard";
 import { CopyIcon } from "./CopyIcon";
@@ -27,6 +29,7 @@ interface InspectorDrawerProps {
   tags: Tag[];
   selectedDate: string;
   todayDate: string;
+  activeFocusTaskId?: string | null;
   pendingLeave?: boolean;
   onClose: () => void;
   onCancelLeave?: () => void;
@@ -34,6 +37,8 @@ interface InspectorDrawerProps {
   onSaveAndLeave?: (next: Task, clearConflicts?: boolean) => Promise<boolean>;
   onPreviewChange: (next: Task) => void;
   onSaveTask: (next: Task, clearConflicts?: boolean) => Promise<boolean>;
+  onCancelTask: (task: Task) => Promise<boolean>;
+  onRestartTask: (task: Task) => Promise<boolean>;
   onDeleteTask: (task: Task) => Promise<boolean>;
   onNotify: (msg: string, isError?: boolean) => void;
   onStartFocus?: (target: FocusTarget) => void | Promise<void>;
@@ -76,6 +81,7 @@ export function InspectorDrawer({
   tags,
   selectedDate,
   todayDate,
+  activeFocusTaskId,
   pendingLeave = false,
   onClose,
   onCancelLeave,
@@ -83,6 +89,8 @@ export function InspectorDrawer({
   onSaveAndLeave,
   onPreviewChange,
   onSaveTask,
+  onCancelTask,
+  onRestartTask,
   onDeleteTask,
   onNotify,
   onStartFocus,
@@ -148,8 +156,9 @@ export function InspectorDrawer({
   }, [pendingLeave]);
 
   const draft = previewTask ?? task;
+  const isCancelled = Boolean(task?.cancelledAt);
   const isDirty = useMemo(
-    () => (task && draft ? hasTaskChanges(task, draft) : false),
+    () => (task && draft && !task.cancelledAt ? hasTaskChanges(task, draft) : false),
     [task, draft],
   );
 
@@ -171,7 +180,7 @@ export function InspectorDrawer({
   }, [draft?.note, onNotify]);
 
   const handleSave = useCallback(async () => {
-    if (!task || !draft || pending.current || !isDirty) return;
+    if (!task || !draft || task.cancelledAt || pending.current || !isDirty) return;
     if (!draft.title.trim()) {
       onNotify("请先填写任务标题", true);
       titleInputRef.current?.focus();
@@ -201,13 +210,20 @@ export function InspectorDrawer({
 
   if (!task || !draft) return null;
 
+  const locked = saving || isCancelled;
+  const cancelBlockReason = getTaskCancelBlockReason(draft, activeFocusTaskId);
+  const restartTip = isRestartTaskExpired(task, todayDate)
+    ? "原排期已过，重启后将放入待安排"
+    : "恢复为进行中并保留原安排";
+
   function applyPatch(patch: Partial<Task>) {
-    if (!draft || saving) return;
+    if (!draft || locked) return;
     onPreviewChange({ ...draft, ...patch });
   }
 
-  const badgeText =
-    draft.mode === "timeline"
+  const badgeText = isCancelled
+    ? "已取消"
+    : draft.mode === "timeline"
       ? `已安排 · ${formatDateShortCn(draft.date)}`
       : draft.mode === "flex"
         ? "全天 / 多日"
@@ -286,9 +302,9 @@ export function InspectorDrawer({
       <aside className="dw-drawer-right" aria-label="任务详情抽屉">
         <div className="dw-drawer-header">
           <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-            <span className="dw-insp-badge">{badgeText}</span>
+            <span className={`dw-insp-badge${isCancelled ? " is-cancelled" : ""}`}>{badgeText}</span>
             {isDirty && <span className="dw-insp-dirty-badge">未保存</span>}
-            {isDesktopRuntime() && !task.done && !task.deletedAt && (
+            {isDesktopRuntime() && !isCancelled && !task.done && !task.deletedAt && (
               <button type="button" className="dw-pomo-entry" disabled={saving}
                 onClick={() => {
                   const target: FocusTarget = { taskId: task.id, title: task.title };
@@ -316,13 +332,19 @@ export function InspectorDrawer({
         </div>
 
         <div className="dw-drawer-body win-scroll">
+          {isCancelled && task.cancelledAt && (
+            <div className="dw-insp-cancelled-banner" role="status">
+              <span>取消于 {formatRelativeTimestamp(task.cancelledAt, todayDate)} · 重启任务后可继续编辑</span>
+            </div>
+          )}
+
           {/* Title & Done */}
           <div className="dw-insp-title-row">
             <input
               type="checkbox"
               className="dw-checkbox"
               style={{ marginTop: 4 }}
-              disabled={saving}
+              disabled={locked}
               checked={draft.done}
               onChange={(e) => applyPatch({ done: e.target.checked })}
             />
@@ -330,7 +352,7 @@ export function InspectorDrawer({
               ref={titleInputRef}
               type="text"
               className="dw-insp-title-input"
-              disabled={saving}
+              disabled={locked}
               value={draft.title}
               onChange={(e) => applyPatch({ title: e.target.value })}
               placeholder="任务标题"
@@ -349,7 +371,7 @@ export function InspectorDrawer({
                   <button
                     key={tg.id}
                     type="button"
-                    disabled={saving}
+                    disabled={locked}
                     onClick={() => applyPatch({ tagId: tg.id })}
                     className={`dw-choice-pill${active ? " is-active" : ""}`}
                   >
@@ -363,7 +385,7 @@ export function InspectorDrawer({
               })}
               <button
                 type="button"
-                disabled={saving}
+                disabled={locked}
                 onClick={() => applyPatch({ tagId: "" })}
                 className={`dw-choice-pill${!draft.tagId ? " is-neutral-active" : ""}`}
               >
@@ -387,7 +409,7 @@ export function InspectorDrawer({
                 <button
                   key={label}
                   type="button"
-                  disabled={saving}
+                  disabled={locked}
                   onClick={() => applyPatch({ priority: val })}
                   className={`dw-prio-btn${draft.priority === val ? " is-active" : ""}`}
                 >
@@ -408,7 +430,7 @@ export function InspectorDrawer({
                   ["pool", "待安排"],
                 ] as [ScheduleMode, string][]
               ).map(([m, label]) => {
-                const disabled = saving || (m === "pool" && poolDisabled);
+                const disabled = locked || (m === "pool" && poolDisabled);
                 return (
                   <button
                     key={m}
@@ -468,6 +490,7 @@ export function InspectorDrawer({
                 <label className="dw-field-label">日期</label>
                 <FluentDatePicker
                   ariaLabel="任务日期"
+                  disabled={locked}
                   value={draft.date}
                   onChange={(d) => {
                     if (d) applyPatch({ date: d, dateStart: d, dateEnd: d });
@@ -480,6 +503,7 @@ export function InspectorDrawer({
                   <label className="dw-field-label">开始时间</label>
                   <FluentTimeField
                     edge="start"
+                    disabled={locked}
                     value={fmtMinutes(draft.startMin)}
                     onChange={handleStartChange}
                   />
@@ -489,6 +513,7 @@ export function InspectorDrawer({
                   <FluentTimeField
                     edge="end"
                     allowMidnight
+                    disabled={locked}
                     value={fmtMinutes(draft.startMin + draft.duration)}
                     onChange={handleEndChange}
                   />
@@ -516,7 +541,7 @@ export function InspectorDrawer({
                     <button
                       key={m}
                       type="button"
-                      disabled={saving}
+                      disabled={locked}
                       onClick={() => setDuration(m)}
                       className={`dw-dur-quick-btn${draft.duration === m ? " is-accent" : ""}`}
                     >
@@ -525,7 +550,7 @@ export function InspectorDrawer({
                   ))}
                   <button
                     type="button"
-                    disabled={saving || draft.duration <= 15}
+                    disabled={locked || draft.duration <= 15}
                     onClick={() => setDuration(draft.duration - 15)}
                     className="dw-dur-quick-btn"
                   >
@@ -533,7 +558,7 @@ export function InspectorDrawer({
                   </button>
                   <button
                     type="button"
-                    disabled={saving}
+                    disabled={locked}
                     onClick={() => setDuration(draft.duration + 15)}
                     className="dw-dur-quick-btn"
                   >
@@ -552,6 +577,7 @@ export function InspectorDrawer({
                   <label className="dw-field-label">开始日期</label>
                   <FluentDatePicker
                     ariaLabel="开始日期"
+                    disabled={locked}
                     value={draft.dateStart}
                     onChange={(s) => {
                       if (!s) return;
@@ -566,6 +592,7 @@ export function InspectorDrawer({
                   <label className="dw-field-label">结束日期</label>
                   <FluentDatePicker
                     ariaLabel="结束日期"
+                    disabled={locked}
                     value={draft.dateEnd}
                     onChange={(end) => {
                       if (!end) return;
@@ -594,7 +621,7 @@ export function InspectorDrawer({
                   <button
                     key={m}
                     type="button"
-                    disabled={saving}
+                    disabled={locked}
                     onClick={() => setDuration(m)}
                     className={`dw-dur-quick-btn${draft.duration === m ? " is-accent" : ""}`}
                   >
@@ -623,10 +650,10 @@ export function InspectorDrawer({
               </span>
             </div>
             {draft.subtasks.length > 0 && (
-              <SortableSubtasks className="dw-subtask-list" subtasks={draft.subtasks} disabled={saving}
+              <SortableSubtasks className="dw-subtask-list" subtasks={draft.subtasks} disabled={locked}
                 rowClassName={() => "dw-subtask-item"} onReorder={(subtasks) => applyPatch({ subtasks })}>
                 {(s) => {
-                  const editing = editingSubtask?.id === s.id ? editingSubtask : null;
+                  const editing = !isCancelled && editingSubtask?.id === s.id ? editingSubtask : null;
                   const original = task.subtasks.find((subtask) => subtask.id === s.id);
                   const completion = s.done && original?.done ? subtaskCompletionLabel({ ...s, completedAt: original.completedAt }) : null;
                   const schedule = s.schedule;
@@ -635,7 +662,7 @@ export function InspectorDrawer({
                       <input
                         type="checkbox"
                         className="dw-checkbox"
-                        disabled={saving}
+                        disabled={locked}
                         checked={s.done}
                         aria-label={s.text}
                         onChange={() => handleToggleSubtask(s.id)}
@@ -691,47 +718,53 @@ export function InspectorDrawer({
                         }}
                       />
                     )}
-                    <button
-                      ref={editing ? subtaskEditButtonRef : undefined}
-                      type="button"
-                      className="dw-drawer-close dw-subtask-action"
-                      disabled={saving}
-                      onClick={() => setEditingSubtask({ id: s.id, text: s.text })}
-                      aria-label={`编辑子任务：${s.text}`}
-                      {...tip("编辑子任务", { side: "left" })}
-                    >
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M14.5 5.5l4 4M4 20l4.5-1 12-12a2.8 2.8 0 0 0-4-4l-12 12L4 20Z" />
-                      </svg>
-                    </button>
-                    <button
-                      type="button"
-                      className="dw-drawer-close dw-subtask-action"
-                      disabled={saving}
-                      onClick={() => handleRemoveSubtask(s.id)}
-                      aria-label="删除子任务"
-                      {...tip("删除子任务", { side: "left" })}
-                    >
-                      <CloseIcon size={13} />
-                    </button>
+                    {!isCancelled && (
+                      <>
+                        <button
+                          ref={editing ? subtaskEditButtonRef : undefined}
+                          type="button"
+                          className="dw-drawer-close dw-subtask-action"
+                          disabled={locked}
+                          onClick={() => setEditingSubtask({ id: s.id, text: s.text })}
+                          aria-label={`编辑子任务：${s.text}`}
+                          {...tip("编辑子任务", { side: "left" })}
+                        >
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M14.5 5.5l4 4M4 20l4.5-1 12-12a2.8 2.8 0 0 0-4-4l-12 12L4 20Z" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          className="dw-drawer-close dw-subtask-action"
+                          disabled={locked}
+                          onClick={() => handleRemoveSubtask(s.id)}
+                          aria-label="删除子任务"
+                          {...tip("删除子任务", { side: "left" })}
+                        >
+                          <CloseIcon size={13} />
+                        </button>
+                      </>
+                    )}
                   </>;
                 }}
               </SortableSubtasks>
             )}
-            <form onSubmit={handleAddSubtask} style={{ display: "flex", gap: 6 }}>
-              <input
-                type="text"
-                className="dw-input"
-                style={{ flex: 1, height: 32, padding: "0 10px" }}
-                disabled={saving}
-                value={newSubText}
-                onChange={(e) => setNewSubText(e.target.value)}
-                placeholder="添加子步骤，回车确认"
-              />
-              <button type="submit" className="dw-btn-ghost" disabled={saving}>
-                添加
-              </button>
-            </form>
+            {!isCancelled && (
+              <form onSubmit={handleAddSubtask} style={{ display: "flex", gap: 6 }}>
+                <input
+                  type="text"
+                  className="dw-input"
+                  style={{ flex: 1, height: 32, padding: "0 10px" }}
+                  disabled={locked}
+                  value={newSubText}
+                  onChange={(e) => setNewSubText(e.target.value)}
+                  placeholder="添加子步骤，回车确认"
+                />
+                <button type="submit" className="dw-btn-ghost" disabled={locked}>
+                  添加
+                </button>
+              </form>
+            )}
           </div>
 
           {/* Notes */}
@@ -757,49 +790,107 @@ export function InspectorDrawer({
               rows={3}
               className="dw-textarea"
               style={{ width: "100%", padding: 10, resize: "vertical" }}
-              disabled={saving}
+              disabled={locked}
               value={draft.note}
               onChange={(e) => applyPatch({ note: e.target.value })}
-              placeholder="补充背景说明或参考链接"
+              placeholder={isCancelled ? "无备注" : "补充背景说明或参考链接"}
             />
           </div>
         </div>
 
         <div className="dw-drawer-footer">
-          <button
-            type="button"
-            className="dw-btn-text-danger"
-            disabled={saving || trashAttempt.saving}
-            onClick={() => {
-              if (trashAttempt.pending.current) return;
-              setTrashFailed(false);
-              setConfirmTrashOpen(true);
-            }}
-          >
-            移入回收站
-          </button>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div className="dw-drawer-footer-left">
             <button
               type="button"
-              className="dw-btn-ghost"
-              disabled={saving}
-              onClick={onClose}
-              {...tip(isDirty ? "放弃修改并还原" : "关闭详情", { shortcut: "Esc", side: "top" })}
+              className="dw-btn-text-danger"
+              disabled={saving || trashAttempt.saving}
+              onClick={() => {
+                if (trashAttempt.pending.current) return;
+                setTrashFailed(false);
+                setConfirmTrashOpen(true);
+              }}
             >
-              {isDirty ? "取消" : "关闭"}
+              移入回收站
             </button>
-            <button
-              type="button"
-              className="dw-btn-primary"
-              disabled={!isDirty || saving}
-              onClick={() => void handleSave()}
-              {...tip(isDirty ? "保存修改并生效" : "当前暂无改动", {
-                shortcut: isDirty ? "Ctrl+S" : undefined,
-                side: "top",
-              })}
-            >
-              {saving ? "保存中…" : "保存"}
-            </button>
+            {!isCancelled && !draft.done && (
+              <button
+                type="button"
+                className={`dw-btn-text-muted${cancelBlockReason || isDirty ? " is-blocked" : ""}`}
+                disabled={saving || trashAttempt.saving}
+                aria-disabled={Boolean(cancelBlockReason || isDirty)}
+                onClick={() => {
+                  if (pending.current) return;
+                  if (isDirty) {
+                    onNotify("请先保存或放弃当前修改后再取消任务", true);
+                    return;
+                  }
+                  if (cancelBlockReason) {
+                    onNotify(cancelBlockReason, true);
+                    return;
+                  }
+                  void save(() => onCancelTask(task));
+                }}
+                {...tip(
+                  isDirty
+                    ? "请先保存或放弃当前修改后再取消任务"
+                    : cancelBlockReason ?? "取消任务，保留记录以便后续重启",
+                  { side: "top" },
+                )}
+              >
+                取消任务
+              </button>
+            )}
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+            {isCancelled ? (
+              <>
+                <button
+                  type="button"
+                  className="dw-btn-ghost"
+                  disabled={saving}
+                  onClick={onClose}
+                  {...tip("关闭详情", { shortcut: "Esc", side: "top" })}
+                >
+                  关闭
+                </button>
+                <button
+                  type="button"
+                  className="dw-btn-primary"
+                  disabled={saving}
+                  onClick={() => {
+                    if (pending.current) return;
+                    void save(() => onRestartTask(task));
+                  }}
+                  {...tip(restartTip, { side: "top" })}
+                >
+                  {saving ? "处理中…" : "重启任务"}
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="dw-btn-ghost"
+                  disabled={saving}
+                  onClick={onClose}
+                  {...tip(isDirty ? "放弃修改并还原" : "关闭详情", { shortcut: "Esc", side: "top" })}
+                >
+                  {isDirty ? "取消" : "关闭"}
+                </button>
+                <button
+                  type="button"
+                  className="dw-btn-primary"
+                  disabled={!isDirty || saving}
+                  onClick={() => void handleSave()}
+                  {...tip(isDirty ? "保存修改并生效" : "当前暂无改动", {
+                    shortcut: isDirty ? "Ctrl+S" : undefined,
+                    side: "top",
+                  })}
+                >
+                  {saving ? "保存中…" : "保存"}
+                </button>
+              </>
+            )}
           </div>
         </div>
       </aside>

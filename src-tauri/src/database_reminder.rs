@@ -62,7 +62,7 @@ impl Database {
                         "SELECT s.scheduled_date, s.scheduled_start_min, s.scheduled_duration, t.updated_at
                          FROM task_subtasks s
                          JOIN tasks t ON t.id = s.task_id
-                         WHERE t.id = ?1 AND s.id = ?2 AND t.mode = 'flex' AND t.deleted_at IS NULL
+                         WHERE t.id = ?1 AND s.id = ?2 AND t.mode = 'flex' AND t.deleted_at IS NULL AND t.cancelled_at IS NULL
                            AND s.done = 0 AND s.scheduled_date IS NOT NULL
                            AND s.scheduled_start_min IS NOT NULL AND s.scheduled_duration IS NOT NULL",
                         params![&reminder.task_id, sub_id],
@@ -72,7 +72,7 @@ impl Database {
             } else {
                 self.connection
                     .query_row(
-                        "SELECT date, start_min, duration, updated_at FROM tasks WHERE id = ?1 AND mode = 'timeline' AND done = 0 AND deleted_at IS NULL",
+                        "SELECT date, start_min, duration, updated_at FROM tasks WHERE id = ?1 AND mode = 'timeline' AND done = 0 AND deleted_at IS NULL AND cancelled_at IS NULL",
                         [&reminder.task_id],
                         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                     )
@@ -111,14 +111,14 @@ impl Database {
             "SELECT t.id, t.id, t.title, t.note, t.priority, COALESCE(tg.name, ''), t.date, t.start_min, t.duration, t.updated_at
              FROM tasks t
              LEFT JOIN tags tg ON tg.id = t.tag_id
-             WHERE t.mode = 'timeline' AND t.done = 0 AND t.deleted_at IS NULL AND t.date = ?1
+             WHERE t.mode = 'timeline' AND t.done = 0 AND t.deleted_at IS NULL AND t.cancelled_at IS NULL AND t.date = ?1
              UNION ALL
              SELECT 'subtask:' || s.id, t.id, s.text, '所属任务：' || t.title, t.priority, COALESCE(tg.name, ''),
                     s.scheduled_date, s.scheduled_start_min, s.scheduled_duration, t.updated_at
              FROM task_subtasks s
              JOIN tasks t ON t.id = s.task_id
              LEFT JOIN tags tg ON tg.id = t.tag_id
-             WHERE t.mode = 'flex' AND t.deleted_at IS NULL AND s.done = 0
+             WHERE t.mode = 'flex' AND t.deleted_at IS NULL AND t.cancelled_at IS NULL AND s.done = 0
                AND s.scheduled_date = ?1 AND s.scheduled_start_min IS NOT NULL AND s.scheduled_duration IS NOT NULL",
         )?;
         let mut candidates: Vec<(String, String, String, String, String, String, String, i64, i64, Option<String>)> = stmt

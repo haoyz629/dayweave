@@ -2273,6 +2273,11 @@ html.dw-floating-doc .dw-tooltip-sub {
   border-top-right-radius: 0;
   border-top-width: 0;
 }
+.dw-fl-root[data-docked="bottom"] .dw-fl-surface {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  border-bottom-width: 0;
+}
 
 .dw-fl-surface > :not(.dw-fl-dock-handle):not(.dw-fl-snap-guide) {
   transition: opacity 130ms var(--w-ease);
@@ -2303,6 +2308,13 @@ html.dw-floating-doc .dw-tooltip-sub {
   left: 6px;
   right: 6px;
   top: 1px;
+  height: 3px;
+  background: linear-gradient(90deg, transparent, var(--w-accent), transparent);
+}
+.dw-fl-snap-guide.is-bottom {
+  left: 6px;
+  right: 6px;
+  bottom: 1px;
   height: 3px;
   background: linear-gradient(90deg, transparent, var(--w-accent), transparent);
 }
@@ -2416,6 +2428,13 @@ html.dw-floating-doc .dw-tooltip-sub {
   height: 2px;
   transform: translate(-50%, -50%) scaleX(1);
 }
+.dw-fl-dock-handle.is-edge-bottom .dw-fl-dock-spine {
+  left: 50%;
+  top: 6px;
+  width: 44px;
+  height: 2px;
+  transform: translate(-50%, -50%) scaleX(1);
+}
 
 /* Active state: precision recessed micro-track + live GPU-scaled semantic progress rail */
 .dw-fl-dock-handle[data-dock-state="active"] .dw-fl-dock-spine {
@@ -2465,6 +2484,9 @@ html.dw-floating-doc .dw-tooltip-sub {
   }
   .dw-fl-dock-handle.is-edge-top:hover .dw-fl-dock-fin {
     transform: translate3d(0, 1px, 0);
+  }
+  .dw-fl-dock-handle.is-edge-bottom:hover .dw-fl-dock-fin {
+    transform: translate3d(0, -1px, 0);
   }
   .dw-fl-dock-handle:hover .dw-fl-dock-fill {
     fill: var(--fl-dock-fill-hover);

@@ -1,8 +1,8 @@
 use super::{
-    migrate_recurring_enhancements, now_rfc3339, shanghai_now, validate_date, AppError, AppResult,
-    Connection, Database, Priority, RecurrenceFrequency, RecurringOccurrenceRecord,
-    RecurringSubtaskTemplateDto, ScheduleMode, TagColor, Uuid, BASE_SCHEMA_SQL,
-    OCCURRENCE_SCHEMA_SQL,
+    migrate_recurring_enhancements, migrate_task_cancellation, now_rfc3339, shanghai_now,
+    validate_date, AppError, AppResult, Connection, Database, Priority, RecurrenceFrequency,
+    RecurringOccurrenceRecord, RecurringSubtaskTemplateDto, ScheduleMode, TagColor, Uuid,
+    BASE_SCHEMA_SQL, OCCURRENCE_SCHEMA_SQL,
 };
 use crate::{with_database, AppState};
 use rusqlite::{params_from_iter, types::Value, TransactionBehavior};
@@ -26,7 +26,7 @@ const MAX_BYTES: u64 = 64 * 1024 * 1024;
 // Parents come before children for inserts (the reverse order is used for deletes).
 const TABLES: &[(&str, &str)] = &[
     ("tags", "id,name,color,sort_order,created_at"),
-    ("tasks", "id,title,note,mode,tag_id,priority,done,date,start_min,duration,date_start,date_end,deleted_at,created_at,updated_at"),
+    ("tasks", "id,title,note,mode,tag_id,priority,done,date,start_min,duration,date_start,date_end,deleted_at,created_at,updated_at,cancelled_at"),
     ("task_subtasks", "id,task_id,text,done,sort_order,completed_at,scheduled_date,scheduled_start_min,scheduled_duration"),
     ("drafts", "id,title,note,mode,tag_id,priority,duration,start_min,date_start,date_end,updated_at"),
     ("recurring_rules", "id,title,note,tag_id,priority,frequency,weekdays_json,month_day,mode,start_min,duration,starts_on,ends_on,active,archived,created_at,updated_at,interval_count,subtasks_json"),
@@ -136,6 +136,9 @@ fn validate_field(column: &str, value: &Cell) -> AppResult<()> {
         ("started_at" | "ended_at", Cell::Text(s)) => {
             chrono::DateTime::parse_from_rfc3339(s).map_err(|_| invalid("备份含有无效的专注时间"))?;
         }
+        ("cancelled_at", Cell::Text(s)) => {
+            chrono::DateTime::parse_from_rfc3339(s).map_err(|_| invalid("备份含有无效的取消时间"))?;
+        }
         ("mode", Cell::Text(s)) => { ScheduleMode::parse(s)?; }
         ("priority", Cell::Text(s)) => { Priority::parse(s)?; }
         ("color", Cell::Text(s)) => { TagColor::parse(s)?; }
@@ -200,6 +203,18 @@ fn insert_rows(connection: &Connection, backup: &Backup, validate: bool) -> AppR
                 normalized.push(Cell::Integer(1));
                 normalized.push(Cell::Text("[]".into()));
                 &normalized
+            } else if table == "tasks" && raw_row.len() == names.len() - 1 {
+                // Earlier v1 backups predate task cancellation column.
+                normalized = Vec::with_capacity(names.len());
+                for cell in raw_row {
+                    normalized.push(match cell {
+                        Cell::Null => Cell::Null,
+                        Cell::Integer(n) => Cell::Integer(*n),
+                        Cell::Text(s) => Cell::Text(s.clone()),
+                    });
+                }
+                normalized.push(Cell::Null);
+                &normalized
             } else {
                 raw_row
             };
@@ -263,6 +278,7 @@ fn validate_backup(backup: &Backup, file_name: String) -> AppResult<Preview> {
     conn.execute_batch(super::database_subtasks::MIGRATION)?;
     conn.execute_batch(super::database_pomodoro::MIGRATION)?;
     migrate_recurring_enhancements(&conn)?;
+    migrate_task_cancellation(&conn)?;
     let tx = conn.transaction()?;
     insert_rows(&tx, backup, true)?;
     let tasks = tx.query_row("SELECT count(*) FROM tasks WHERE deleted_at IS NULL", [], |r| r.get(0))?;

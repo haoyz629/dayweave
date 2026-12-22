@@ -15,6 +15,7 @@ interface FluentDatePickerProps {
   clearable?: boolean;
   clearLabel?: string;
   ariaLabel?: string;
+  disabled?: boolean;
 }
 
 export function FluentDatePicker({
@@ -24,6 +25,7 @@ export function FluentDatePicker({
   clearable = false,
   clearLabel = "清除日期",
   ariaLabel = "选择日期",
+  disabled = false,
 }: FluentDatePickerProps) {
   const today = todayDateStr();
   const [open, setOpen] = useState(false);
@@ -107,11 +109,14 @@ export function FluentDatePicker({
       <button
         ref={triggerRef}
         type="button"
+        disabled={disabled}
         aria-label={ariaLabel}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? dialogId : undefined}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          if (!disabled) setOpen((v) => !v);
+        }}
         className={`dw-date-trigger${open ? " is-open" : ""}`}
       >
         <span className={`dw-date-trigger-text${!value ? " is-placeholder" : ""}`}>
@@ -132,7 +137,7 @@ export function FluentDatePicker({
         </svg>
       </button>
 
-      {open &&
+      {open && !disabled &&
         createPortal(
           <div
             ref={popoverRef}

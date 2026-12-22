@@ -239,6 +239,7 @@ fn format_task(task: &TaskDto, tag_names: &HashMap<String, String>) -> Value {
         "dateStart": task.date_start,
         "dateEnd": task.date_end,
         "subtasks": task.subtasks.iter().map(format_subtask).collect::<Vec<_>>(),
+        "cancelledAt": task.cancelled_at,
         "deletedAt": task.deleted_at,
         "createdAt": task.created_at,
         "updatedAt": task.updated_at,
@@ -370,6 +371,8 @@ struct ListTasksArgs {
     priority: Option<String>,
     #[serde(default)]
     query: Option<String>,
+    #[serde(default, alias = "include_cancelled")]
+    include_cancelled: Option<bool>,
     #[serde(default, alias = "include_deleted")]
     include_deleted: Option<bool>,
     #[serde(default, alias = "include_recurring")]
@@ -955,12 +958,14 @@ fn tool_get_workspace_context(backend: &McpBackend) -> Result<ToolSuccess, ToolC
         Ok((tags, tasks, trash, rules, default_duration))
     })?;
 
-    let incomplete_pool = tasks.iter().filter(|t| t.mode == "pool" && !t.done).count();
-    let today_timeline = tasks
+    let active_tasks: Vec<_> = tasks.iter().filter(|t| t.cancelled_at.is_none()).collect();
+    let cancelled_tasks = tasks.len().saturating_sub(active_tasks.len());
+    let incomplete_pool = active_tasks.iter().filter(|t| t.mode == "pool" && !t.done).count();
+    let today_timeline = active_tasks
         .iter()
         .filter(|t| t.mode == "timeline" && t.date == today)
         .count();
-    let today_flex = tasks
+    let today_flex = active_tasks
         .iter()
         .filter(|t| t.mode == "flex" && t.date_start <= today && t.date_end >= today)
         .count();
@@ -975,7 +980,8 @@ fn tool_get_workspace_context(backend: &McpBackend) -> Result<ToolSuccess, ToolC
         "defaultDuration": default_duration,
         "tags": tags,
         "summary": {
-            "activeTasks": tasks.len(),
+            "activeTasks": active_tasks.len(),
+            "cancelledTasks": cancelled_tasks,
             "incompletePoolTasks": incomplete_pool,
             "todayTimelineTasks": today_timeline,
             "todayFlexTasks": today_flex,
@@ -1072,6 +1078,7 @@ fn tool_list_tasks(backend: &McpBackend, args: ListTasksArgs) -> Result<ToolSucc
         .filter(|s| !s.is_empty())
         .map(str::to_lowercase);
 
+    let include_cancelled = args.include_cancelled.unwrap_or(false);
     let include_deleted = args.include_deleted.unwrap_or(false);
     let include_recurring = args.include_recurring.unwrap_or(date_range.is_some());
     let limit = args
@@ -1115,6 +1122,9 @@ fn tool_list_tasks(backend: &McpBackend, args: ListTasksArgs) -> Result<ToolSucc
     };
 
     all_tasks.retain(|task| {
+        if !include_cancelled && task.cancelled_at.is_some() && task.deleted_at.is_none() {
+            return false;
+        }
         let Ok(mode) = ScheduleMode::parse(&task.mode) else {
             return false;
         };

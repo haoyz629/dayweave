@@ -441,7 +441,7 @@ export function collectBoardItems(
   const items: BoardItem[] = [];
 
   for (const task of tasks) {
-    if (task.deletedAt || task.mode === "pool") continue;
+    if (task.deletedAt || task.cancelledAt || task.mode === "pool") continue;
     if (task.mode === "timeline") {
       if (task.date < from || task.date > to) continue;
       items.push({
@@ -523,7 +523,7 @@ export function collectScheduledSubtasks(
 ): BoardSubtaskBlock[] {
   const blocks: BoardSubtaskBlock[] = [];
   for (const task of tasks) {
-    if (task.deletedAt || task.mode === "pool") continue;
+    if (task.deletedAt || task.cancelledAt || task.mode === "pool") continue;
     if (filter.type !== "all" && task.mode !== filter.type) continue;
     if (filter.tag !== "all" && task.tagId !== filter.tag) continue;
     if (filter.prio !== "all") {
@@ -562,7 +562,7 @@ export function collectReviewSubtasks(
   if (filter.type === "recurring") return [];
   const blocks: BoardSubtaskBlock[] = [];
   for (const task of tasks) {
-    if (task.deletedAt || task.mode === "pool") continue;
+    if (task.deletedAt || task.cancelledAt || task.mode === "pool") continue;
     if (filter.type !== "all" && task.mode !== filter.type) continue;
     if (filter.tag !== "all" && task.tagId !== filter.tag) continue;
     if (filter.prio !== "all") {

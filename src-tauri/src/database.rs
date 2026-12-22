@@ -30,7 +30,7 @@ mod database_reminder;
 mod database_subtasks;
 
 const BASE_SCHEMA_VERSION: i64 = 2;
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 const TRASH_RETENTION_DAYS: i64 = 30;
 
 pub struct Database {
@@ -80,9 +80,22 @@ pub struct TaskDto {
     pub date_start: String,
     pub date_end: String,
     pub subtasks: Vec<SubtaskDto>,
+    pub cancelled_at: Option<String>,
     pub deleted_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoRestartTaskInput {
+    pub task_id: String,
+    pub expected_updated_at: String,
+    pub mode: String,
+    pub date: String,
+    pub date_start: String,
+    pub date_end: String,
+    pub cancelled_at: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -565,6 +578,18 @@ fn migrate_recurring_snapshots(tx: &rusqlite::Transaction<'_>) -> AppResult<()> 
     Ok(())
 }
 
+fn migrate_task_cancellation(conn: &Connection) -> AppResult<()> {
+    let has_cancelled: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('tasks') WHERE name = 'cancelled_at')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_cancelled {
+        conn.execute_batch("ALTER TABLE tasks ADD COLUMN cancelled_at TEXT NULL;")?;
+    }
+    Ok(())
+}
+
 fn migrate_recurring_enhancements(conn: &Connection) -> AppResult<()> {
     let has_interval: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('recurring_rules') WHERE name = 'interval_count')",
@@ -665,6 +690,9 @@ impl Database {
         }
         if version < 6 {
             migrate_recurring_enhancements(&tx)?;
+        }
+        if version < 7 {
+            migrate_task_cancellation(&tx)?;
         }
         tx.execute_batch(database_reminder::MIGRATION)?;
         if version < SCHEMA_VERSION {
@@ -897,10 +925,10 @@ impl Database {
     pub fn list_tasks(&self, deleted_only: bool) -> AppResult<Vec<TaskDto>> {
         let mut subtasks_map = self.load_subtasks_map()?;
         let sql = if deleted_only {
-            "SELECT id, title, note, mode, tag_id, priority, done, date, start_min, duration, date_start, date_end, deleted_at, created_at, updated_at
+            "SELECT id, title, note, mode, tag_id, priority, done, date, start_min, duration, date_start, date_end, cancelled_at, deleted_at, created_at, updated_at
              FROM tasks WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC"
         } else {
-            "SELECT id, title, note, mode, tag_id, priority, done, date, start_min, duration, date_start, date_end, deleted_at, created_at, updated_at
+            "SELECT id, title, note, mode, tag_id, priority, done, date, start_min, duration, date_start, date_end, cancelled_at, deleted_at, created_at, updated_at
              FROM tasks WHERE deleted_at IS NULL ORDER BY created_at DESC"
         };
         let mut stmt = self.connection.prepare(sql)?;
@@ -921,9 +949,10 @@ impl Database {
                     duration: r.get(9)?,
                     date_start: r.get(10)?,
                     date_end: r.get(11)?,
-                    deleted_at: r.get(12)?,
-                    created_at: r.get(13)?,
-                    updated_at: r.get(14)?,
+                    cancelled_at: r.get(12)?,
+                    deleted_at: r.get(13)?,
+                    created_at: r.get(14)?,
+                    updated_at: r.get(15)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -938,7 +967,7 @@ impl Database {
         let subtasks = Self::load_task_subtasks(connection, task_id)?;
         connection
             .query_row(
-                "SELECT id, title, note, mode, tag_id, priority, done, date, start_min, duration, date_start, date_end, deleted_at, created_at, updated_at
+                "SELECT id, title, note, mode, tag_id, priority, done, date, start_min, duration, date_start, date_end, cancelled_at, deleted_at, created_at, updated_at
                  FROM tasks WHERE id = ?1",
                 [task_id],
                 |r| {
@@ -956,9 +985,10 @@ impl Database {
                         date_start: r.get(10)?,
                         date_end: r.get(11)?,
                         subtasks: subtasks.clone(),
-                        deleted_at: r.get(12)?,
-                        created_at: r.get(13)?,
-                        updated_at: r.get(14)?,
+                        cancelled_at: r.get(12)?,
+                        deleted_at: r.get(13)?,
+                        created_at: r.get(14)?,
+                        updated_at: r.get(15)?,
                     })
                 },
             )
@@ -1048,11 +1078,18 @@ impl Database {
         let clear_conflicts = input.clear_conflicting_subtask_schedules;
         let (title, note, mode, tag_id, priority, done, date, start_min, duration, date_start, date_end, subtasks) =
             Self::normalize_task_input(input)?;
+        let existing = Self::read_task(tx, task_id)?;
+        if existing.deleted_at.is_some() {
+            return Err(AppError::NotFound("找不到可编辑的任务".into()));
+        }
+        if existing.cancelled_at.is_some() {
+            return Err(AppError::Domain("已取消的任务不可编辑，请先重启任务".into()));
+        }
         let changed = tx.execute(
             "UPDATE tasks
              SET title = ?2, note = ?3, mode = ?4, tag_id = ?5, priority = ?6, done = ?7,
                  date = ?8, start_min = ?9, duration = ?10, date_start = ?11, date_end = ?12, updated_at = ?13
-             WHERE id = ?1 AND deleted_at IS NULL",
+             WHERE id = ?1 AND deleted_at IS NULL AND cancelled_at IS NULL",
             params![
                 task_id,
                 title,
@@ -1074,6 +1111,142 @@ impl Database {
         }
         Self::sync_subtasks(tx, task_id, subtasks, changed_done.as_deref(), clear_conflicts, now)?;
         Self::read_task(tx, task_id)
+    }
+
+    pub fn task_cancel_block_reason(task: &TaskDto) -> Option<&'static str> {
+        if task.deleted_at.is_some() {
+            return Some("找不到指定任务");
+        }
+        if task.cancelled_at.is_some() {
+            return Some("该任务已取消");
+        }
+        if task.done {
+            return Some("已完成任务不可取消，请先取消勾选完成");
+        }
+        let has_done_sub = task.subtasks.iter().any(|s| s.done);
+        let has_scheduled_sub = task.subtasks.iter().any(|s| s.schedule.is_some());
+        match (has_done_sub, has_scheduled_sub) {
+            (true, true) => Some("请先取消子任务的完成状态与时间安排"),
+            (true, false) => Some("请先取消子任务的完成状态"),
+            (false, true) => Some("请先取消子任务的时间安排"),
+            (false, false) => None,
+        }
+    }
+
+    pub fn cancel_task(&mut self, task_id: &str) -> AppResult<TaskDto> {
+        let now = now_rfc3339();
+        let tx = self.connection.transaction()?;
+        let task = Self::read_task(&tx, task_id)?;
+        if task.deleted_at.is_some() {
+            return Err(AppError::NotFound("找不到指定任务".into()));
+        }
+        if let Some(reason) = Self::task_cancel_block_reason(&task) {
+            return Err(AppError::Domain(reason.into()));
+        }
+        tx.execute(
+            "UPDATE tasks SET cancelled_at = ?2, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL AND cancelled_at IS NULL",
+            params![task_id, now],
+        )?;
+        let saved = Self::read_task(&tx, task_id)?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    pub fn undo_cancel_task(&mut self, task_id: &str, expected_updated_at: Option<&str>) -> AppResult<TaskDto> {
+        let now = now_rfc3339();
+        let tx = self.connection.transaction()?;
+        let task = Self::read_task(&tx, task_id)?;
+        if task.deleted_at.is_some() {
+            return Err(AppError::NotFound("找不到指定任务".into()));
+        }
+        if task.cancelled_at.is_none() {
+            return Err(AppError::Domain("该任务未处于已取消状态".into()));
+        }
+        if let Some(expected) = expected_updated_at {
+            if task.updated_at != expected {
+                return Err(AppError::Domain("任务已变更，无法撤销取消".into()));
+            }
+        }
+        tx.execute(
+            "UPDATE tasks SET cancelled_at = NULL, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL AND cancelled_at IS NOT NULL",
+            params![task_id, now],
+        )?;
+        let saved = Self::read_task(&tx, task_id)?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    pub fn restart_task(&mut self, task_id: &str) -> AppResult<TaskDto> {
+        let today = shanghai_today_str();
+        self.restart_task_on(task_id, &today)
+    }
+
+    fn restart_task_on(&mut self, task_id: &str, today: &str) -> AppResult<TaskDto> {
+        let _ = validate_date(today, "当前日期")?;
+        let now = now_rfc3339();
+        let tx = self.connection.transaction()?;
+        let task = Self::read_task(&tx, task_id)?;
+        if task.deleted_at.is_some() {
+            return Err(AppError::NotFound("找不到指定任务".into()));
+        }
+        if task.cancelled_at.is_none() {
+            return Err(AppError::Domain("该任务未处于已取消状态".into()));
+        }
+        let expired = (task.mode == "timeline" && task.date.as_str() < today)
+            || (task.mode == "flex" && task.date_end.as_str() < today);
+        let (next_mode, next_date, next_date_start, next_date_end) = if expired {
+            ("pool".to_string(), task.date.clone(), task.date.clone(), task.date.clone())
+        } else {
+            (task.mode.clone(), task.date.clone(), task.date_start.clone(), task.date_end.clone())
+        };
+        tx.execute(
+            "UPDATE tasks
+             SET cancelled_at = NULL, done = 0, mode = ?2, date = ?3, date_start = ?4, date_end = ?5, updated_at = ?6
+             WHERE id = ?1 AND deleted_at IS NULL AND cancelled_at IS NOT NULL",
+            params![task_id, next_mode, next_date, next_date_start, next_date_end, now],
+        )?;
+        let saved = Self::read_task(&tx, task_id)?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    pub fn undo_restart_task(&mut self, input: UndoRestartTaskInput) -> AppResult<TaskDto> {
+        let mode = ScheduleMode::parse(&input.mode)?;
+        let _ = validate_date(&input.date, "任务日期")?;
+        let _ = validate_date(&input.date_start, "开始日期")?;
+        let _ = validate_date(&input.date_end, "结束日期")?;
+        if chrono::DateTime::parse_from_rfc3339(&input.cancelled_at).is_err() {
+            return Err(AppError::Schema("取消时间格式无效".into()));
+        }
+        let now = now_rfc3339();
+        let tx = self.connection.transaction()?;
+        let task = Self::read_task(&tx, &input.task_id)?;
+        if task.deleted_at.is_some() {
+            return Err(AppError::NotFound("找不到指定任务".into()));
+        }
+        if task.cancelled_at.is_some() || task.updated_at != input.expected_updated_at {
+            return Err(AppError::Domain("任务已变更，无法撤销重启".into()));
+        }
+        if let Some(reason) = Self::task_cancel_block_reason(&task) {
+            return Err(AppError::Domain(reason.into()));
+        }
+        tx.execute(
+            "UPDATE tasks
+             SET cancelled_at = ?2, mode = ?3, date = ?4, date_start = ?5, date_end = ?6, updated_at = ?7
+             WHERE id = ?1 AND deleted_at IS NULL AND cancelled_at IS NULL",
+            params![
+                input.task_id,
+                input.cancelled_at,
+                mode.as_str(),
+                input.date,
+                input.date_start,
+                input.date_end,
+                now
+            ],
+        )?;
+        let saved = Self::read_task(&tx, &input.task_id)?;
+        tx.commit()?;
+        Ok(saved)
     }
 
     fn soft_delete_task_in_tx(
@@ -1162,6 +1335,9 @@ impl Database {
             let existing = Self::read_task(&tx, task_id)?;
             if existing.deleted_at.is_some() {
                 return Err(AppError::NotFound(format!("找不到可编辑的任务：{task_id}")));
+            }
+            if existing.cancelled_at.is_some() {
+                return Err(AppError::Domain("已取消的任务不可编辑，请先重启任务".into()));
             }
             let input = make_input(index, &existing)?;
             saved.push(Self::update_task_in_tx(&tx, task_id, input, &now)?);
@@ -3481,5 +3657,201 @@ mod tests {
         let found = rules.into_iter().find(|r| r.id == rule.id).unwrap();
         assert_eq!(found.interval, 1);
         assert!(found.subtasks.is_empty());
+    }
+
+    #[test]
+    fn cancel_task_enforces_merged_subtask_and_done_guards_and_blocks_edits() {
+        let mut db = Database::in_memory().unwrap();
+        let task = db
+            .create_task(
+                TaskInput {
+                    title: "含子任务的全天任务".into(),
+                    note: "待验证取消门禁".into(),
+                    mode: "flex".into(),
+                    tag_id: "work".into(),
+                    priority: "P1".into(),
+                    done: false,
+                    date: "2026-12-22".into(),
+                    start_min: 600,
+                    duration: 60,
+                    date_start: "2026-12-22".into(),
+                    date_end: "2026-12-24".into(),
+                    subtasks: vec![
+                        SubtaskInput { id: None, text: "子任务A".into(), done: false },
+                        SubtaskInput { id: None, text: "子任务B".into(), done: false },
+                    ],
+                    changed_subtask_done_ids: None,
+                    clear_conflicting_subtask_schedules: false,
+                },
+                None,
+            )
+            .unwrap();
+        let sub_a = task.subtasks[0].id.clone();
+        let sub_b = task.subtasks[1].id.clone();
+
+        // Done subtask only
+        db.set_subtask_done(&task.id, &sub_a, true).unwrap();
+        let err = db.cancel_task(&task.id).unwrap_err().to_string();
+        assert_eq!(err, "请先取消子任务的完成状态");
+
+        // Both done subtask and scheduled subtask -> single merged prompt
+        db.set_subtask_schedule(
+            &task.id,
+            &sub_b,
+            Some(SubtaskSchedule {
+                date: "2026-12-22".into(),
+                start_min: 600,
+                duration: 30,
+            }),
+        )
+        .unwrap();
+        let err = db.cancel_task(&task.id).unwrap_err().to_string();
+        assert_eq!(err, "请先取消子任务的完成状态与时间安排");
+
+        // Scheduled subtask only
+        db.set_subtask_done(&task.id, &sub_a, false).unwrap();
+        let err = db.cancel_task(&task.id).unwrap_err().to_string();
+        assert_eq!(err, "请先取消子任务的时间安排");
+
+        // Clear schedule -> now cancel succeeds
+        db.set_subtask_schedule(&task.id, &sub_b, None).unwrap();
+        let cancelled = db.cancel_task(&task.id).unwrap();
+        assert!(cancelled.cancelled_at.is_some());
+
+        // Cancelled task is read-only for edits and subtask mutations
+        let edit_err = db
+            .set_subtask_done(&task.id, &sub_a, true)
+            .unwrap_err()
+            .to_string();
+        assert!(edit_err.contains("已取消的任务不可编辑"));
+
+        // Undo cancel preserves original schedule
+        let undone = db
+            .undo_cancel_task(&task.id, Some(&cancelled.updated_at))
+            .unwrap();
+        assert!(undone.cancelled_at.is_none());
+        assert_eq!(undone.mode, "flex");
+        assert_eq!(undone.date_start, "2026-12-22");
+        assert_eq!(undone.date_end, "2026-12-24");
+
+        // Completed task cannot be cancelled
+        db.update_task(
+            &task.id,
+            TaskInput {
+                title: undone.title.clone(),
+                note: undone.note.clone(),
+                mode: undone.mode.clone(),
+                tag_id: undone.tag_id.clone(),
+                priority: undone.priority.clone(),
+                done: true,
+                date: undone.date.clone(),
+                start_min: undone.start_min,
+                duration: undone.duration,
+                date_start: undone.date_start.clone(),
+                date_end: undone.date_end.clone(),
+                subtasks: undone
+                    .subtasks
+                    .iter()
+                    .map(|s| SubtaskInput {
+                        id: Some(s.id.clone()),
+                        text: s.text.clone(),
+                        done: s.done,
+                    })
+                    .collect(),
+                changed_subtask_done_ids: Some(vec![]),
+                clear_conflicting_subtask_schedules: false,
+            },
+        )
+        .unwrap();
+        let done_err = db.cancel_task(&task.id).unwrap_err().to_string();
+        assert!(done_err.contains("已完成任务不可取消"));
+    }
+
+    #[test]
+    fn restart_task_strategy_a_and_undo_and_v6_migration() {
+        let mut db = Database::in_memory().unwrap();
+        let past_timeline = db
+            .create_task(
+                TaskInput {
+                    title: "过期定时任务".into(),
+                    note: "保留备注".into(),
+                    mode: "timeline".into(),
+                    tag_id: "work".into(),
+                    priority: "P2".into(),
+                    done: false,
+                    date: "2026-12-20".into(),
+                    start_min: 540,
+                    duration: 45,
+                    date_start: "2026-12-20".into(),
+                    date_end: "2026-12-20".into(),
+                    subtasks: vec![],
+                    changed_subtask_done_ids: None,
+                    clear_conflicting_subtask_schedules: false,
+                },
+                None,
+            )
+            .unwrap();
+        let future_flex = db
+            .create_task(
+                TaskInput {
+                    title: "未过期多日任务".into(),
+                    note: "".into(),
+                    mode: "flex".into(),
+                    tag_id: "work".into(),
+                    priority: "".into(),
+                    done: false,
+                    date: "2026-12-21".into(),
+                    start_min: 600,
+                    duration: 60,
+                    date_start: "2026-12-21".into(),
+                    date_end: "2026-12-25".into(),
+                    subtasks: vec![],
+                    changed_subtask_done_ids: None,
+                    clear_conflicting_subtask_schedules: false,
+                },
+                None,
+            )
+            .unwrap();
+
+        let cancelled_past = db.cancel_task(&past_timeline.id).unwrap();
+        let restarted_past = db.restart_task_on(&past_timeline.id, "2026-12-22").unwrap();
+        assert!(restarted_past.cancelled_at.is_none());
+        assert_eq!(restarted_past.mode, "pool");
+        assert_eq!(restarted_past.note, "保留备注");
+        assert_eq!(restarted_past.duration, 45);
+
+        // Undo restart restores original timeline mode & cancelled_at
+        let restored_cancelled = db
+            .undo_restart_task(UndoRestartTaskInput {
+                task_id: past_timeline.id.clone(),
+                expected_updated_at: restarted_past.updated_at.clone(),
+                mode: cancelled_past.mode.clone(),
+                date: cancelled_past.date.clone(),
+                date_start: cancelled_past.date_start.clone(),
+                date_end: cancelled_past.date_end.clone(),
+                cancelled_at: cancelled_past.cancelled_at.clone().unwrap(),
+            })
+            .unwrap();
+        assert_eq!(restored_cancelled.mode, "timeline");
+        assert_eq!(restored_cancelled.date, "2026-12-20");
+        assert_eq!(restored_cancelled.cancelled_at, cancelled_past.cancelled_at);
+
+        // Unexpired flex task preserves schedule on restart
+        db.cancel_task(&future_flex.id).unwrap();
+        let restarted_future = db.restart_task_on(&future_flex.id, "2026-12-22").unwrap();
+        assert!(restarted_future.cancelled_at.is_none());
+        assert_eq!(restarted_future.mode, "flex");
+        assert_eq!(restarted_future.date_start, "2026-12-21");
+        assert_eq!(restarted_future.date_end, "2026-12-25");
+
+        // v6 database without cancelled_at migrates cleanly
+        db.connection
+            .execute_batch("ALTER TABLE tasks DROP COLUMN cancelled_at;")
+            .unwrap();
+        db.connection.pragma_update(None, "user_version", 6).unwrap();
+        let Database { connection, .. } = db;
+        let migrated = Database::init(connection).unwrap();
+        let loaded = migrated.get_task(&future_flex.id).unwrap();
+        assert!(loaded.cancelled_at.is_none());
     }
 }

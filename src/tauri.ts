@@ -37,11 +37,13 @@ import type {
   Subtask,
   SubtaskSchedule,
   UndoPostponeRecurringOccurrenceInput,
+  UndoRestartTaskInput,
   WorkspaceSnapshot,
 } from "./types/dayweave";
 import { DEFAULT_FLOATING_STATE } from "./types/dayweave";
 import { isStatutoryWorkday, parseDateParts, shiftDate, todayDateStr } from "./utils/dateUtils";
 import { normalizeRecurringInterval, ruleOccursOn } from "./utils/recurring";
+import { getTaskCancelBlockReason, planRestartTask } from "./utils/taskCancel";
 
 export function isDesktopRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -108,6 +110,7 @@ function createInitialDevStore(): DevStore {
           { id: "st-2", text: "敲定草稿箱交互边界", done: true },
         ],
         deletedAt: null,
+        cancelledAt: null,
         createdAt: nowIso,
         updatedAt: nowIso,
       },
@@ -126,6 +129,7 @@ function createInitialDevStore(): DevStore {
         dateEnd: today,
         subtasks: [],
         deletedAt: null,
+        cancelledAt: null,
         createdAt: nowIso,
         updatedAt: nowIso,
       },
@@ -147,6 +151,7 @@ function createInitialDevStore(): DevStore {
           { id: "st-4", text: "优化时间轴滚动帧率", done: false },
         ],
         deletedAt: null,
+        cancelledAt: null,
         createdAt: nowIso,
         updatedAt: nowIso,
       },
@@ -165,6 +170,7 @@ function createInitialDevStore(): DevStore {
         dateEnd: today,
         subtasks: [],
         deletedAt: null,
+        cancelledAt: null,
         createdAt: nowIso,
         updatedAt: nowIso,
       },
@@ -183,6 +189,7 @@ function createInitialDevStore(): DevStore {
         dateEnd: today,
         subtasks: [],
         deletedAt: null,
+        cancelledAt: null,
         createdAt: nowIso,
         updatedAt: nowIso,
       },
@@ -201,6 +208,7 @@ function createInitialDevStore(): DevStore {
         dateEnd: plus2,
         subtasks: [],
         deletedAt: null,
+        cancelledAt: null,
         createdAt: nowIso,
         updatedAt: nowIso,
       },
@@ -219,6 +227,7 @@ function createInitialDevStore(): DevStore {
         dateEnd: plus2,
         subtasks: [],
         deletedAt: null,
+        cancelledAt: null,
         createdAt: nowIso,
         updatedAt: nowIso,
       },
@@ -237,6 +246,7 @@ function createInitialDevStore(): DevStore {
         dateEnd: plus3,
         subtasks: [],
         deletedAt: null,
+        cancelledAt: null,
         createdAt: nowIso,
         updatedAt: nowIso,
       },
@@ -255,6 +265,7 @@ function createInitialDevStore(): DevStore {
         dateEnd: today,
         subtasks: [],
         deletedAt: null,
+        cancelledAt: null,
         createdAt: nowIso,
         updatedAt: nowIso,
       },
@@ -273,6 +284,7 @@ function createInitialDevStore(): DevStore {
         dateEnd: today,
         subtasks: [],
         deletedAt: null,
+        cancelledAt: null,
         createdAt: nowIso,
         updatedAt: nowIso,
       },
@@ -291,6 +303,7 @@ function createInitialDevStore(): DevStore {
         dateEnd: today,
         subtasks: [],
         deletedAt: null,
+        cancelledAt: null,
         createdAt: nowIso,
         updatedAt: nowIso,
       },
@@ -309,6 +322,7 @@ function createInitialDevStore(): DevStore {
         dateEnd: today,
         subtasks: [],
         deletedAt: null,
+        cancelledAt: null,
         createdAt: nowIso,
         updatedAt: nowIso,
       },
@@ -329,6 +343,7 @@ function createInitialDevStore(): DevStore {
         dateEnd: yesterday,
         subtasks: [],
         deletedAt: nowIso,
+        cancelledAt: null,
         createdAt: nowIso,
         updatedAt: nowIso,
       },
@@ -413,7 +428,12 @@ function createInitialDevStore(): DevStore {
 function readDevStore(): DevStore {
   try {
     const raw = window.localStorage.getItem(DEV_STORE_KEY);
-    if (raw) return { occurrenceRecords: {}, archivedRecurringRules: [], ...JSON.parse(raw) } as DevStore;
+    if (raw) {
+      const parsed = { occurrenceRecords: {}, archivedRecurringRules: [], ...JSON.parse(raw) } as DevStore;
+      parsed.tasks = (parsed.tasks ?? []).map((t) => ({ ...t, cancelledAt: t.cancelledAt ?? null }));
+      parsed.trash = (parsed.trash ?? []).map((t) => ({ ...t, cancelledAt: t.cancelledAt ?? null }));
+      return parsed;
+    }
   } catch {
     // ignore storage errors
   }
@@ -566,6 +586,7 @@ export async function createTask(input: TaskInput, fromDraftId: string | null = 
       completedAt: st.done ? now : null,
       schedule: null,
     })),
+    cancelledAt: null,
     deletedAt: null,
     createdAt: now,
     updatedAt: now,
@@ -581,6 +602,7 @@ export async function updateTaskSchedules(changes: import("./utils/overdueRollov
   const saved = changes.map(({ taskId, expectedUpdatedAt, schedule }) => {
     const task = store.tasks.find((item) => item.id === taskId && !item.deletedAt);
     if (!task || task.updatedAt !== expectedUpdatedAt) throw new Error("任务已变更，请刷新后重试");
+    if (task.cancelledAt) throw new Error("已取消的任务不可编辑，请先重启任务");
     if (task.subtasks.some(({ schedule: child }) => child &&
       (schedule.mode !== "flex" || child.date < schedule.dateStart || child.date > schedule.dateEnd))) {
       throw new Error("请先调整或取消子任务的时间安排");
@@ -599,6 +621,7 @@ export async function updateTask(taskId: string, input: TaskInput): Promise<Task
   const idx = s.tasks.findIndex((t) => t.id === taskId);
   if (idx === -1) throw new Error("找不到指定任务");
   const prev = s.tasks[idx];
+  if (prev.cancelledAt) throw new Error("已取消的任务不可编辑，请先重启任务");
   const { changedSubtaskDoneIds = [], clearConflictingSubtaskSchedules = false, ...taskInput } = input;
   const dateStart = taskInput.mode === "flex" ? taskInput.dateStart : taskInput.date;
   const dateEnd = taskInput.mode === "flex" && taskInput.dateEnd >= dateStart ? taskInput.dateEnd : dateStart;
@@ -636,6 +659,7 @@ export async function setSubtaskDone(taskId: string, subtaskId: string, done: bo
   const task = s.tasks.find((item) => item.id === taskId);
   const subtask = task?.subtasks.find((item) => item.id === subtaskId);
   if (!task || !subtask) throw new Error("找不到指定子任务");
+  if (task.cancelledAt) throw new Error("已取消的任务不可编辑，请先重启任务");
   if (subtask.done !== done) {
     subtask.done = done;
     subtask.completedAt = done ? new Date().toISOString() : null;
@@ -651,10 +675,78 @@ export async function setSubtaskSchedule(taskId: string, subtaskId: string, sche
   const task = s.tasks.find((item) => item.id === taskId);
   const subtask = task?.subtasks.find((item) => item.id === subtaskId);
   if (!task || !subtask) throw new Error("找不到指定子任务");
+  if (task.cancelledAt) throw new Error("已取消的任务不可编辑，请先重启任务");
   if (task.mode !== "flex" || subtask.done) throw new Error("仅可安排未完成的全天／多日子任务");
   if (schedule && (schedule.date < task.dateStart || schedule.date > task.dateEnd || schedule.startMin < 0 || schedule.duration < 15 || schedule.startMin + schedule.duration > 1440 || schedule.startMin % 5 || schedule.duration % 5)) throw new Error("子任务排期无效或超出母任务日期范围");
   subtask.schedule = schedule;
   task.updatedAt = new Date().toISOString();
+  writeDevStore(s);
+  return structuredClone(task);
+}
+
+export async function cancelTask(taskId: string): Promise<Task> {
+  if (isDesktopRuntime()) return invokeDesktop<Task>("cancel_task", { taskId });
+  const s = readDevStore();
+  const task = s.tasks.find((t) => t.id === taskId);
+  if (!task) throw new Error("找不到指定任务");
+  const reason = getTaskCancelBlockReason(task);
+  if (reason) throw new Error(reason);
+  const now = new Date().toISOString();
+  task.cancelledAt = now;
+  task.updatedAt = now;
+  writeDevStore(s);
+  return structuredClone(task);
+}
+
+export async function undoCancelTask(taskId: string, expectedUpdatedAt?: string): Promise<Task> {
+  if (isDesktopRuntime()) {
+    return invokeDesktop<Task>("undo_cancel_task", { taskId, expectedUpdatedAt: expectedUpdatedAt ?? null });
+  }
+  const s = readDevStore();
+  const task = s.tasks.find((t) => t.id === taskId);
+  if (!task) throw new Error("找不到指定任务");
+  if (!task.cancelledAt) throw new Error("该任务未处于已取消状态");
+  if (expectedUpdatedAt && task.updatedAt !== expectedUpdatedAt) throw new Error("任务已变更，无法撤销取消");
+  task.cancelledAt = null;
+  task.updatedAt = new Date().toISOString();
+  writeDevStore(s);
+  return structuredClone(task);
+}
+
+export async function restartTask(taskId: string): Promise<Task> {
+  if (isDesktopRuntime()) return invokeDesktop<Task>("restart_task", { taskId });
+  const s = readDevStore();
+  const task = s.tasks.find((t) => t.id === taskId);
+  if (!task) throw new Error("找不到指定任务");
+  if (!task.cancelledAt) throw new Error("该任务未处于已取消状态");
+  const nextSchedule = planRestartTask(task, todayDateStr());
+  Object.assign(task, nextSchedule, {
+    cancelledAt: null,
+    done: false,
+    updatedAt: new Date().toISOString(),
+  });
+  writeDevStore(s);
+  return structuredClone(task);
+}
+
+export async function undoRestartTask(input: UndoRestartTaskInput): Promise<Task> {
+  if (isDesktopRuntime()) return invokeDesktop<Task>("undo_restart_task", { input });
+  const s = readDevStore();
+  const task = s.tasks.find((t) => t.id === input.taskId);
+  if (!task) throw new Error("找不到指定任务");
+  if (task.cancelledAt || task.updatedAt !== input.expectedUpdatedAt) {
+    throw new Error("任务已变更，无法撤销重启");
+  }
+  const reason = getTaskCancelBlockReason(task);
+  if (reason) throw new Error(reason);
+  Object.assign(task, {
+    mode: input.mode,
+    date: input.date,
+    dateStart: input.dateStart,
+    dateEnd: input.dateEnd,
+    cancelledAt: input.cancelledAt,
+    updatedAt: new Date().toISOString(),
+  });
   writeDevStore(s);
   return structuredClone(task);
 }
@@ -1076,6 +1168,7 @@ export async function postponeRecurringOccurrence(
       completedAt: sub.done ? (sub.completedAt ?? now) : null,
       schedule: null,
     })),
+    cancelledAt: null,
     deletedAt: null,
     createdAt: now,
     updatedAt: now,
@@ -1215,7 +1308,7 @@ function writeDevFloatingState(next: FloatingState): FloatingState {
 }
 
 function normalizeDockEdge(raw: unknown): FloatingDockEdge {
-  return raw === "left" || raw === "right" || raw === "top" ? raw : "none";
+  return raw === "left" || raw === "right" || raw === "top" || raw === "bottom" ? raw : "none";
 }
 
 function normalizeFloatingState(raw: unknown): FloatingState {

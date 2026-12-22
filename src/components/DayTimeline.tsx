@@ -63,6 +63,7 @@ interface DayTimelineProps {
   overdueTasks: OverdueRolloverProps["tasks"];
   overdueOccupancy: OverdueRolloverProps["occupied"];
   overdueBusy: boolean;
+  activeFocusTaskId?: string | null;
   onOverdueAction: OverdueRolloverProps["onAction"];
   pointerDropGhost?: { top: number; height: number; title: string } | null;
   pendingOccReschedule?: PendingOccReschedule | null;
@@ -193,6 +194,7 @@ export function DayTimeline({
   overdueTasks,
   overdueOccupancy,
   overdueBusy,
+  activeFocusTaskId,
   onOverdueAction,
   pointerDropGhost,
   pendingOccReschedule,
@@ -1116,6 +1118,7 @@ export function DayTimeline({
         <div className="dw-step-group">
           <OverdueRollover selectedDate={selectedDate} today={todayDate} now={nowMinutes} snapStep={settings.snapStep}
             tasks={overdueTasks} occupied={overdueOccupancy} busy={overdueBusy} tags={tags}
+            activeFocusTaskId={activeFocusTaskId}
             onAction={onOverdueAction} onToday={locateToday} />
           <button
             type="button"

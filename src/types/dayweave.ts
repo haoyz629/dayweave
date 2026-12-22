@@ -100,7 +100,7 @@ export type FloatingTheme = "light" | "dark" | "follow_main";
 export type ThemeMode = "system" | "light" | "dark";
 export type ThemeStyle = "skylight" | "coral" | "terrazzo";
 export type ResolvedTheme = "light" | "dark";
-export type FloatingDockEdge = "none" | "left" | "right" | "top";
+export type FloatingDockEdge = "none" | "left" | "right" | "top" | "bottom";
 
 export interface FloatingState {
   visible: boolean;
@@ -168,9 +168,20 @@ export interface Task {
   dateStart: string; // YYYY-MM-DD (used in flex / multi-day mode)
   dateEnd: string; // YYYY-MM-DD
   subtasks: Subtask[];
+  cancelledAt: string | null;
   deletedAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface UndoRestartTaskInput {
+  taskId: string;
+  expectedUpdatedAt: string;
+  mode: ScheduleMode;
+  date: string;
+  dateStart: string;
+  dateEnd: string;
+  cancelledAt: string;
 }
 
 export type TaskInput = {

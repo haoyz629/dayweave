@@ -5,6 +5,10 @@ import type {
   CalendarView,
   Draft,
   DraftInput,
+  Note,
+  NoteGroup,
+  NoteInput,
+  TrashKind,
   FloatingDockEdge,
   FloatingLayer,
   FloatingState,
@@ -43,6 +47,7 @@ import type {
 import { DEFAULT_FLOATING_STATE } from "./types/dayweave";
 import { isStatutoryWorkday, parseDateParts, shiftDate, todayDateStr } from "./utils/dateUtils";
 import { normalizeRecurringInterval, ruleOccursOn } from "./utils/recurring";
+import { applyParentDoneToRecurringSubtasks, applyParentDoneToSubtasks } from "./utils/subtaskSchedule";
 import { getTaskCancelBlockReason, planRestartTask } from "./utils/taskCancel";
 
 export function isDesktopRuntime(): boolean {
@@ -63,6 +68,9 @@ interface DevStore {
   tasks: Task[];
   trash: Task[];
   drafts: Draft[];
+  noteGroups: NoteGroup[];
+  notes: Note[];
+  trashedNotes: Note[];
   recurringRules: RecurringRule[];
   archivedRecurringRules: RecurringRule[];
   occurrenceRecords: Record<string, DevOccurrenceRecord>;
@@ -363,6 +371,24 @@ function createInitialDevStore(): DevStore {
         updatedAt: nowIso,
       },
     ],
+    noteGroups: [
+      {
+        id: "ng-work",
+        name: "工作笔记",
+        sortOrder: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: "ng-ideas",
+        name: "灵感收集",
+        sortOrder: 1,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ],
+    notes: [],
+    trashedNotes: [],
     recurringRules: [
       {
         id: "r1",
@@ -478,6 +504,7 @@ function devOccurrenceFromRule(rule: RecurringRule, date: string): RecurringOccu
       text: sub.text,
       done: false,
       completedAt: null,
+      autoCompletedByParent: false,
     })),
   };
 }
@@ -517,6 +544,9 @@ export async function getWorkspaceSnapshot(): Promise<WorkspaceSnapshot> {
     tasks: s.tasks,
     trash: s.trash,
     drafts: s.drafts,
+    noteGroups: (s.noteGroups ?? []).slice().sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt)),
+    notes: (s.notes ?? []).map((n) => ({ ...n, groupId: n.groupId ?? "" })),
+    trashedNotes: (s.trashedNotes ?? []).map((n) => ({ ...n, groupId: n.groupId ?? "" })),
     recurringRules: s.recurringRules.map(normalizeDevRule),
     archivedRecurringRules: (s.archivedRecurringRules ?? []).map(normalizeDevRule),
     settings: s.settings,
@@ -560,6 +590,8 @@ export async function deleteTag(tagId: string): Promise<void> {
   s.tags = s.tags.filter((t) => t.id !== tagId);
   s.tasks.forEach((t) => { if (t.tagId === tagId) t.tagId = ""; });
   s.drafts.forEach((d) => { if (d.tagId === tagId) d.tagId = ""; });
+  (s.notes ?? []).forEach((n) => { if (n.tagId === tagId) n.tagId = ""; });
+  (s.trashedNotes ?? []).forEach((n) => { if (n.tagId === tagId) n.tagId = ""; });
   s.recurringRules.forEach((r) => { if (r.tagId === tagId) r.tagId = ""; });
   writeDevStore(s);
 }
@@ -585,6 +617,7 @@ export async function createTask(input: TaskInput, fromDraftId: string | null = 
       done: st.done,
       completedAt: st.done ? now : null,
       schedule: null,
+      autoCompletedByParent: false,
     })),
     cancelledAt: null,
     deletedAt: null,
@@ -607,7 +640,12 @@ export async function updateTaskSchedules(changes: import("./utils/overdueRollov
       (schedule.mode !== "flex" || child.date < schedule.dateStart || child.date > schedule.dateEnd))) {
       throw new Error("请先调整或取消子任务的时间安排");
     }
-    return { ...task, ...schedule, updatedAt: new Date().toISOString() };
+    const nowIso = new Date().toISOString();
+    const subtasks =
+      task.done !== schedule.done
+        ? applyParentDoneToSubtasks(task.subtasks, schedule.done, nowIso)
+        : task.subtasks;
+    return { ...task, ...schedule, subtasks, updatedAt: nowIso };
   });
   const byId = new Map(saved.map((task) => [task.id, task]));
   store.tasks = store.tasks.map((task) => byId.get(task.id) ?? task);
@@ -633,21 +671,46 @@ export async function updateTask(taskId: string, input: TaskInput): Promise<Task
   if (conflicts.length > 0 && !clearConflictingSubtaskSchedules) {
     throw new Error(`请先调整或取消以下子任务的时间安排：${conflicts.map((c) => c.text).join("、")}`);
   }
+  const nowIso = new Date().toISOString();
+  const explicitIds = new Set<string>();
+  const syncedSubtasks: Subtask[] = taskInput.subtasks.filter((st) => st.text.trim()).map((st, i) => {
+    const id = st.id || `st-${Date.now()}-${i}`;
+    const old = prev.subtasks.find((item) => item.id === id);
+    if (!old) {
+      explicitIds.add(id);
+      const autoByParent = Boolean(st.done && taskInput.done && st.autoCompletedByParent);
+      return {
+        id,
+        text: st.text.trim(),
+        done: st.done,
+        completedAt: st.done ? nowIso : null,
+        schedule: null,
+        autoCompletedByParent: autoByParent,
+      };
+    }
+    const doneChanged = input.changedSubtaskDoneIds !== undefined
+      ? changedSubtaskDoneIds.includes(id)
+      : st.done !== old.done;
+    if (doneChanged) explicitIds.add(id);
+    const done = doneChanged ? st.done : old.done;
+    const completedAt = doneChanged && done !== old.done ? (done ? nowIso : null) : old.completedAt ?? null;
+    const autoCompletedByParent = doneChanged ? false : Boolean(old.autoCompletedByParent);
+    const keepSchedule = old.schedule && taskInput.mode === "flex" && old.schedule.date >= dateStart && old.schedule.date <= dateEnd;
+    return { id, text: st.text.trim(), done, completedAt, schedule: keepSchedule ? old.schedule : null, autoCompletedByParent };
+  });
+  const subtasks =
+    prev.done !== taskInput.done
+      ? syncedSubtasks.map((sub) =>
+          explicitIds.has(sub.id) ? sub : applyParentDoneToSubtasks([sub], taskInput.done, nowIso)[0],
+        )
+      : syncedSubtasks;
   const updated: Task = {
     ...prev,
     ...taskInput,
     dateStart,
     dateEnd,
-    subtasks: taskInput.subtasks.filter((st) => st.text.trim()).map((st, i) => {
-      const id = st.id || `st-${Date.now()}-${i}`;
-      const old = prev.subtasks.find((item) => item.id === id);
-      const doneChanged = !old || changedSubtaskDoneIds.includes(id);
-      const done = old && !doneChanged ? old.done : st.done;
-      const completedAt = !old ? (done ? new Date().toISOString() : null) : doneChanged && done !== old.done ? (done ? new Date().toISOString() : null) : old.completedAt ?? null;
-      const keepSchedule = old?.schedule && taskInput.mode === "flex" && old.schedule.date >= dateStart && old.schedule.date <= dateEnd;
-      return { id, text: st.text.trim(), done, completedAt, schedule: keepSchedule ? old.schedule : null };
-    }),
-    updatedAt: new Date().toISOString(),
+    subtasks,
+    updatedAt: nowIso,
   };
   s.tasks[idx] = updated;
   writeDevStore(s);
@@ -663,6 +726,7 @@ export async function setSubtaskDone(taskId: string, subtaskId: string, done: bo
   if (subtask.done !== done) {
     subtask.done = done;
     subtask.completedAt = done ? new Date().toISOString() : null;
+    subtask.autoCompletedByParent = false;
     task.updatedAt = new Date().toISOString();
     writeDevStore(s);
   }
@@ -782,11 +846,13 @@ export async function purgeTask(taskId: string): Promise<void> {
   writeDevStore(s);
 }
 
-export async function emptyTrash(): Promise<number> {
-  if (isDesktopRuntime()) return invokeDesktop<number>("empty_trash");
+export async function emptyTrash(kind: TrashKind): Promise<number> {
+  if (isDesktopRuntime()) return invokeDesktop<number>("empty_trash", { kind });
   const s = readDevStore();
-  const count = s.trash.length;
-  s.trash = [];
+  const list = kind === "task" ? s.trash : kind === "note" ? s.trashedNotes : undefined;
+  if (!list) return 0;
+  const count = list.length;
+  list.length = 0;
   writeDevStore(s);
   return count;
 }
@@ -817,6 +883,203 @@ export async function deleteDraft(draftId: string): Promise<void> {
   const s = readDevStore();
   s.drafts = s.drafts.filter((d) => d.id !== draftId);
   writeDevStore(s);
+}
+
+export async function createNoteGroup(name: string): Promise<NoteGroup> {
+  if (isDesktopRuntime()) return invokeDesktop<NoteGroup>("create_note_group", { name });
+  const s = readDevStore();
+  const clean = name.trim();
+  if (!clean) throw new Error("分组名称不能为空");
+  if (clean.length > 32) throw new Error("分组名称最多 32 个字符");
+  const groups = s.noteGroups ?? [];
+  if (groups.some((g) => g.name.toLowerCase() === clean.toLowerCase())) {
+    throw new Error("已存在同名分组");
+  }
+  const now = new Date().toISOString();
+  const nextOrder = groups.reduce((max, g) => Math.max(max, g.sortOrder), -1) + 1;
+  const created: NoteGroup = {
+    id: `ng-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: clean,
+    sortOrder: nextOrder,
+    createdAt: now,
+    updatedAt: now,
+  };
+  s.noteGroups = [...groups, created];
+  writeDevStore(s);
+  return created;
+}
+
+export async function updateNoteGroup(groupId: string, name: string): Promise<NoteGroup> {
+  if (isDesktopRuntime()) return invokeDesktop<NoteGroup>("update_note_group", { groupId, name });
+  const s = readDevStore();
+  const clean = name.trim();
+  if (!clean) throw new Error("分组名称不能为空");
+  if (clean.length > 32) throw new Error("分组名称最多 32 个字符");
+  const groups = s.noteGroups ?? [];
+  const idx = groups.findIndex((g) => g.id === groupId);
+  if (idx < 0) throw new Error("找不到指定笔记分组");
+  if (groups.some((g) => g.id !== groupId && g.name.toLowerCase() === clean.toLowerCase())) {
+    throw new Error("已存在同名分组");
+  }
+  const updated: NoteGroup = { ...groups[idx], name: clean, updatedAt: new Date().toISOString() };
+  groups[idx] = updated;
+  s.noteGroups = groups;
+  writeDevStore(s);
+  return updated;
+}
+
+export async function deleteNoteGroup(groupId: string): Promise<void> {
+  if (isDesktopRuntime()) return invokeDesktop<void>("delete_note_group", { groupId });
+  const s = readDevStore();
+  const groups = s.noteGroups ?? [];
+  if (!groups.some((g) => g.id === groupId)) throw new Error("找不到指定笔记分组");
+  s.noteGroups = groups.filter((g) => g.id !== groupId);
+  s.notes = (s.notes ?? []).map((n) => (n.groupId === groupId ? { ...n, groupId: "" } : n));
+  s.trashedNotes = (s.trashedNotes ?? []).map((n) => (n.groupId === groupId ? { ...n, groupId: "" } : n));
+  writeDevStore(s);
+}
+
+export async function reorderNoteGroups(groupIds: string[]): Promise<NoteGroup[]> {
+  if (isDesktopRuntime()) return invokeDesktop<NoteGroup[]>("reorder_note_groups", { groupIds });
+  const s = readDevStore();
+  const groups = s.noteGroups ?? [];
+  const byId = new Map(groups.map((g) => [g.id, g]));
+  const ordered: NoteGroup[] = [];
+  for (const id of groupIds) {
+    const found = byId.get(id);
+    if (found && !ordered.some((g) => g.id === id)) ordered.push(found);
+  }
+  for (const g of groups) {
+    if (!ordered.some((o) => o.id === g.id)) ordered.push(g);
+  }
+  const now = new Date().toISOString();
+  s.noteGroups = ordered.map((g, idx) => ({ ...g, sortOrder: idx, updatedAt: now }));
+  writeDevStore(s);
+  return s.noteGroups;
+}
+
+export async function createNote(input: NoteInput): Promise<Note> {
+  if (isDesktopRuntime()) return invokeDesktop<Note>("create_note", { input });
+  const s = readDevStore();
+  const now = new Date().toISOString();
+  const validGroup = (s.noteGroups ?? []).some((g) => g.id === (input.groupId ?? ""))
+    ? (input.groupId ?? "")
+    : "";
+  const note: Note = {
+    id: `n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    title: input.title.trim(),
+    content: input.content,
+    tagId: input.tagId,
+    groupId: validGroup,
+    pinned: input.pinned,
+    linkedDate: input.linkedDate.trim(),
+    deletedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  s.notes = [note, ...(s.notes ?? [])];
+  writeDevStore(s);
+  return note;
+}
+
+export async function appendNote(noteId: string, content: string): Promise<Note> {
+  if (isDesktopRuntime()) return invokeDesktop<Note>("append_note", { noteId, content });
+  if (!content.trim()) throw new Error("请输入要追加的内容");
+  const note = readDevStore().notes?.find((n) => n.id === noteId && !n.deletedAt);
+  if (!note) throw new Error("找不到可追加的便签");
+  return updateNote(noteId, { ...note, content: note.content ? note.content + "\n\n" + content : content });
+}
+
+export async function updateNote(noteId: string, input: NoteInput): Promise<Note> {
+  if (isDesktopRuntime()) return invokeDesktop<Note>("update_note", { noteId, input });
+  const s = readDevStore();
+  const list = s.notes ?? [];
+  const idx = list.findIndex((n) => n.id === noteId);
+  if (idx < 0) throw new Error("找不到指定便签");
+  const nextGroupRaw = input.groupId !== undefined ? input.groupId : (list[idx].groupId ?? "");
+  const validGroup = (s.noteGroups ?? []).some((g) => g.id === nextGroupRaw) ? nextGroupRaw : "";
+  const updated: Note = {
+    ...list[idx],
+    title: input.title.trim(),
+    content: input.content,
+    tagId: input.tagId,
+    groupId: validGroup,
+    pinned: input.pinned,
+    linkedDate: input.linkedDate.trim(),
+    updatedAt: new Date().toISOString(),
+  };
+  list[idx] = updated;
+  s.notes = list.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt));
+  writeDevStore(s);
+  return updated;
+}
+
+export async function moveNoteToGroup(noteId: string, groupId: string): Promise<Note> {
+  if (isDesktopRuntime()) return invokeDesktop<Note>("move_note_to_group", { noteId, groupId });
+  const s = readDevStore();
+  const list = s.notes ?? [];
+  const idx = list.findIndex((n) => n.id === noteId);
+  if (idx < 0) throw new Error("找不到指定便签");
+  const cleanGroup = groupId.trim();
+  if (cleanGroup && !(s.noteGroups ?? []).some((g) => g.id === cleanGroup)) {
+    throw new Error("找不到指定笔记分组");
+  }
+  const updated: Note = {
+    ...list[idx],
+    groupId: cleanGroup,
+    updatedAt: new Date().toISOString(),
+  };
+  list[idx] = updated;
+  s.notes = list.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt));
+  writeDevStore(s);
+  return updated;
+}
+
+export async function softDeleteNote(noteId: string): Promise<Note> {
+  if (isDesktopRuntime()) return invokeDesktop<Note>("soft_delete_note", { noteId });
+  const s = readDevStore();
+  const list = s.notes ?? [];
+  const target = list.find((n) => n.id === noteId);
+  if (!target) throw new Error("找不到指定便签");
+  const now = new Date().toISOString();
+  const deleted: Note = { ...target, deletedAt: now, updatedAt: now };
+  s.notes = list.filter((n) => n.id !== noteId);
+  s.trashedNotes = [deleted, ...(s.trashedNotes ?? [])];
+  writeDevStore(s);
+  return deleted;
+}
+
+export async function restoreNote(noteId: string): Promise<Note> {
+  if (isDesktopRuntime()) return invokeDesktop<Note>("restore_note", { noteId });
+  const s = readDevStore();
+  const trashed = s.trashedNotes ?? [];
+  const target = trashed.find((n) => n.id === noteId);
+  if (!target) throw new Error("回收站中找不到该便签");
+  const restored: Note = { ...target, deletedAt: null, updatedAt: new Date().toISOString() };
+  s.trashedNotes = trashed.filter((n) => n.id !== noteId);
+  s.notes = [restored, ...(s.notes ?? [])].sort(
+    (a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt),
+  );
+  writeDevStore(s);
+  return restored;
+}
+
+export async function purgeNote(noteId: string): Promise<void> {
+  if (isDesktopRuntime()) return invokeDesktop<void>("purge_note", { noteId });
+  const s = readDevStore();
+  s.trashedNotes = (s.trashedNotes ?? []).filter((n) => n.id !== noteId);
+  writeDevStore(s);
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  const clean = url.trim();
+  if (!/^https?:\/\/\S+$/i.test(clean)) {
+    throw new Error("仅支持打开 http:// 或 https:// 链接");
+  }
+  if (isDesktopRuntime()) {
+    return invokeDesktop<void>("open_external_url", { url: clean });
+  }
+  window.open(clean, "_blank", "noopener,noreferrer");
 }
 
 export async function createRecurringRule(input: RecurringRuleInput): Promise<RecurringRule> {
@@ -941,7 +1204,15 @@ export async function setRecurringOccurrenceState(input: RecurringOccurrenceStat
     if (!rule) throw new Error("指定日期没有可记录的重复事项");
     record = { occurrence: devOccurrenceFromRule(rule, input.occurrenceDate), overrideStartMin: null, overrideDuration: null };
   }
+  const prevDone = record.occurrence.done;
   record.occurrence.done = input.done ?? record.occurrence.done;
+  if (input.done !== undefined && input.done !== prevDone) {
+    record.occurrence.subtasks = applyParentDoneToRecurringSubtasks(
+      record.occurrence.subtasks ?? [],
+      input.done,
+      new Date().toISOString(),
+    );
+  }
   record.occurrence.skipped = input.skipped ?? record.occurrence.skipped;
   if (input.overrideStartMin !== undefined) record.overrideStartMin = input.overrideStartMin;
   if (input.overrideDuration !== undefined) record.overrideDuration = input.overrideDuration;
@@ -990,6 +1261,7 @@ export async function setRecurringOccurrenceSubtaskDone(
   if (sub.done === done) return resolveDevOccurrence(record);
   sub.done = done;
   sub.completedAt = done ? new Date().toISOString() : null;
+  sub.autoCompletedByParent = false;
   const hasOverrides = record.overrideStartMin !== null || record.overrideDuration !== null;
   const hasSubtaskProgress = subs.some((item) => item.done);
   const ruleIsActive = s.recurringRules.some((r) => r.id === ruleId && r.active);
@@ -1716,6 +1988,8 @@ export interface WorkspaceBackupPreview {
   trash: number;
   drafts: number;
   recurringRules: number;
+  notes?: number;
+  noteGroups?: number;
 }
 
 export function exportWorkspaceBackup() {

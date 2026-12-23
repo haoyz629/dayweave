@@ -14,8 +14,23 @@ pub(super) const MIGRATION: &str = "
          AND scheduled_duration BETWEEN 15 AND 1440 - scheduled_start_min AND scheduled_duration % 5 = 0)
     );";
 
+pub(super) fn migrate_auto_completion(conn: &Connection) -> AppResult<()> {
+    let has_col: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('task_subtasks') WHERE name = 'auto_completed_by_parent')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_col {
+        conn.execute_batch(
+            "ALTER TABLE task_subtasks ADD COLUMN auto_completed_by_parent INTEGER NOT NULL DEFAULT 0
+             CHECK (auto_completed_by_parent IN (0, 1) AND (auto_completed_by_parent = 0 OR done != 0));",
+        )?;
+    }
+    Ok(())
+}
+
 const SELECT_SUBTASKS: &str = "SELECT id, text, done, completed_at, scheduled_date,
-    scheduled_start_min, scheduled_duration, task_id FROM task_subtasks";
+    scheduled_start_min, scheduled_duration, auto_completed_by_parent, task_id FROM task_subtasks";
 
 fn decode(row: &Row<'_>) -> rusqlite::Result<SubtaskDto> {
     Ok(SubtaskDto {
@@ -27,6 +42,7 @@ fn decode(row: &Row<'_>) -> rusqlite::Result<SubtaskDto> {
             Some(date) => Some(SubtaskSchedule { date, start_min: row.get(5)?, duration: row.get(6)? }),
             None => None,
         },
+        auto_completed_by_parent: row.get::<_, i64>(7)? != 0,
     })
 }
 
@@ -40,7 +56,7 @@ impl Database {
     pub(super) fn load_subtasks_map(&self) -> AppResult<HashMap<String, Vec<SubtaskDto>>> {
         let mut stmt = self.connection.prepare(&format!("{SELECT_SUBTASKS} ORDER BY sort_order, rowid"))?;
         let mut map: HashMap<String, Vec<SubtaskDto>> = HashMap::new();
-        let rows = stmt.query_map([], |r| Ok((r.get(7)?, decode(r)?)))?;
+        let rows = stmt.query_map([], |r| Ok((r.get(8)?, decode(r)?)))?;
         for row in rows {
             let (task_id, sub) = row?;
             map.entry(task_id).or_default().push(sub);
@@ -54,21 +70,71 @@ impl Database {
         Ok(rows)
     }
 
-    // Shared by explicit toggles and drawer saves. Replaying a state is a no-op,
-    // even for migrated done=true rows with an intentionally unknown timestamp.
+    // Shared by explicit toggles and drawer saves. Replaying a state keeps its
+    // existing timestamp (including migrated done=true rows with unknown time)
+    // while clearing any prior parent auto-completion marker.
     fn write_done(tx: &Transaction<'_>, task_id: &str, id: &str, done: bool, now: &str) -> AppResult<()> {
-        tx.execute("UPDATE task_subtasks SET done = ?3, completed_at = ?4
-                    WHERE task_id = ?1 AND id = ?2 AND done != ?3",
-                   params![task_id, id, done, done.then_some(now)])?;
+        tx.execute(
+            "UPDATE task_subtasks
+             SET done = ?3,
+                 completed_at = CASE WHEN done != ?3 THEN ?4 ELSE completed_at END,
+                 auto_completed_by_parent = 0
+             WHERE task_id = ?1 AND id = ?2",
+            params![task_id, id, done, done.then_some(now)],
+        )?;
         Ok(())
     }
 
-    pub(super) fn sync_subtasks(tx: &Transaction<'_>, task_id: &str, input: Vec<SubtaskInput>,
-                                changed_done: Option<&[String]>, clear_conflicts: bool, now: &str) -> AppResult<()> {
+    pub(super) fn cascade_parent_done_to_subtasks(
+        tx: &Transaction<'_>,
+        task_id: &str,
+        parent_done: bool,
+        skip_ids: &HashSet<String>,
+        now: &str,
+    ) -> AppResult<()> {
+        let mut stmt = tx.prepare("SELECT id FROM task_subtasks WHERE task_id = ?1")?;
+        let ids = stmt
+            .query_map([task_id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+        for id in ids {
+            if skip_ids.contains(&id) {
+                continue;
+            }
+            if parent_done {
+                tx.execute(
+                    "UPDATE task_subtasks
+                     SET done = 1, completed_at = ?3, auto_completed_by_parent = 1
+                     WHERE task_id = ?1 AND id = ?2 AND done = 0",
+                    params![task_id, id, now],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE task_subtasks
+                     SET done = 0, completed_at = NULL, auto_completed_by_parent = 0
+                     WHERE task_id = ?1 AND id = ?2 AND auto_completed_by_parent = 1",
+                    params![task_id, id],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn sync_subtasks(
+        tx: &Transaction<'_>,
+        task_id: &str,
+        input: Vec<SubtaskInput>,
+        changed_done: Option<&[String]>,
+        clear_conflicts: bool,
+        parent_done_transition: Option<bool>,
+        now: &str,
+    ) -> AppResult<()> {
         // Parent fields have already been staged in this same transaction.
         let task = Self::read_task(tx, task_id)?;
         let mut kept = HashSet::new();
-        let existing: HashSet<_> = task.subtasks.iter().map(|s| s.id.as_str()).collect();
+        let mut explicit_ids = HashSet::new();
+        let existing_map: HashMap<&str, &SubtaskDto> =
+            task.subtasks.iter().map(|s| (s.id.as_str(), s)).collect();
         let changed_done = changed_done.map(|ids| ids.iter().collect::<HashSet<_>>());
         for (order, sub) in input.into_iter().enumerate() {
             let text = sub.text.trim();
@@ -77,17 +143,26 @@ impl Database {
             if !kept.insert(id.clone()) {
                 return Err(AppError::Schema(format!("重复的子任务 ID：{id}")));
             }
-            if existing.contains(id.as_str()) {
+            if let Some(old) = existing_map.get(id.as_str()) {
                 tx.execute("UPDATE task_subtasks SET text = ?3, sort_order = ?4 WHERE task_id = ?1 AND id = ?2",
                            params![task_id, id, text, order as i64])?;
-                if changed_done.as_ref().map_or(true, |ids| ids.contains(&id)) {
+                let explicit_done = match &changed_done {
+                    Some(ids) => ids.contains(&id),
+                    None => sub.done != old.done,
+                };
+                if explicit_done {
                     Self::write_done(tx, task_id, &id, sub.done, now)?;
+                    explicit_ids.insert(id.clone());
                 }
             } else {
+                let auto_by_parent = sub.done && task.done && sub.auto_completed_by_parent;
                 // INSERT (not UPSERT): another parent's ID can never be reassigned.
-                tx.execute("INSERT INTO task_subtasks (id, task_id, text, done, sort_order, completed_at)
-                            VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                           params![id, task_id, text, sub.done, order as i64, sub.done.then_some(now)])?;
+                tx.execute(
+                    "INSERT INTO task_subtasks (id, task_id, text, done, sort_order, completed_at, auto_completed_by_parent)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![id, task_id, text, sub.done, order as i64, sub.done.then_some(now), i64::from(auto_by_parent)],
+                )?;
+                explicit_ids.insert(id.clone());
             }
         }
         let mut conflicts = Vec::new();
@@ -116,6 +191,9 @@ impl Database {
         }
         if !conflicts.is_empty() {
             return Err(AppError::Domain(format!("请先调整或取消以下子任务的时间安排：{}", conflicts.join("、"))));
+        }
+        if let Some(parent_done) = parent_done_transition {
+            Self::cascade_parent_done_to_subtasks(tx, task_id, parent_done, &explicit_ids, now)?;
         }
         Ok(())
     }
@@ -182,8 +260,8 @@ mod tests {
             date_start: "2026-10-01".into(), date_end: "2026-10-03".into(), changed_subtask_done_ids: None,
             clear_conflicting_subtask_schedules: false,
             subtasks: vec![
-                SubtaskInput { id: Some("sales".into()), text: "整理销售数据".into(), done: false },
-                SubtaskInput { id: Some("notes".into()), text: "整理复盘记录".into(), done: false },
+                SubtaskInput { id: Some("sales".into()), text: "整理销售数据".into(), done: false, auto_completed_by_parent: false },
+                SubtaskInput { id: Some("notes".into()), text: "整理复盘记录".into(), done: false, auto_completed_by_parent: false },
             ],
         }
     }
@@ -274,7 +352,8 @@ mod tests {
         let mut input = flex_input();
         input.subtasks[0].done = true;
         let parent = db.create_task(input, None).unwrap();
-        db.connection.execute_batch("ALTER TABLE task_subtasks DROP COLUMN scheduled_duration;
+        db.connection.execute_batch("ALTER TABLE task_subtasks DROP COLUMN auto_completed_by_parent;
+            ALTER TABLE task_subtasks DROP COLUMN scheduled_duration;
             ALTER TABLE task_subtasks DROP COLUMN scheduled_start_min;
             ALTER TABLE task_subtasks DROP COLUMN scheduled_date;
             ALTER TABLE task_subtasks DROP COLUMN completed_at;").unwrap();
@@ -285,5 +364,154 @@ mod tests {
         assert!(task.subtasks[0].done);
         assert_eq!(task.subtasks[0].completed_at, None);
         assert_eq!(task.subtasks[0].schedule, None);
+        assert!(!task.subtasks[0].auto_completed_by_parent);
+    }
+
+    fn task_to_input(task: &TaskDto, done: bool, changed_done_ids: Option<Vec<String>>) -> TaskInput {
+        TaskInput {
+            title: task.title.clone(),
+            note: task.note.clone(),
+            mode: task.mode.clone(),
+            tag_id: task.tag_id.clone(),
+            priority: task.priority.clone(),
+            done,
+            date: task.date.clone(),
+            start_min: task.start_min,
+            duration: task.duration,
+            date_start: task.date_start.clone(),
+            date_end: task.date_end.clone(),
+            subtasks: task
+                .subtasks
+                .iter()
+                .map(|s| SubtaskInput {
+                    id: Some(s.id.clone()),
+                    text: s.text.clone(),
+                    done: s.done,
+                    auto_completed_by_parent: s.auto_completed_by_parent,
+                })
+                .collect(),
+            changed_subtask_done_ids: changed_done_ids,
+            clear_conflicting_subtask_schedules: false,
+        }
+    }
+
+    #[test]
+    fn parent_completion_auto_completes_and_restores_across_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("cascade.sqlite3");
+        let task_id;
+        let pre_done_at;
+        let plan = SubtaskSchedule { date: "2026-10-02".into(), start_min: 600, duration: 30 };
+        {
+            let mut db = Database::open(&db_path).unwrap();
+            let mut input = flex_input();
+            input.subtasks.push(SubtaskInput {
+                id: Some("extra".into()),
+                text: "发送复盘邮件".into(),
+                done: false,
+                auto_completed_by_parent: false,
+            });
+            let parent = db.create_task(input, None).unwrap();
+            task_id = parent.id.clone();
+            db.set_subtask_schedule(&task_id, "notes", Some(plan.clone())).unwrap();
+            let with_pre_done = db.set_subtask_done(&task_id, "sales", true).unwrap();
+            pre_done_at = with_pre_done.subtasks[0].completed_at.clone().unwrap();
+
+            // Check parent -> only previously undone subtasks auto-complete; pre-done keeps its timestamp & schedule stays intact.
+            let completed = db
+                .update_task(&task_id, task_to_input(&with_pre_done, true, Some(vec![])))
+                .unwrap();
+            assert!(completed.done);
+            assert!(completed.subtasks[0].done);
+            assert_eq!(completed.subtasks[0].completed_at.as_deref(), Some(pre_done_at.as_str()));
+            assert!(!completed.subtasks[0].auto_completed_by_parent);
+            assert!(completed.subtasks[1].done);
+            assert!(completed.subtasks[1].completed_at.is_some());
+            assert!(completed.subtasks[1].auto_completed_by_parent);
+            assert_eq!(completed.subtasks[1].schedule, Some(plan.clone()));
+            assert!(completed.subtasks[2].done);
+            assert!(completed.subtasks[2].auto_completed_by_parent);
+        }
+
+        // Reopen database from disk to verify persistence across restart.
+        let mut reopened_db = Database::open(&db_path).unwrap();
+        let persisted = reopened_db.get_task(&task_id).unwrap();
+        assert!(persisted.done);
+        assert!(persisted.subtasks[1].auto_completed_by_parent);
+
+        // Uncheck parent -> auto-completed subtasks restore to undone, pre-done subtask stays done with original timestamp.
+        let unchecked = reopened_db
+            .update_task(&task_id, task_to_input(&persisted, false, Some(vec![])))
+            .unwrap();
+        assert!(!unchecked.done);
+        assert!(unchecked.subtasks[0].done);
+        assert_eq!(unchecked.subtasks[0].completed_at.as_deref(), Some(pre_done_at.as_str()));
+        assert!(!unchecked.subtasks[0].auto_completed_by_parent);
+        assert!(!unchecked.subtasks[1].done);
+        assert_eq!(unchecked.subtasks[1].completed_at, None);
+        assert!(!unchecked.subtasks[1].auto_completed_by_parent);
+        assert_eq!(unchecked.subtasks[1].schedule, Some(plan));
+        assert!(!unchecked.subtasks[2].done);
+        assert_eq!(unchecked.subtasks[2].completed_at, None);
+        assert!(!unchecked.subtasks[2].auto_completed_by_parent);
+    }
+
+    #[test]
+    fn manual_subtask_toggles_and_drawer_combined_edits_respect_explicit_intent() {
+        let mut db = Database::in_memory().unwrap();
+        let mut input = flex_input();
+        input.subtasks.push(SubtaskInput {
+            id: Some("extra".into()),
+            text: "补充归档".into(),
+            done: false,
+            auto_completed_by_parent: false,
+        });
+        let parent = db.create_task(input, None).unwrap();
+        let pre = db.set_subtask_done(&parent.id, "sales", true).unwrap();
+        let completed = db.update_task(&parent.id, task_to_input(&pre, true, Some(vec![]))).unwrap();
+        assert!(completed.done);
+
+        // Manually uncheck then re-check an auto-completed subtask while parent is done -> now explicitly completed.
+        let un_sub = db.set_subtask_done(&parent.id, "notes", false).unwrap();
+        assert!(!un_sub.subtasks[1].done);
+        assert!(!un_sub.subtasks[1].auto_completed_by_parent);
+        let re_sub = db.set_subtask_done(&parent.id, "notes", true).unwrap();
+        assert!(re_sub.subtasks[1].done);
+        assert!(!re_sub.subtasks[1].auto_completed_by_parent);
+
+        // Unchecking parent restores only still-auto-completed `extra`; `sales` and `notes` remain done.
+        let after_uncheck = db.update_task(&parent.id, task_to_input(&re_sub, false, Some(vec![]))).unwrap();
+        assert!(after_uncheck.subtasks[0].done);
+        assert!(after_uncheck.subtasks[1].done);
+        assert!(!after_uncheck.subtasks[2].done);
+
+        // Drawer combo: check parent + manually uncheck `extra` + add new `added_before` (auto-completed) and `added_after` (undone).
+        let mut drawer_complete = task_to_input(&after_uncheck, true, Some(vec!["extra".into()]));
+        drawer_complete.subtasks[2].done = false;
+        drawer_complete.subtasks.push(SubtaskInput {
+            id: Some("added_before".into()),
+            text: "先加再勾选主任务".into(),
+            done: true,
+            auto_completed_by_parent: true,
+        });
+        drawer_complete.subtasks.push(SubtaskInput {
+            id: Some("added_after".into()),
+            text: "主任务完成后新增".into(),
+            done: false,
+            auto_completed_by_parent: false,
+        });
+        let saved_combo = db.update_task(&parent.id, drawer_complete).unwrap();
+        assert!(saved_combo.done);
+        assert!(!saved_combo.subtasks[2].done, "explicitly unchecked subtask in drawer stays undone");
+        assert!(saved_combo.subtasks[3].done && saved_combo.subtasks[3].auto_completed_by_parent);
+        assert!(!saved_combo.subtasks[4].done && !saved_combo.subtasks[4].auto_completed_by_parent);
+
+        // Drawer combo: uncheck parent + manually keep `added_before` done.
+        let mut drawer_uncheck = task_to_input(&saved_combo, false, Some(vec!["added_before".into()]));
+        drawer_uncheck.subtasks[3].done = true;
+        drawer_uncheck.subtasks[3].auto_completed_by_parent = false;
+        let saved_uncheck = db.update_task(&parent.id, drawer_uncheck).unwrap();
+        assert!(!saved_uncheck.done);
+        assert!(saved_uncheck.subtasks[3].done && !saved_uncheck.subtasks[3].auto_completed_by_parent);
     }
 }

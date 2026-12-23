@@ -11,10 +11,13 @@ import "./styles/shell.css";
 import "./styles/workbench.css";
 import "./styles/overlays.css";
 import "./styles/modules.css";
+import "./styles/notes.css";
 import "./styles/insights.css";
 import "./styles/focus-history.css";
 import "./styles/floating.css";
 import "./styles/pomodoro-window.css";
+import "./styles/capture-notes.css";
+import "./styles/trash.css";
 
 type WindowKind = "main" | "floating" | "pomodoro";
 

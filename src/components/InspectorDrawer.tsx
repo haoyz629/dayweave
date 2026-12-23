@@ -19,9 +19,17 @@ import { copyTextToClipboard } from "../utils/clipboard";
 import { CopyIcon } from "./CopyIcon";
 import { FluentDatePicker } from "./FluentDatePicker";
 import { FluentTimeField } from "./FluentTimeField";
+import { MarkdownNoteField } from "./MarkdownNoteEditor";
 import { SortableSubtasks } from "./SortableSubtasks";
 import { tip } from "./TooltipHost";
-import { findConflictingSubtaskSchedules, subtaskCompletionLabel } from "../utils/subtaskSchedule";
+import {
+  applyParentDoneToSubtasks,
+  findConflictingSubtaskSchedules,
+  mergeReorderedSubtaskSubset,
+  partitionHistoricalSubtasks,
+  subtaskCompletionLabel,
+} from "../utils/subtaskSchedule";
+import "../styles/subtaskSchedule.css";
 
 interface InspectorDrawerProps {
   task: Task | null;
@@ -97,6 +105,7 @@ export function InspectorDrawer({
 }: InspectorDrawerProps) {
   const [newSubText, setNewSubText] = useState("");
   const [editingSubtask, setEditingSubtask] = useState<{ id: string; text: string } | null>(null);
+  const [showHistoricalDone, setShowHistoricalDone] = useState(false);
   const [noteCopied, setNoteCopied] = useState(false);
   const noteCopyTimerRef = useRef<number | null>(null);
   const subtaskEditButtonRef = useRef<HTMLButtonElement>(null);
@@ -117,6 +126,7 @@ export function InspectorDrawer({
   useEffect(() => {
     setNewSubText("");
     setEditingSubtask(null);
+    setShowHistoricalDone(false);
     setConfirmTrashOpen(false);
     setTrashFailed(false);
     setPendingConflictSave(null);
@@ -270,7 +280,7 @@ export function InspectorDrawer({
     const text = newSubText.trim();
     if (!text) return;
     applyPatch({
-      subtasks: [...draft.subtasks, { id: `st-${Date.now()}`, text, done: false }],
+      subtasks: [...draft.subtasks, { id: `st-${Date.now()}`, text, done: false, autoCompletedByParent: false }],
     });
     setNewSubText("");
   }
@@ -285,7 +295,9 @@ export function InspectorDrawer({
   function handleToggleSubtask(id: string) {
     if (!draft) return;
     applyPatch({
-      subtasks: draft.subtasks.map((s) => (s.id === id ? { ...s, done: !s.done } : s)),
+      subtasks: draft.subtasks.map((s) =>
+        s.id === id ? { ...s, done: !s.done, autoCompletedByParent: false } : s,
+      ),
     });
   }
 
@@ -346,7 +358,13 @@ export function InspectorDrawer({
               style={{ marginTop: 4 }}
               disabled={locked}
               checked={draft.done}
-              onChange={(e) => applyPatch({ done: e.target.checked })}
+              onChange={(e) => {
+                const nextDone = e.target.checked;
+                applyPatch({
+                  done: nextDone,
+                  subtasks: applyParentDoneToSubtasks(draft.subtasks, nextDone),
+                });
+              }}
             />
             <input
               ref={titleInputRef}
@@ -649,106 +667,183 @@ export function InspectorDrawer({
                 {subDoneCount}/{draft.subtasks.length}
               </span>
             </div>
-            {draft.subtasks.length > 0 && (
-              <SortableSubtasks className="dw-subtask-list" subtasks={draft.subtasks} disabled={locked}
-                rowClassName={() => "dw-subtask-item"} onReorder={(subtasks) => applyPatch({ subtasks })}>
-                {(s) => {
-                  const editing = !isCancelled && editingSubtask?.id === s.id ? editingSubtask : null;
-                  const original = task.subtasks.find((subtask) => subtask.id === s.id);
-                  const completion = s.done && original?.done ? subtaskCompletionLabel({ ...s, completedAt: original.completedAt }) : null;
-                  const schedule = s.schedule;
-                  return <>
-                    <label className={`dw-subtask-label${editing ? " is-editing" : ""}`}>
-                      <input
-                        type="checkbox"
-                        className="dw-checkbox"
+            {draft.subtasks.length > 0 && (() => {
+              const originalById = new Map(task.subtasks.map((subtask) => [subtask.id, subtask]));
+              const persistedDoneIds = new Set(task.subtasks.filter((subtask) => subtask.done).map((subtask) => subtask.id));
+              const enrichedForPartition = draft.subtasks.map((s) => {
+                const orig = originalById.get(s.id);
+                return s.done && orig?.done && orig.completedAt !== undefined
+                  ? { ...s, completedAt: orig.completedAt }
+                  : s;
+              });
+              const { shouldGroupHistorical, active, historical } = partitionHistoricalSubtasks(
+                enrichedForPartition,
+                todayDate,
+                { persistedDoneIds, allowFoldAll: true },
+              );
+
+              const renderSubtaskRow = (s: Subtask) => {
+                const editing = !isCancelled && editingSubtask?.id === s.id ? editingSubtask : null;
+                const original = originalById.get(s.id);
+                const completion = s.done && original?.done ? subtaskCompletionLabel({ ...s, completedAt: original.completedAt }) : null;
+                const schedule = s.schedule;
+                return <>
+                  <label className={`dw-subtask-label${editing ? " is-editing" : ""}`}>
+                    <input
+                      type="checkbox"
+                      className="dw-checkbox"
+                      disabled={locked}
+                      checked={s.done}
+                      aria-label={s.text}
+                      onChange={() => handleToggleSubtask(s.id)}
+                    />
+                    {!editing && (
+                      <span className={`dw-subtask-text${s.done ? " is-done" : ""}`} {...tip(s.text, { side: "left" })}>
+                        {s.text}
+                      </span>
+                    )}
+                  </label>
+                  {(schedule || completion) && <div className="dw-subtask-facts">
+                    {schedule && (
+                      <span
+                        className="dw-subtask-scheduled-icon"
+                        aria-label={`已安排：${schedule.date} ${fmtMinutes(schedule.startMin)}–${fmtMinutes(schedule.startMin + schedule.duration)}`}
+                        {...tip(`已安排：${schedule.date} ${fmtMinutes(schedule.startMin)}–${fmtMinutes(schedule.startMin + schedule.duration)}`, { side: "top" })}
+                      >
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <circle cx="8" cy="8" r="5.75" />
+                          <path d="M8 4.8v3.2l2.2 1.3" />
+                        </svg>
+                      </span>
+                    )}
+                    {completion && (
+                      <span
+                        className="dw-subtask-scheduled-icon dw-subtask-completion-icon"
+                        aria-label={`完成于 ${completion.replace(/^✓\s*/, "")}`}
+                        {...tip(`完成于 ${completion.replace(/^✓\s*/, "")}`, { side: "top" })}
+                      >
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <circle cx="8" cy="8" r="5.75" />
+                          <path d="M5.6 8.2l1.8 1.8 3.2-3.6" />
+                        </svg>
+                      </span>
+                    )}
+                  </div>}
+                  {editing && (
+                    <input
+                      type="text"
+                      className="dw-input dw-subtask-edit-input"
+                      aria-label="子任务标题"
+                      autoFocus
+                      disabled={saving}
+                      defaultValue={editing.text}
+                      onChange={(event) => updateSubtaskText(s.id, event.currentTarget.value.trim() || editing.text)}
+                      onBlur={() => setEditingSubtask(null)}
+                      onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (event.key === "Escape") updateSubtaskText(s.id, editing.text);
+                        subtaskEditButtonRef.current?.focus({ preventScroll: true });
+                      }}
+                    />
+                  )}
+                  {!isCancelled && (
+                    <>
+                      <button
+                        ref={editing ? subtaskEditButtonRef : undefined}
+                        type="button"
+                        className="dw-drawer-close dw-subtask-action"
                         disabled={locked}
-                        checked={s.done}
-                        aria-label={s.text}
-                        onChange={() => handleToggleSubtask(s.id)}
-                      />
-                      {!editing && (
-                        <span className={`dw-subtask-text${s.done ? " is-done" : ""}`} {...tip(s.text, { side: "left" })}>
-                          {s.text}
+                        onClick={() => setEditingSubtask({ id: s.id, text: s.text })}
+                        aria-label={`编辑子任务：${s.text}`}
+                        {...tip("编辑子任务", { side: "left" })}
+                      >
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M14.5 5.5l4 4M4 20l4.5-1 12-12a2.8 2.8 0 0 0-4-4l-12 12L4 20Z" />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
+                        className="dw-drawer-close dw-subtask-action"
+                        disabled={locked}
+                        onClick={() => handleRemoveSubtask(s.id)}
+                        aria-label="删除子任务"
+                        {...tip("删除子任务", { side: "left" })}
+                      >
+                        <CloseIcon size={13} />
+                      </button>
+                    </>
+                  )}
+                </>;
+              };
+
+              return (
+                <>
+                  {active.length > 0 && (
+                    <SortableSubtasks
+                      className="dw-subtask-list"
+                      subtasks={active}
+                      disabled={locked}
+                      rowClassName={() => "dw-subtask-item"}
+                      onReorder={(reordered) =>
+                        applyPatch({
+                          subtasks: shouldGroupHistorical
+                            ? mergeReorderedSubtaskSubset(draft.subtasks, reordered)
+                            : reordered,
+                        })
+                      }
+                    >
+                      {(s) => renderSubtaskRow(s)}
+                    </SortableSubtasks>
+                  )}
+
+                  {shouldGroupHistorical && (
+                    <div className="dw-subtask-history-group">
+                      <button
+                        type="button"
+                        className={`dw-subtask-history-toggle${showHistoricalDone ? " is-open" : ""}`}
+                        aria-expanded={showHistoricalDone}
+                        onClick={() => setShowHistoricalDone((v) => !v)}
+                      >
+                        <svg
+                          className="dw-subtask-history-chev"
+                          width="12"
+                          height="12"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.9"
+                          aria-hidden="true"
+                        >
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M6 3.75L10.25 8 6 12.25" />
+                        </svg>
+                        <span className="dw-subtask-history-label">历史已完成</span>
+                        <span className="dw-subtask-history-count tabular-nums">{historical.length}</span>
+                        <span className="dw-subtask-history-action">
+                          {showHistoricalDone ? "收起" : "展开"}
                         </span>
-                      )}
-                    </label>
-                    {(schedule || completion) && <div className="dw-subtask-facts">
-                      {schedule && (
-                        <span
-                          className="dw-subtask-scheduled-icon"
-                          aria-label={`已安排：${schedule.date} ${fmtMinutes(schedule.startMin)}–${fmtMinutes(schedule.startMin + schedule.duration)}`}
-                          {...tip(`已安排：${schedule.date} ${fmtMinutes(schedule.startMin)}–${fmtMinutes(schedule.startMin + schedule.duration)}`, { side: "top" })}
-                        >
-                          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <circle cx="8" cy="8" r="5.75" />
-                            <path d="M8 4.8v3.2l2.2 1.3" />
-                          </svg>
-                        </span>
-                      )}
-                      {completion && (
-                         <span
-                           className="dw-subtask-scheduled-icon dw-subtask-completion-icon"
-                           aria-label={`完成于 ${completion.replace(/^✓\s*/, "")}`}
-                           {...tip(`完成于 ${completion.replace(/^✓\s*/, "")}`, { side: "top" })}
-                         >
-                           <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                             <circle cx="8" cy="8" r="5.75" />
-                             <path d="M5.6 8.2l1.8 1.8 3.2-3.6" />
-                           </svg>
-                         </span>
-                       )}
-                    </div>}
-                    {editing && (
-                      <input
-                        type="text"
-                        className="dw-input dw-subtask-edit-input"
-                        aria-label="子任务标题"
-                        autoFocus
-                        disabled={saving}
-                        defaultValue={editing.text}
-                        onChange={(event) => updateSubtaskText(s.id, event.currentTarget.value.trim() || editing.text)}
-                        onBlur={() => setEditingSubtask(null)}
-                        onKeyDown={(event) => {
-                          if (event.nativeEvent.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
-                          event.preventDefault();
-                          event.stopPropagation();
-                          if (event.key === "Escape") updateSubtaskText(s.id, editing.text);
-                          subtaskEditButtonRef.current?.focus({ preventScroll: true });
-                        }}
-                      />
-                    )}
-                    {!isCancelled && (
-                      <>
-                        <button
-                          ref={editing ? subtaskEditButtonRef : undefined}
-                          type="button"
-                          className="dw-drawer-close dw-subtask-action"
+                      </button>
+                      {showHistoricalDone && (
+                        <SortableSubtasks
+                          className="dw-subtask-list dw-subtask-history-list"
+                          subtasks={historical}
                           disabled={locked}
-                          onClick={() => setEditingSubtask({ id: s.id, text: s.text })}
-                          aria-label={`编辑子任务：${s.text}`}
-                          {...tip("编辑子任务", { side: "left" })}
+                          rowClassName={() => "dw-subtask-item"}
+                          onReorder={(reordered) =>
+                            applyPatch({
+                              subtasks: mergeReorderedSubtaskSubset(draft.subtasks, reordered),
+                            })
+                          }
                         >
-                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="M14.5 5.5l4 4M4 20l4.5-1 12-12a2.8 2.8 0 0 0-4-4l-12 12L4 20Z" />
-                          </svg>
-                        </button>
-                        <button
-                          type="button"
-                          className="dw-drawer-close dw-subtask-action"
-                          disabled={locked}
-                          onClick={() => handleRemoveSubtask(s.id)}
-                          aria-label="删除子任务"
-                          {...tip("删除子任务", { side: "left" })}
-                        >
-                          <CloseIcon size={13} />
-                        </button>
-                      </>
-                    )}
-                  </>;
-                }}
-              </SortableSubtasks>
-            )}
+                          {(s) => renderSubtaskRow(s)}
+                        </SortableSubtasks>
+                      )}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
             {!isCancelled && (
               <form onSubmit={handleAddSubtask} style={{ display: "flex", gap: 6 }}>
                 <input
@@ -785,15 +880,18 @@ export function InspectorDrawer({
                 </button>
               )}
             </div>
-            <textarea
+            <MarkdownNoteField
               id="dw-inspector-note"
-              rows={3}
-              className="dw-textarea"
-              style={{ width: "100%", padding: 10, resize: "vertical" }}
-              disabled={locked}
               value={draft.note}
-              onChange={(e) => applyPatch({ note: e.target.value })}
-              placeholder={isCancelled ? "无备注" : "补充背景说明或参考链接"}
+              onChange={(nextNote) => applyPatch({ note: nextNote })}
+              readOnly={locked}
+              defaultMode="wysiwyg"
+              resetKey={task.id}
+              fixedHeight={180}
+              placeholder={isCancelled ? "无备注" : "补充背景说明、清单或链接，支持 Markdown 与 / 插入格式…"}
+              expandTitle={`任务备注 · ${draft.title.trim() || "未命名任务"}`}
+              expandSubtitle={`${badgeText}${draft.done ? " · 已完成（允许补充复盘备注）" : ""}`}
+              onNotify={onNotify}
             />
           </div>
         </div>

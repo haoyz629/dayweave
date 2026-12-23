@@ -13,6 +13,7 @@ interface FluentDatePickerProps {
   onChange: (nextDate: string) => void;
   placeholder?: string;
   clearable?: boolean;
+  showTodayLabel?: boolean;
   clearLabel?: string;
   ariaLabel?: string;
   disabled?: boolean;
@@ -23,6 +24,7 @@ export function FluentDatePicker({
   onChange,
   placeholder = "选择日期",
   clearable = false,
+  showTodayLabel = false,
   clearLabel = "清除日期",
   ariaLabel = "选择日期",
   disabled = false,
@@ -111,6 +113,7 @@ export function FluentDatePicker({
         type="button"
         disabled={disabled}
         aria-label={ariaLabel}
+        title={showTodayLabel && value ? value : undefined}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? dialogId : undefined}
@@ -120,7 +123,7 @@ export function FluentDatePicker({
         className={`dw-date-trigger${open ? " is-open" : ""}`}
       >
         <span className={`dw-date-trigger-text${!value ? " is-placeholder" : ""}`}>
-          {value || placeholder}
+          {showTodayLabel && value === today ? "今天" : value || placeholder}
         </span>
         <svg
           width="14"

@@ -5,7 +5,7 @@
   width: 76px;
   height: 28px;
   padding: 0 6px;
-  border-radius: 7px;
+  border-radius: min(7px, var(--w-radius-md));
   gap: 5px;
   color: var(--w-text);
   white-space: nowrap;
@@ -44,7 +44,7 @@
   display: flex;
   flex-direction: column;
   border: 1px solid var(--w-border-strong);
-  border-radius: 12px;
+  border-radius: min(12px, var(--w-radius-card));
   background: var(--w-surface-float);
   backdrop-filter: blur(18px);
   box-shadow: var(--w-shadow-float);
@@ -73,7 +73,7 @@
   display: inline-grid;
   place-items: center;
   border: none;
-  border-radius: 6px;
+  border-radius: min(6px, var(--w-radius-sm));
   background: transparent;
   color: var(--w-text-3);
   cursor: pointer;
@@ -175,7 +175,7 @@
   justify-content: center;
   height: 26px;
   padding: 0 9px;
-  border-radius: 6px;
+  border-radius: min(6px, var(--w-radius-sm));
   font-size: 12px;
   font-weight: 500;
   line-height: 1;
@@ -236,7 +236,7 @@
 }
 .dw-overdue-foot .dw-btn-ghost {
   height: 26px;
-  border-radius: 6px;
+  border-radius: min(6px, var(--w-radius-sm));
   padding: 0 10px;
   font-size: 12px;
   white-space: nowrap;

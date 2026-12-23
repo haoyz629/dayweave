@@ -89,7 +89,7 @@ export function DataBackupSettings({ restoreBlocked }: { restoreBlocked: boolean
       <div className="dw-settings-row">
         <div>
           <div className="dw-settings-row-title">导出本机数据</div>
-          <div className="dw-settings-row-sub">包含任务、子任务、排期、标签、草稿、重复事项、完成历史和回收站；不含设备设置和访问令牌。备份文件未加密，请妥善保存。</div>
+          <div className="dw-settings-row-sub">包含任务、子任务、排期、标签、笔记与分组、草稿、重复事项、完成历史和回收站；不含设备设置和访问令牌。备份文件未加密，请妥善保存。</div>
         </div>
         <button type="button" className="dw-btn-ghost" disabled={!desktop || busy !== null} onClick={() => void exportBackup()}>
           {busy === "export" ? "正在导出…" : "导出备份"}
@@ -143,10 +143,10 @@ export function DataBackupSettings({ restoreBlocked }: { restoreBlocked: boolean
             <p style={{ margin: 0, overflowWrap: "anywhere" }}>
               <strong>{preview.fileName}</strong><br />
               {backupTime.format(new Date(preview.exportedAt))}（北京时间）<br />
-              任务 {preview.tasks} 项 · 回收站 {preview.trash} 项 · 草稿 {preview.drafts} 份 · 重复规则 {preview.recurringRules} 条
+              任务 {preview.tasks} 项 · 笔记 {preview.notes ?? 0} 条（{preview.noteGroups ?? 0} 个分组） · 回收站 {preview.trash} 项 · 草稿 {preview.drafts} 份 · 重复规则 {preview.recurringRules} 条
             </p>
             <p id="dw-restore-backup-warning" style={{ margin: 0 }}>
-              此操作会<strong>替换</strong>本机任务、标签、草稿、重复规则、历史和回收站，不会合并。今序会先备份这些数据，再进行替换；设备设置保持不变。
+              此操作会<strong>替换</strong>本机任务、标签、笔记与分组、草稿、重复规则、历史和回收站，不会合并。今序会先备份这些数据，再进行替换；设备设置保持不变。
             </p>
             <div className="dw-modal-footer">
               <button type="button" className="dw-btn-ghost" disabled={busy === "restore"} onClick={() => dialog.current?.close()}>取消</button>

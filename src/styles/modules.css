@@ -73,7 +73,7 @@
   display: inline-flex;
   align-items: center;
   padding: 2px;
-  border-radius: 9px;
+  border-radius: min(9px, var(--w-radius-lg));
   border: 1px solid var(--w-seg-track-border);
   background: var(--w-seg-track);
   gap: 2px;
@@ -82,7 +82,7 @@
 .dw-tab-btn {
   height: 28px;
   padding: 0 11px;
-  border-radius: 7px;
+  border-radius: min(7px, var(--w-radius-md));
   border: 1px solid transparent;
   background: transparent;
   color: var(--w-text-2);
@@ -121,6 +121,9 @@
 .dw-tab-btn.is-active .dw-tab-count {
   background: var(--w-accent-soft);
   color: var(--w-accent-ink);
+}
+:root[data-style="terrazzo"] .dw-tab-count {
+  border-radius: 0;
 }
 
 .dw-module-body {
@@ -191,7 +194,7 @@
   width: 28px;
   height: 28px;
   padding: 0;
-  border-radius: 7px;
+  border-radius: min(7px, var(--w-radius-md));
   border: 1px solid var(--w-border);
   background: var(--w-card);
   color: var(--w-text-2);
@@ -226,6 +229,7 @@
 }
 .dw-flex-card > .dw-all-task-subtasks {
   flex-basis: 100%;
+  margin-top: 5px;
   padding-inline-start: 20px;
 }
 .dw-woven-flex-item > .dw-all-task-subtasks {
@@ -246,7 +250,7 @@
   height: 20px;
   padding: 0 6px;
   border: 0;
-  border-radius: 5px;
+  border-radius: min(5px, var(--w-radius-sm));
   background: transparent;
   color: var(--w-text-2);
   font-family: var(--w-font-mono);
@@ -265,6 +269,9 @@
 .dw-all-task-subtasks-toggle[aria-expanded="true"] {
   background: var(--w-accent-soft);
   color: var(--w-accent-ink);
+}
+.dw-all-task-subtasks-toggle[aria-expanded="true"]:hover {
+  background: var(--w-accent-soft-hover);
 }
 .dw-all-task-subtasks-chev {
   flex-shrink: 0;
@@ -298,11 +305,11 @@
   top: -4px;
   z-index: 6;
   height: 30px;
-  padding: 6px 10px 4px 14px;
+  padding: 7px 10px 3px 14px;
   box-sizing: border-box;
   background: var(--dw-flex-bg);
-  border-top-left-radius: 8px;
-  border-top-right-radius: 8px;
+  border-top-left-radius: var(--w-radius-md);
+  border-top-right-radius: var(--w-radius-md);
   box-shadow: 0 -1px 0 0 var(--w-card-border);
 }
 .dw-flex-card.is-selected:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-flex-card-head {
@@ -320,7 +327,7 @@
   z-index: 6;
   width: 100%;
   height: 26px;
-  padding: 2px 10px 4px 34px;
+  padding: 2px 10px 3px 34px;
   box-sizing: border-box;
   border-radius: 0;
   justify-content: flex-start;
@@ -332,7 +339,7 @@
 .dw-flex-card:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-toggle .dw-all-task-subtasks-pill {
   height: 20px;
   padding: 0 6px;
-  border-radius: 5px;
+  border-radius: min(5px, var(--w-radius-sm));
   background: var(--w-accent-soft);
   color: var(--w-accent-ink);
   transition: background-color var(--w-dur-fast) var(--w-ease);
@@ -341,7 +348,7 @@
   background: var(--dw-flex-bg);
 }
 .dw-flex-card:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-toggle:hover .dw-all-task-subtasks-pill {
-  background: var(--w-accent-border);
+  background: var(--w-accent-soft-hover);
 }
 .dw-flex-card:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-list {
   padding: 5px 10px 0 34px;
@@ -361,8 +368,8 @@
   padding: 7px 10px 3px 14px;
   box-sizing: border-box;
   background: var(--ev-bg, #F6F9FE);
-  border-top-left-radius: 7px;
-  border-top-right-radius: 7px;
+  border-top-left-radius: min(7px, var(--w-radius-md));
+  border-top-right-radius: min(7px, var(--w-radius-md));
   box-shadow: 0 -1px 0 0 var(--ev-bd, #DCE7FA);
 }
 .dw-woven-flex-item.is-selected:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-woven-flex-top {
@@ -395,7 +402,7 @@
 .dw-woven-flex-item:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-toggle .dw-all-task-subtasks-pill {
   height: 20px;
   padding: 0 6px;
-  border-radius: 5px;
+  border-radius: min(5px, var(--w-radius-sm));
   background: var(--w-accent-soft);
   color: var(--w-accent-ink);
   transition: background-color var(--w-dur-fast) var(--w-ease);
@@ -404,7 +411,7 @@
   background: var(--ev-bg, #F6F9FE);
 }
 .dw-woven-flex-item:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-toggle:hover .dw-all-task-subtasks-pill {
-  background: var(--w-accent-border);
+  background: var(--w-accent-soft-hover);
 }
 .dw-woven-flex-item:has(> .dw-all-task-subtasks > .dw-all-task-subtasks-list) > .dw-all-task-subtasks > .dw-all-task-subtasks-list {
   padding: 5px 10px 0 38px;
@@ -479,7 +486,7 @@
   right: 4px;
   width: 20px;
   height: 20px;
-  border-radius: 5px;
+  border-radius: min(5px, var(--w-radius-sm));
   border: none;
   background: transparent;
   color: var(--w-text-3);
@@ -917,6 +924,11 @@ html[data-theme="dark"] .dw-settings-dot-btn.is-active .dw-settings-dot {
   box-shadow: 0 0 0 2.5px rgba(255, 255, 255, 0.16);
 }
 
+html[data-style="terrazzo"][data-theme="dark"] .dw-settings-dot-btn.is-active .dw-settings-dot {
+  background: var(--w-accent);
+  box-shadow: 0 0 0 2.5px var(--w-accent-soft);
+}
+
 html[data-theme="dark"] .dw-settings-dot-btn:hover:not(.is-active) .dw-settings-dot,
 html[data-theme="dark"] .dw-settings-dot-btn.is-hovered:not(.is-active) .dw-settings-dot {
   background: #AEAEB2;
@@ -938,7 +950,7 @@ html[data-theme="dark"] .dw-settings-dot-btn.is-hovered:not(.is-active) .dw-sett
   right: calc(100% + 10px);
   width: 244px;
   padding: 11px 13px 12px;
-  border-radius: 11px;
+  border-radius: min(11px, var(--w-radius-card));
   background: var(--w-surface-float);
   border: 1px solid var(--w-border-strong);
   box-shadow: var(--w-shadow-float);
@@ -953,6 +965,11 @@ html[data-theme="dark"] .dw-settings-dot-btn.is-hovered:not(.is-active) .dw-sett
 html[data-theme="dark"] .dw-settings-minimap-preview {
   background: #1C1C1E;
   border-color: #3A3A3C;
+}
+
+html[data-style="terrazzo"][data-theme="dark"] .dw-settings-minimap-preview {
+  background: var(--w-surface-float);
+  border-color: var(--w-border-strong);
 }
 
 .dw-settings-minimap-preview-head {
@@ -1267,7 +1284,7 @@ html[data-theme="dark"] .dw-settings-minimap-preview {
   min-width: 22px;
   height: 22px;
   padding: 0 6px;
-  border-radius: 5px;
+  border-radius: min(5px, var(--w-radius-sm));
   border: 1px solid var(--w-border-strong);
   background: var(--w-surface);
   box-shadow: 0 1px 0 var(--w-border-strong);
@@ -1291,6 +1308,13 @@ html[data-theme="dark"] .dw-settings-minimap-preview {
   border-color: rgba(255, 255, 255, 0.14);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 0 rgba(0, 0, 0, 0.45);
   color: #F5F5F7;
+}
+
+:root[data-style="terrazzo"][data-theme="dark"] .dw-shortcut-keycap {
+  background: var(--w-subtle);
+  border-color: var(--w-border-strong);
+  box-shadow: none;
+  color: var(--w-text);
 }
 
 :root[data-theme="dark"] .dw-shortcut-keycap.is-holding {
@@ -1334,7 +1358,7 @@ html[data-theme="dark"] .dw-settings-minimap-preview {
   align-items: center;
   padding: 2px;
   gap: 2px;
-  border-radius: 8px;
+  border-radius: var(--w-radius-md);
   border: 1px solid var(--w-seg-track-border);
   background: var(--w-seg-track);
 }
@@ -1342,7 +1366,7 @@ html[data-theme="dark"] .dw-settings-minimap-preview {
 .dw-shortcut-mode-btn {
   height: 24px;
   padding: 0 10px;
-  border-radius: 6px;
+  border-radius: var(--w-radius-sm);
   border: 1px solid transparent;
   background: transparent;
   color: var(--w-text-2);
@@ -1451,6 +1475,15 @@ html[data-theme="dark"] .dw-settings-minimap-preview {
   background: #2C2C2E;
   border-color: var(--w-accent-border);
   color: var(--w-text);
+}
+
+:root[data-style="terrazzo"][data-theme="dark"] .dw-shortcut-mod-btn {
+  border-color: var(--w-border-strong);
+  box-shadow: none;
+}
+
+:root[data-style="terrazzo"][data-theme="dark"] .dw-shortcut-mod-btn:hover:not(:disabled):not(.is-active) {
+  background: var(--w-subtle);
 }
 
 :root[data-theme="dark"] .dw-shortcut-mod-btn.is-active {
@@ -1618,7 +1651,7 @@ html[data-theme="dark"] .dw-settings-minimap-preview {
   max-width: 100%;
   min-height: 24px;
   padding: 2px 8px;
-  border-radius: 6px;
+  border-radius: var(--w-radius-sm);
   font-size: 11.5px;
   font-weight: 500;
   line-height: 1.35;
@@ -1780,7 +1813,7 @@ html[data-theme="dark"] .dw-settings-minimap-preview {
   border: none;
   background: transparent;
   padding: 2px 6px;
-  border-radius: 5px;
+  border-radius: min(5px, var(--w-radius-sm));
   font-size: 12.5px;
   font-weight: 500;
   color: var(--w-text-2);
@@ -2797,7 +2830,7 @@ dialog.dw-modal.dw-update-modal {
   display: block;
   height: 14px;
   width: 58%;
-  border-radius: 6px;
+  border-radius: var(--w-radius-sm);
   background: var(--w-subtle);
 }
 .dw-pomo-skel-bar.is-wide {
@@ -2851,7 +2884,7 @@ dialog.dw-modal.dw-update-modal {
   display: inline-flex;
   align-items: center;
   padding: 2px;
-  border-radius: 8px;
+  border-radius: var(--w-radius-md);
   border: 1px solid var(--w-seg-track-border);
   background: var(--w-seg-track);
   gap: 2px;
@@ -2861,7 +2894,7 @@ dialog.dw-modal.dw-update-modal {
   height: 26px;
   padding: 0 10px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--w-radius-sm);
   background: transparent;
   color: var(--w-text-2);
   font-size: 12px;
@@ -2957,7 +2990,7 @@ dialog.dw-modal.dw-update-modal {
   align-items: center;
   gap: 3px;
   padding: 2px;
-  border-radius: 8px;
+  border-radius: var(--w-radius-md);
   border: 1px solid var(--w-border);
   background: var(--w-input);
   transition: border-color var(--w-dur-fast) var(--w-ease), box-shadow var(--w-dur-fast) var(--w-ease);
@@ -2973,7 +3006,7 @@ dialog.dw-modal.dw-update-modal {
   height: 24px;
   padding: 0;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--w-radius-sm);
   background: transparent;
   color: var(--w-text-2);
   font-size: 15px;
@@ -3120,7 +3153,7 @@ dialog.dw-modal.dw-update-modal {
 .dw-pomo-chime-btn {
   height: 28px;
   padding: 0 9px;
-  border-radius: 7px;
+  border-radius: min(7px, var(--w-radius-md));
   border: 1px solid var(--w-border);
   background: var(--w-btn-ghost-bg);
   color: var(--w-text-2);

@@ -29,9 +29,20 @@ mod database_reminder;
 #[path = "database_subtasks.rs"]
 mod database_subtasks;
 
+#[path = "database_notes.rs"]
+mod database_notes;
+pub use database_notes::{NoteDto, NoteGroupDto, NoteInput};
+
 const BASE_SCHEMA_VERSION: i64 = 2;
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 10;
 const TRASH_RETENTION_DAYS: i64 = 30;
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrashKind {
+    Task,
+    Note,
+}
 
 pub struct Database {
     connection: Connection,
@@ -54,6 +65,8 @@ pub struct SubtaskDto {
     pub done: bool,
     pub completed_at: Option<String>,
     pub schedule: Option<SubtaskSchedule>,
+    #[serde(default)]
+    pub auto_completed_by_parent: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -150,6 +163,8 @@ pub struct SubtaskInput {
     pub text: String,
     #[serde(default)]
     pub done: bool,
+    #[serde(default)]
+    pub auto_completed_by_parent: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -226,6 +241,8 @@ pub struct RecurringOccurrenceSubtaskDto {
     pub done: bool,
     #[serde(default)]
     pub completed_at: Option<String>,
+    #[serde(default)]
+    pub auto_completed_by_parent: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -352,6 +369,7 @@ impl RecurringOccurrenceDto {
                     text: sub.text.clone(),
                     done: false,
                     completed_at: None,
+                    auto_completed_by_parent: false,
                 })
                 .collect(),
         }
@@ -423,6 +441,9 @@ pub struct WorkspaceSnapshotDto {
     pub tasks: Vec<TaskDto>,
     pub trash: Vec<TaskDto>,
     pub drafts: Vec<DraftDto>,
+    pub note_groups: Vec<NoteGroupDto>,
+    pub notes: Vec<NoteDto>,
+    pub trashed_notes: Vec<NoteDto>,
     pub recurring_rules: Vec<RecurringRuleDto>,
     pub archived_recurring_rules: Vec<RecurringRuleDto>,
     pub settings: HashMap<String, String>,
@@ -694,6 +715,15 @@ impl Database {
         if version < 7 {
             migrate_task_cancellation(&tx)?;
         }
+        if version < 8 {
+            tx.execute_batch(database_notes::MIGRATION)?;
+        }
+        if version < 9 {
+            database_subtasks::migrate_auto_completion(&tx)?;
+        }
+        if version < 10 {
+            database_notes::migrate_note_groups(&tx)?;
+        }
         tx.execute_batch(database_reminder::MIGRATION)?;
         if version < SCHEMA_VERSION {
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -807,6 +837,9 @@ impl Database {
             tasks: self.list_tasks(false)?,
             trash: self.list_tasks(true)?,
             drafts: self.list_drafts()?,
+            note_groups: self.list_note_groups()?,
+            notes: self.list_notes(false)?,
+            trashed_notes: self.list_notes(true)?,
             recurring_rules: self.list_recurring_rules()?,
             archived_recurring_rules: self.list_archived_recurring_rules()?,
             settings: self.list_ui_settings()?,
@@ -911,6 +944,7 @@ impl Database {
         }
         tx.execute("UPDATE tasks SET tag_id = '' WHERE tag_id = ?1", [tag_id])?;
         tx.execute("UPDATE drafts SET tag_id = '' WHERE tag_id = ?1", [tag_id])?;
+        tx.execute("UPDATE notes SET tag_id = '' WHERE tag_id = ?1", [tag_id])?;
         tx.execute(
             "UPDATE recurring_rules SET tag_id = '' WHERE tag_id = ?1",
             [tag_id],
@@ -1059,7 +1093,7 @@ impl Database {
                 now,
             ],
         )?;
-        Self::sync_subtasks(tx, &id, subtasks, None, false, now)?;
+        Self::sync_subtasks(tx, &id, subtasks, None, false, None, now)?;
         if let Some(draft_id) = from_draft_id {
             if tx.execute("DELETE FROM drafts WHERE id = ?1", [draft_id])? == 0 {
                 return Err(AppError::NotFound("找不到待转换的草稿".into()));
@@ -1085,6 +1119,7 @@ impl Database {
         if existing.cancelled_at.is_some() {
             return Err(AppError::Domain("已取消的任务不可编辑，请先重启任务".into()));
         }
+        let parent_done_transition = (existing.done != done).then_some(done);
         let changed = tx.execute(
             "UPDATE tasks
              SET title = ?2, note = ?3, mode = ?4, tag_id = ?5, priority = ?6, done = ?7,
@@ -1109,7 +1144,15 @@ impl Database {
         if changed == 0 {
             return Err(AppError::NotFound("找不到可编辑的任务".into()));
         }
-        Self::sync_subtasks(tx, task_id, subtasks, changed_done.as_deref(), clear_conflicts, now)?;
+        Self::sync_subtasks(
+            tx,
+            task_id,
+            subtasks,
+            changed_done.as_deref(),
+            clear_conflicts,
+            parent_done_transition,
+            now,
+        )?;
         Self::read_task(tx, task_id)
     }
 
@@ -1312,7 +1355,10 @@ impl Database {
                 date_start: next.date_start.clone(),
                 date_end: next.date_end.clone(),
                 subtasks: current.subtasks.iter().map(|subtask| SubtaskInput {
-                    id: Some(subtask.id.clone()), text: subtask.text.clone(), done: subtask.done,
+                    id: Some(subtask.id.clone()),
+                    text: subtask.text.clone(),
+                    done: subtask.done,
+                    auto_completed_by_parent: subtask.auto_completed_by_parent,
                 }).collect(),
                 changed_subtask_done_ids: Some(Vec::new()),
                 clear_conflicting_subtask_schedules: false,
@@ -1388,20 +1434,27 @@ impl Database {
         Ok(())
     }
 
-    pub fn empty_trash(&mut self) -> AppResult<usize> {
-        let changed = self
-            .connection
-            .execute("DELETE FROM tasks WHERE deleted_at IS NOT NULL", [])?;
-        Ok(changed)
+    pub fn empty_trash(&mut self, kind: TrashKind) -> AppResult<usize> {
+        let sql = match kind {
+            TrashKind::Task => "DELETE FROM tasks WHERE deleted_at IS NOT NULL",
+            TrashKind::Note => "DELETE FROM notes WHERE deleted_at IS NOT NULL",
+        };
+        Ok(self.connection.execute(sql, [])?)
     }
 
     pub fn purge_expired_trash(&mut self) -> AppResult<usize> {
         let cutoff = (shanghai_now() - Duration::days(TRASH_RETENTION_DAYS)).to_rfc3339();
-        let changed = self.connection.execute(
+        let tx = self.connection.transaction()?;
+        let changed_tasks = tx.execute(
             "DELETE FROM tasks WHERE deleted_at IS NOT NULL AND julianday(deleted_at) <= julianday(?1)",
-            [cutoff],
+            [&cutoff],
         )?;
-        Ok(changed)
+        let changed_notes = tx.execute(
+            "DELETE FROM notes WHERE deleted_at IS NOT NULL AND julianday(deleted_at) <= julianday(?1)",
+            [&cutoff],
+        )?;
+        tx.commit()?;
+        Ok(changed_tasks + changed_notes)
     }
 
     // ---- Drafts ----
@@ -1957,8 +2010,29 @@ impl Database {
                 override_duration: None,
             }
         };
+        let prev_done = record.occurrence.done;
         if let Some(done) = input.done {
             record.occurrence.done = done;
+            if done != prev_done {
+                if done {
+                    let now = now_rfc3339();
+                    for sub in &mut record.occurrence.subtasks {
+                        if !sub.done {
+                            sub.done = true;
+                            sub.completed_at = Some(now.clone());
+                            sub.auto_completed_by_parent = true;
+                        }
+                    }
+                } else {
+                    for sub in &mut record.occurrence.subtasks {
+                        if sub.auto_completed_by_parent {
+                            sub.done = false;
+                            sub.completed_at = None;
+                            sub.auto_completed_by_parent = false;
+                        }
+                    }
+                }
+            }
         }
         if let Some(skipped) = input.skipped {
             record.occurrence.skipped = skipped;
@@ -2037,6 +2111,7 @@ impl Database {
         }
         sub.done = done;
         sub.completed_at = done.then(now_rfc3339);
+        sub.auto_completed_by_parent = false;
 
         let has_overrides = record.override_start_min.is_some() || record.override_duration.is_some();
         let has_subtask_progress = record.occurrence.subtasks.iter().any(|s| s.done);
@@ -2314,6 +2389,7 @@ impl Database {
                     id: None,
                     text: sub.text.clone(),
                     done: sub.done,
+                    auto_completed_by_parent: false,
                 })
                 .collect(),
             changed_subtask_done_ids: None,
@@ -2423,14 +2499,41 @@ mod tests {
                     id: None,
                     text: "步骤一".into(),
                     done: true,
+                    auto_completed_by_parent: false,
                 },
                 SubtaskInput {
                     id: None,
                     text: "步骤二".into(),
                     done: false,
+                    auto_completed_by_parent: false,
                 },
             ],
         }
+    }
+
+    #[test]
+    fn trash_kind_only_clears_deleted_rows_in_the_requested_category() {
+        let mut db = Database::in_memory().unwrap();
+        let make_note = || NoteInput {
+            title: "便签".into(), content: "正文".into(), tag_id: String::new(),
+            group_id: String::new(), pinned: false, linked_date: String::new(),
+        };
+        let keep = db.create_task(sample_task_input("保留", "pool"), None).unwrap();
+        let note = db.create_note(make_note()).unwrap();
+        for kind in [TrashKind::Task, TrashKind::Note] {
+            let task = db.create_task(sample_task_input("删除", "pool"), None).unwrap();
+            let deleted = db.create_note(make_note()).unwrap();
+            db.soft_delete_task(&task.id).unwrap();
+            db.soft_delete_note(&deleted.id).unwrap();
+            assert_eq!(db.empty_trash(kind).unwrap(), 1);
+            assert_eq!(db.empty_trash(kind).unwrap(), 0);
+            assert_eq!(db.get_task(&task.id).is_err(), matches!(kind, TrashKind::Task));
+            assert_eq!(db.get_note(&deleted.id).is_err(), matches!(kind, TrashKind::Note));
+            db.empty_trash(TrashKind::Task).unwrap();
+            db.empty_trash(TrashKind::Note).unwrap();
+            assert!(db.get_task(&keep.id).is_ok() && db.get_note(&note.id).is_ok());
+        }
+        assert!(serde_json::from_str::<TrashKind>(r#""all""#).is_err());
     }
 
     #[test]
@@ -2606,7 +2709,7 @@ mod tests {
         let mut expected = created.subtasks;
         expected.reverse();
         input.subtasks = expected.iter().map(|s| SubtaskInput {
-            id: Some(s.id.clone()), text: s.text.clone(), done: s.done,
+            id: Some(s.id.clone()), text: s.text.clone(), done: s.done, auto_completed_by_parent: s.auto_completed_by_parent,
         }).collect();
         db.update_task(&created.id, input).unwrap();
         assert_eq!(db.get_workspace_snapshot().unwrap().tasks[0].subtasks, expected);
@@ -3677,8 +3780,8 @@ mod tests {
                     date_start: "2026-12-22".into(),
                     date_end: "2026-12-24".into(),
                     subtasks: vec![
-                        SubtaskInput { id: None, text: "子任务A".into(), done: false },
-                        SubtaskInput { id: None, text: "子任务B".into(), done: false },
+                        SubtaskInput { id: None, text: "子任务A".into(), done: false, auto_completed_by_parent: false },
+                        SubtaskInput { id: None, text: "子任务B".into(), done: false, auto_completed_by_parent: false },
                     ],
                     changed_subtask_done_ids: None,
                     clear_conflicting_subtask_schedules: false,
@@ -3756,6 +3859,7 @@ mod tests {
                         id: Some(s.id.clone()),
                         text: s.text.clone(),
                         done: s.done,
+                        auto_completed_by_parent: s.auto_completed_by_parent,
                     })
                     .collect(),
                 changed_subtask_done_ids: Some(vec![]),
@@ -3853,5 +3957,147 @@ mod tests {
         let migrated = Database::init(connection).unwrap();
         let loaded = migrated.get_task(&future_flex.id).unwrap();
         assert!(loaded.cancelled_at.is_none());
+    }
+
+    #[test]
+    fn recurring_occurrence_completion_auto_completes_and_restores_subtasks() {
+        let mut db = Database::in_memory().unwrap();
+        let rule = db
+            .create_recurring_rule(RecurringRuleInput {
+                title: "每周复盘".into(),
+                note: String::new(),
+                tag_id: "work".into(),
+                priority: "P1".into(),
+                frequency: "daily".into(),
+                interval: 1,
+                weekdays: vec![],
+                month_day: None,
+                mode: "timeline".into(),
+                start_min: Some(600),
+                duration: 60,
+                starts_on: "2026-12-01".into(),
+                ends_on: None,
+                active: true,
+                subtasks: vec![
+                    RecurringSubtaskInput { id: Some("r-s1".into()), text: "看指标".into() },
+                    RecurringSubtaskInput { id: Some("r-s2".into()), text: "写总结".into() },
+                ],
+            })
+            .unwrap();
+
+        // Day 1: s1 pre-done, s2 undone -> check occurrence -> both done (s1 keeps timestamp, s2 auto-done) -> uncheck -> s1 stays done, s2 restores undone.
+        let pre = db.set_recurring_occurrence_subtask_done(&rule.id, "2026-12-01", "r-s1", true).unwrap();
+        let pre_ts = pre.subtasks[0].completed_at.clone().unwrap();
+        let done_occ = db
+            .set_recurring_occurrence_state(RecurringOccurrenceStateInput {
+                rule_id: rule.id.clone(),
+                occurrence_date: "2026-12-01".into(),
+                done: Some(true),
+                skipped: None,
+                override_start_min: None,
+                override_duration: None,
+            })
+            .unwrap();
+        assert!(done_occ.done);
+        assert!(done_occ.subtasks[0].done && !done_occ.subtasks[0].auto_completed_by_parent);
+        assert_eq!(done_occ.subtasks[0].completed_at.as_deref(), Some(pre_ts.as_str()));
+        assert!(done_occ.subtasks[1].done && done_occ.subtasks[1].auto_completed_by_parent);
+
+        let restored_occ = db
+            .set_recurring_occurrence_state(RecurringOccurrenceStateInput {
+                rule_id: rule.id.clone(),
+                occurrence_date: "2026-12-01".into(),
+                done: Some(false),
+                skipped: None,
+                override_start_min: None,
+                override_duration: None,
+            })
+            .unwrap();
+        assert!(!restored_occ.done);
+        assert!(restored_occ.subtasks[0].done);
+        assert_eq!(restored_occ.subtasks[0].completed_at.as_deref(), Some(pre_ts.as_str()));
+        assert!(!restored_occ.subtasks[1].done && restored_occ.subtasks[1].completed_at.is_none());
+
+        // Verify persisted state on reload
+        let listed = db.list_recurring_occurrences_range("2026-12-01", "2026-12-01").unwrap();
+        assert!(listed[0].subtasks[0].done);
+        assert!(!listed[0].subtasks[1].done);
+
+        // Day 2: neither subtask pre-done -> check occurrence -> both auto-done -> uncheck -> both undone and row cleaned up.
+        let d2_done = db
+            .set_recurring_occurrence_state(RecurringOccurrenceStateInput {
+                rule_id: rule.id.clone(),
+                occurrence_date: "2026-12-02".into(),
+                done: Some(true),
+                skipped: None,
+                override_start_min: None,
+                override_duration: None,
+            })
+            .unwrap();
+        assert!(d2_done.subtasks.iter().all(|s| s.done && s.auto_completed_by_parent));
+
+        let d2_reverted = db
+            .set_recurring_occurrence_state(RecurringOccurrenceStateInput {
+                rule_id: rule.id.clone(),
+                occurrence_date: "2026-12-02".into(),
+                done: Some(false),
+                skipped: None,
+                override_start_min: None,
+                override_duration: None,
+            })
+            .unwrap();
+        assert!(d2_reverted.subtasks.iter().all(|s| !s.done && !s.auto_completed_by_parent));
+        let row_count: i64 = db
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM recurring_occurrences WHERE rule_id = ?1 AND occurrence_date = '2026-12-02'",
+                [&rule.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(row_count, 0);
+    }
+
+    #[test]
+    fn overdue_schedule_done_and_undo_cascade_and_restore_subtasks() {
+        let mut db = Database::in_memory().unwrap();
+        let task = db.create_task(sample_task_input("逾期含子任务", "timeline"), None).unwrap();
+        assert!(task.subtasks[0].done);
+        assert!(!task.subtasks[1].done);
+        let mark_done = db
+            .update_task_schedules(vec![TaskScheduleChange {
+                task_id: task.id.clone(),
+                expected_updated_at: task.updated_at.clone(),
+                schedule: TaskScheduleState {
+                    mode: task.mode.clone(),
+                    done: true,
+                    date: task.date.clone(),
+                    start_min: task.start_min,
+                    date_start: task.date_start.clone(),
+                    date_end: task.date_end.clone(),
+                },
+            }])
+            .unwrap();
+        assert!(mark_done[0].done);
+        assert!(mark_done[0].subtasks[0].done && !mark_done[0].subtasks[0].auto_completed_by_parent);
+        assert!(mark_done[0].subtasks[1].done && mark_done[0].subtasks[1].auto_completed_by_parent);
+
+        let undone = db
+            .update_task_schedules(vec![TaskScheduleChange {
+                task_id: task.id.clone(),
+                expected_updated_at: mark_done[0].updated_at.clone(),
+                schedule: TaskScheduleState {
+                    mode: task.mode.clone(),
+                    done: false,
+                    date: task.date.clone(),
+                    start_min: task.start_min,
+                    date_start: task.date_start.clone(),
+                    date_end: task.date_end.clone(),
+                },
+            }])
+            .unwrap();
+        assert!(!undone[0].done);
+        assert!(undone[0].subtasks[0].done);
+        assert!(!undone[0].subtasks[1].done && !undone[0].subtasks[1].auto_completed_by_parent);
     }
 }

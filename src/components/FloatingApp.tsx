@@ -13,6 +13,7 @@ import { useHolidayCalendarSync } from "../holiday-calendar-sync";
 import {
   beginFloatingDrag,
   beginFloatingResize,
+  createNote,
   createTask,
   endFloatingDrag,
   endFloatingResize,
@@ -62,6 +63,7 @@ import type {
   FloatingState,
   FloatingTheme,
   FloatingView,
+  NoteGroup,
   Priority,
   RecurringOccurrence,
   ResolvedTheme,
@@ -97,7 +99,14 @@ import {
   useSystemPrefersDark,
 } from "../utils/theme";
 import { layoutWeekMultiDayBars } from "../utils/monthSpanLayout";
-import { parseQuickCapture } from "../utils/quickCapture";
+import {
+  applyQuickAutocomplete,
+  getQuickCaptureAutocomplete,
+  parseQuickCapture,
+  parseQuickNoteCapture,
+  type QuickAutocompleteItem,
+  type QuickCaptureMode,
+} from "../utils/quickCapture";
 import { findAvailableSlot } from "../utils/timelineLayout";
 import { formatUpcomingSchedule, formatUpcomingWhen, selectUpcomingTasks } from "../utils/floatingUpcoming";
 import { buildFloatingOccurrenceRanges, mergeFloatingOccurrences } from "../utils/floatingOccurrenceRanges";
@@ -111,6 +120,11 @@ import {
   usePomodoro,
   usePomodoroActions,
 } from "./FloatingPomodoro";
+import {
+  QuickCaptureAutocompleteMenu,
+  QuickCaptureCompiledPreview,
+  QuickCaptureModePill,
+} from "./QuickCaptureAutocomplete";
 import { taskTip, tip, TooltipHost } from "./TooltipHost";
 
 const WEEKDAY_TINY = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
@@ -172,7 +186,12 @@ function toTaskInput(task: Task, changedSubtaskDoneIds: string[] = []): TaskInpu
     duration: task.duration,
     dateStart: task.dateStart,
     dateEnd: task.dateEnd,
-    subtasks: task.subtasks.map((s) => ({ id: s.id, text: s.text, done: s.done })),
+    subtasks: task.subtasks.map((s) => ({
+      id: s.id,
+      text: s.text,
+      done: s.done,
+      autoCompletedByParent: Boolean(s.autoCompletedByParent),
+    })),
     changedSubtaskDoneIds,
   };
 }
@@ -251,6 +270,7 @@ export function FloatingApp() {
   const [lastMonthStyle, setLastMonthStyle] = useState<"month-compact" | "month-board">("month-compact");
 
   const [tags, setTags] = useState<Tag[]>([]);
+  const [noteGroups, setNoteGroups] = useState<NoteGroup[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
@@ -267,7 +287,11 @@ export function FloatingApp() {
   const [capsuleQuickOpen, setCapsuleQuickOpen] = useState(false);
   const [expandedSubs, setExpandedSubs] = useState<Record<string, boolean>>({});
   const [savingSubtasks, setSavingSubtasks] = useState(false);
+  const [quickMode, setQuickMode] = useState<QuickCaptureMode>("task");
   const [quickText, setQuickText] = useState("");
+  const [quickCaret, setQuickCaret] = useState(0);
+  const [quickAcIndex, setQuickAcIndex] = useState(0);
+  const [quickAcDismissed, setQuickAcDismissed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [interacting, setInteracting] = useState(false);
   const [snapPreview, setSnapPreview] = useState<FloatingDockEdge>("none");
@@ -361,15 +385,24 @@ export function FloatingApp() {
     return capsuleResizeRef.current;
   }, []);
 
-  // The settings popover needs temporary native height in capsule mode.
-  const capsuleMenu = flState.view === "capsule" && popoverOpen;
+  const quickAcMatch = useMemo(() => {
+    if (quickAcDismissed) return null;
+    return getQuickCaptureAutocomplete(quickText, quickCaret, quickMode, tags, noteGroups);
+  }, [quickText, quickCaret, quickMode, tags, noteGroups, quickAcDismissed]);
+  const activeQuickAcIndex = quickAcMatch ? Math.min(quickAcIndex, Math.max(0, quickAcMatch.items.length - 1)) : 0;
+
+  // The settings popover or capsule # autocomplete needs temporary native height in capsule mode.
+  const capsuleTall =
+    flState.view === "capsule" &&
+    (popoverOpen || (capsuleQuickOpen && Boolean(quickAcMatch)));
   useEffect(() => {
-    if (!capsuleMenu) return;
+    if (!capsuleTall) return;
     void resizeCapsuleQuick(true, true);
     return () => {
-      if (!capsuleQuickOpenRef.current) void resizeCapsuleQuick(false);
+      if (capsuleQuickOpenRef.current) void resizeCapsuleQuick(true, false);
+      else void resizeCapsuleQuick(false);
     };
-  }, [capsuleMenu, resizeCapsuleQuick]);
+  }, [capsuleTall, resizeCapsuleQuick]);
 
   const closeCapsuleQuick = useCallback(() => {
     cancelQuickFocus();
@@ -416,6 +449,7 @@ export function FloatingApp() {
       ]);
       if (seq !== refreshSeqRef.current) return;
       setTags(snap.tags);
+      setNoteGroups(snap.noteGroups ?? []);
       setTasks(snap.tasks.filter((t) => !t.cancelledAt));
       setSettings(parseSettingsMap(snap.settings));
       setSettingsLoaded(true);
@@ -1258,7 +1292,7 @@ export function FloatingApp() {
 
   const parsedPreview = useMemo(() => {
     const clean = quickText.trim();
-    if (!clean) return null;
+    if (!clean || quickMode !== "task") return null;
     const defaultDate = flState.view === "month-compact" ? selectedDate : clock.date;
     const parsed = parseQuickCapture(clean, tags, settings.defaultDuration, settings.snapStep, {
       todayDate: clock.date,
@@ -1275,7 +1309,38 @@ export function FloatingApp() {
       targetDate: resolvedDate,
       mode: forceDateFlex ? ("flex" as const) : parsed.mode,
     };
-  }, [quickText, tags, settings.defaultDuration, settings.snapStep, flState.view, selectedDate, clock.date]);
+  }, [quickText, quickMode, tags, settings.defaultDuration, settings.snapStep, flState.view, selectedDate, clock.date]);
+
+  const parsedNotePreview = useMemo(() => {
+    const clean = quickText.trim();
+    if (!clean || quickMode !== "note") return null;
+    return parseQuickNoteCapture(clean, noteGroups);
+  }, [quickText, quickMode, noteGroups]);
+
+  const toggleQuickMode = useCallback((fromCapsule: boolean) => {
+    setQuickMode((prev) => (prev === "task" ? "note" : "task"));
+    setQuickAcDismissed(false);
+    setQuickAcIndex(0);
+    window.requestAnimationFrame(() => (fromCapsule ? capInputRef : quickInputRef).current?.focus());
+  }, []);
+
+  const handleSelectQuickAutocomplete = useCallback(
+    (item: QuickAutocompleteItem, fromCapsule: boolean) => {
+      if (!quickAcMatch) return;
+      const applied = applyQuickAutocomplete(quickText, quickAcMatch.triggerStart, quickAcMatch.triggerEnd, item);
+      setQuickText(applied.value);
+      setQuickCaret(applied.nextCaret);
+      setQuickAcIndex(0);
+      setQuickAcDismissed(false);
+      window.requestAnimationFrame(() => {
+        const el = (fromCapsule ? capInputRef : quickInputRef).current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(applied.nextCaret, applied.nextCaret);
+      });
+    },
+    [quickAcMatch, quickText],
+  );
 
   const formatPreviewDateChip = useCallback(
     (dateStr: string, prefix: string | null) => {
@@ -1298,6 +1363,31 @@ export function FloatingApp() {
       setSubmitting(true);
       try {
         const today = shanghaiNowParts().date;
+        if (quickMode === "note") {
+          const parsedNote = parseQuickNoteCapture(raw, noteGroups);
+          if (!parsedNote.hasContent) {
+            showToast("请输入笔记内容", true);
+            return;
+          }
+          await createNote({
+            title: "",
+            content: parsedNote.content,
+            tagId: "",
+            groupId: parsedNote.groupId,
+            pinned: false,
+            linkedDate: today,
+          });
+          setQuickText("");
+          setQuickCaret(0);
+          setQuickAcDismissed(false);
+          if (fromCapsule) {
+            await closeCapsuleQuick();
+          } else {
+            const groupSuffix = parsedNote.groupName ? ` · ${parsedNote.groupName}` : "";
+            showToast(`已记笔记「${parsedNote.displayTitle}」${groupSuffix}`);
+          }
+          return;
+        }
         const fallbackDate = fromCapsule ? today : activeTargetDate;
         const parsed = parseQuickCapture(raw, tags, settings.defaultDuration, settings.snapStep, {
           todayDate: today,
@@ -1328,6 +1418,8 @@ export function FloatingApp() {
         });
         setTasks((prev) => [created, ...prev]);
         setQuickText("");
+        setQuickCaret(0);
+        setQuickAcDismissed(false);
         if (effectiveMode === "pool" && (flState.view === "today" || flState.view === "month-compact")) {
           setFooterTab("pool");
           setPoolOpen(true);
@@ -1351,6 +1443,8 @@ export function FloatingApp() {
     },
     [
       quickText,
+      quickMode,
+      noteGroups,
       submitting,
       tags,
       settings.defaultDuration,
@@ -2250,46 +2344,107 @@ export function FloatingApp() {
           {capsuleQuickOpen && (
             <div className="dw-fl-cap-quick">
               <div className="dw-fl-cap-quick-hint">
-                <span>全局快录 · 回车入库后退回精简条</span>
+                <span>
+                  {quickMode === "note"
+                    ? "全局快录 · 记笔记（Tab 切任务 · # 选分组）"
+                    : "全局快录 · 记任务（Tab 切笔记 · # 提示）"}
+                </span>
                 <span className="dw-fl-quick-kbd">Esc</span>
               </div>
               <form className="dw-fl-quick-line is-solid" onSubmit={(e) => void handleSubmitQuick(e, true)}>
-                <svg className="dw-fl-quick-plus-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                  <path d="M8 3.25v9.5M3.25 8h9.5" />
-                </svg>
+                <QuickCaptureModePill mode={quickMode} compact onToggle={() => toggleQuickMode(true)} />
                 <input
                   ref={capInputRef}
                   type="text"
                   className="dw-fl-quick-input"
                   value={quickText}
-                  onChange={(e) => setQuickText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
-                      e.preventDefault();
+                  onFocus={(e) => setQuickCaret(e.currentTarget.selectionStart ?? quickText.length)}
+                  onClick={(e) => setQuickCaret(e.currentTarget.selectionStart ?? quickText.length)}
+                  onKeyUp={(e) => {
+                    if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") {
+                      setQuickCaret(e.currentTarget.selectionStart ?? quickText.length);
                     }
                   }}
-                  placeholder="明天 16:30 复盘 30m #P1"
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setQuickText(next);
+                    setQuickCaret(e.target.selectionStart ?? next.length);
+                    setQuickAcIndex(0);
+                    setQuickAcDismissed(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) {
+                      if (e.key === "Enter") e.preventDefault();
+                      return;
+                    }
+                    if (quickAcMatch && quickAcMatch.items.length > 0) {
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setQuickAcIndex((prev) => (prev + 1) % quickAcMatch.items.length);
+                        return;
+                      }
+                      if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setQuickAcIndex((prev) => (prev - 1 + quickAcMatch.items.length) % quickAcMatch.items.length);
+                        return;
+                      }
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleSelectQuickAutocomplete(quickAcMatch.items[activeQuickAcIndex], true);
+                        return;
+                      }
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setQuickAcDismissed(true);
+                        return;
+                      }
+                    }
+                    if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+                      e.preventDefault();
+                      toggleQuickMode(true);
+                    }
+                  }}
+                  placeholder={
+                    quickMode === "note"
+                      ? "记一条笔记，可附 #分组"
+                      : "明天 下午3点 复盘 半小时 高优"
+                  }
                 />
                 {quickText.trim() && (
                   <button type="submit" className="dw-fl-quick-go" disabled={submitting}>
-                    入库
+                    {quickMode === "note" ? "保存" : "入库"}
                   </button>
                 )}
               </form>
-              {parsedPreview && (
-                <div className="dw-fl-parse-bar">
-                  <span className="dw-fl-chip is-accent font-mono">
-                    {parsedPreview.mode === "timeline"
-                      ? `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)} ${fmtMinutes(parsedPreview.startMin)} · ${parsedPreview.duration}m`
-                      : parsedPreview.mode === "flex"
-                        ? `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)}全天`
-                        : "待安排池"}
-                  </span>
-                  {parsedPreview.priority === "P1" && <span className="dw-fl-chip is-p1">P1</span>}
-                  {parsedPreview.tagId && tagMap.get(parsedPreview.tagId) && (
-                    <span className="dw-fl-chip">#{tagMap.get(parsedPreview.tagId)!.name}</span>
-                  )}
-                </div>
+              {quickAcMatch && (
+                <QuickCaptureAutocompleteMenu
+                  items={quickAcMatch.items}
+                  activeIndex={activeQuickAcIndex}
+                  mode={quickMode}
+                  placement="bottom"
+                  compact
+                  onHover={setQuickAcIndex}
+                  onSelect={(item) => handleSelectQuickAutocomplete(item, true)}
+                />
+              )}
+              {!quickAcMatch && (parsedPreview || parsedNotePreview) && (
+                <QuickCaptureCompiledPreview
+                  compact
+                  mode={quickMode}
+                  taskPreview={parsedPreview}
+                  notePreview={parsedNotePreview}
+                  scheduleLabel={
+                    parsedPreview
+                      ? parsedPreview.mode === "timeline"
+                        ? `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)} ${fmtMinutes(parsedPreview.startMin)} · ${parsedPreview.duration}m`
+                        : parsedPreview.mode === "flex"
+                          ? `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)}全天`
+                          : "待安排池"
+                      : ""
+                  }
+                  tag={parsedPreview?.tagId ? (tagMap.get(parsedPreview.tagId) ?? null) : null}
+                />
               )}
             </div>
           )}
@@ -2714,33 +2869,90 @@ export function FloatingApp() {
             {renderToastBar()}
 
             <div className="dw-fl-quick-wrap">
+              {quickAcMatch && (
+                <QuickCaptureAutocompleteMenu
+                  items={quickAcMatch.items}
+                  activeIndex={activeQuickAcIndex}
+                  mode={quickMode}
+                  placement="top"
+                  compact
+                  onHover={setQuickAcIndex}
+                  onSelect={(item) => handleSelectQuickAutocomplete(item, false)}
+                />
+              )}
               <form className="dw-fl-quick-line" onSubmit={(e) => void handleSubmitQuick(e, false)}>
-                <svg className="dw-fl-quick-plus-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                  <path d="M8 3.25v9.5M3.25 8h9.5" />
-                </svg>
+                <QuickCaptureModePill mode={quickMode} compact onToggle={() => toggleQuickMode(false)} />
                 <input
                   ref={quickInputRef}
                   type="text"
                   className="dw-fl-quick-input"
                   value={quickText}
-                  onChange={(e) => setQuickText(e.target.value)}
-                  onFocus={() => setInputFocused(true)}
+                  onFocus={(e) => {
+                    setInputFocused(true);
+                    setQuickCaret(e.currentTarget.selectionStart ?? quickText.length);
+                  }}
                   onBlur={() => setInputFocused(false)}
+                  onClick={(e) => setQuickCaret(e.currentTarget.selectionStart ?? quickText.length)}
+                  onKeyUp={(e) => {
+                    if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") {
+                      setQuickCaret(e.currentTarget.selectionStart ?? quickText.length);
+                    }
+                  }}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setQuickText(next);
+                    setQuickCaret(e.target.selectionStart ?? next.length);
+                    setQuickAcIndex(0);
+                    setQuickAcDismissed(false);
+                  }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) {
+                      if (e.key === "Enter") e.preventDefault();
+                      return;
+                    }
+                    if (quickAcMatch && quickAcMatch.items.length > 0) {
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setQuickAcIndex((prev) => (prev + 1) % quickAcMatch.items.length);
+                        return;
+                      }
+                      if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setQuickAcIndex((prev) => (prev - 1 + quickAcMatch.items.length) % quickAcMatch.items.length);
+                        return;
+                      }
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleSelectQuickAutocomplete(quickAcMatch.items[activeQuickAcIndex], false);
+                        return;
+                      }
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setQuickAcDismissed(true);
+                        return;
+                      }
+                    }
+                    if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
                       e.preventDefault();
+                      toggleQuickMode(false);
                       return;
                     }
                     if (e.key === "Escape") {
                       setQuickText("");
+                      setQuickCaret(0);
                       quickInputRef.current?.blur();
                     }
                   }}
-                  placeholder="记一条，如 明天 15:30 评审 45m"
+                  placeholder={
+                    quickMode === "note"
+                      ? "记笔记，可附 #分组（Tab 切任务）"
+                      : "明天 下午3点 评审 半小时 高优（Tab 切笔记）"
+                  }
                 />
                 {quickText.trim() ? (
                   <button type="submit" className="dw-fl-quick-go" disabled={submitting}>
-                    添加
+                    {quickMode === "note" ? "保存" : "添加"}
                   </button>
                 ) : (
                   flState.shortcut && (
@@ -2758,20 +2970,23 @@ export function FloatingApp() {
                   )
                 )}
               </form>
-              {parsedPreview && (
-                <div className="dw-fl-parse-bar">
-                  <span className="dw-fl-chip is-accent font-mono">
-                    {parsedPreview.mode === "timeline"
-                      ? `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)} ${fmtMinutes(parsedPreview.startMin)} · ${parsedPreview.duration}m`
-                      : parsedPreview.mode === "flex"
-                        ? `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)}全天`
-                        : "待安排池"}
-                  </span>
-                  {parsedPreview.priority === "P1" && <span className="dw-fl-chip is-p1">P1</span>}
-                  {parsedPreview.tagId && tagMap.get(parsedPreview.tagId) && (
-                    <span className="dw-fl-chip">#{tagMap.get(parsedPreview.tagId)!.name}</span>
-                  )}
-                </div>
+              {(parsedPreview || parsedNotePreview) && (
+                <QuickCaptureCompiledPreview
+                  compact
+                  mode={quickMode}
+                  taskPreview={parsedPreview}
+                  notePreview={parsedNotePreview}
+                  scheduleLabel={
+                    parsedPreview
+                      ? parsedPreview.mode === "timeline"
+                        ? `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)} ${fmtMinutes(parsedPreview.startMin)} · ${parsedPreview.duration}m`
+                        : parsedPreview.mode === "flex"
+                          ? `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)}全天`
+                          : "待安排池"
+                      : ""
+                  }
+                  tag={parsedPreview?.tagId ? (tagMap.get(parsedPreview.tagId) ?? null) : null}
+                />
               )}
             </div>
 
@@ -2903,50 +3118,110 @@ export function FloatingApp() {
             {renderToastBar()}
 
             <div className="dw-fl-quick-wrap">
+              {quickAcMatch && (
+                <QuickCaptureAutocompleteMenu
+                  items={quickAcMatch.items}
+                  activeIndex={activeQuickAcIndex}
+                  mode={quickMode}
+                  placement="top"
+                  compact
+                  onHover={setQuickAcIndex}
+                  onSelect={(item) => handleSelectQuickAutocomplete(item, false)}
+                />
+              )}
               <form className="dw-fl-quick-line" onSubmit={(e) => void handleSubmitQuick(e, false)}>
-                <svg className="dw-fl-quick-plus-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                  <path d="M8 3.25v9.5M3.25 8h9.5" />
-                </svg>
+                <QuickCaptureModePill mode={quickMode} compact onToggle={() => toggleQuickMode(false)} />
                 <input
                   ref={quickInputRef}
                   type="text"
                   className="dw-fl-quick-input"
                   value={quickText}
-                  onChange={(e) => setQuickText(e.target.value)}
-                  onFocus={() => setInputFocused(true)}
+                  onFocus={(e) => {
+                    setInputFocused(true);
+                    setQuickCaret(e.currentTarget.selectionStart ?? quickText.length);
+                  }}
                   onBlur={() => setInputFocused(false)}
+                  onClick={(e) => setQuickCaret(e.currentTarget.selectionStart ?? quickText.length)}
+                  onKeyUp={(e) => {
+                    if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") {
+                      setQuickCaret(e.currentTarget.selectionStart ?? quickText.length);
+                    }
+                  }}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setQuickText(next);
+                    setQuickCaret(e.target.selectionStart ?? next.length);
+                    setQuickAcIndex(0);
+                    setQuickAcDismissed(false);
+                  }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) {
+                      if (e.key === "Enter") e.preventDefault();
+                      return;
+                    }
+                    if (quickAcMatch && quickAcMatch.items.length > 0) {
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setQuickAcIndex((prev) => (prev + 1) % quickAcMatch.items.length);
+                        return;
+                      }
+                      if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setQuickAcIndex((prev) => (prev - 1 + quickAcMatch.items.length) % quickAcMatch.items.length);
+                        return;
+                      }
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleSelectQuickAutocomplete(quickAcMatch.items[activeQuickAcIndex], false);
+                        return;
+                      }
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setQuickAcDismissed(true);
+                        return;
+                      }
+                    }
+                    if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
                       e.preventDefault();
+                      toggleQuickMode(false);
                       return;
                     }
                     if (e.key === "Escape") {
                       setQuickText("");
+                      setQuickCaret(0);
                       quickInputRef.current?.blur();
                     }
                   }}
-                  placeholder={`给 ${selectedParts.month}/${selectedParts.day} 记一条（如 明天 14:00 会议）`}
+                  placeholder={
+                    quickMode === "note"
+                      ? "记笔记，可附 #分组（Tab 切任务）"
+                      : `给 ${selectedParts.month}/${selectedParts.day} 记任务（Tab 切笔记）`
+                  }
                 />
                 {quickText.trim() && (
                   <button type="submit" className="dw-fl-quick-go" disabled={submitting}>
-                    添加
+                    {quickMode === "note" ? "保存" : "添加"}
                   </button>
                 )}
               </form>
-              {parsedPreview && (
-                <div className="dw-fl-parse-bar">
-                  <span className="dw-fl-chip is-accent font-mono">
-                    {parsedPreview.mode === "timeline"
-                      ? `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)} ${fmtMinutes(parsedPreview.startMin)}`
-                      : parsedPreview.mode === "pool"
-                        ? "待安排池"
-                        : `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)}全天`}
-                  </span>
-                  {parsedPreview.priority === "P1" && <span className="dw-fl-chip is-p1">P1</span>}
-                  {parsedPreview.tagId && tagMap.get(parsedPreview.tagId) && (
-                    <span className="dw-fl-chip">#{tagMap.get(parsedPreview.tagId)!.name}</span>
-                  )}
-                </div>
+              {(parsedPreview || parsedNotePreview) && (
+                <QuickCaptureCompiledPreview
+                  compact
+                  mode={quickMode}
+                  taskPreview={parsedPreview}
+                  notePreview={parsedNotePreview}
+                  scheduleLabel={
+                    parsedPreview
+                      ? parsedPreview.mode === "timeline"
+                        ? `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)} ${fmtMinutes(parsedPreview.startMin)}`
+                        : parsedPreview.mode === "pool"
+                          ? "待安排池"
+                          : `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)}全天`
+                      : ""
+                  }
+                  tag={parsedPreview?.tagId ? (tagMap.get(parsedPreview.tagId) ?? null) : null}
+                />
               )}
             </div>
 

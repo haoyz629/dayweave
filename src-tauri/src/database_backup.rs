@@ -27,8 +27,10 @@ const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const TABLES: &[(&str, &str)] = &[
     ("tags", "id,name,color,sort_order,created_at"),
     ("tasks", "id,title,note,mode,tag_id,priority,done,date,start_min,duration,date_start,date_end,deleted_at,created_at,updated_at,cancelled_at"),
-    ("task_subtasks", "id,task_id,text,done,sort_order,completed_at,scheduled_date,scheduled_start_min,scheduled_duration"),
+    ("task_subtasks", "id,task_id,text,done,sort_order,completed_at,scheduled_date,scheduled_start_min,scheduled_duration,auto_completed_by_parent"),
     ("drafts", "id,title,note,mode,tag_id,priority,duration,start_min,date_start,date_end,updated_at"),
+    ("note_groups", "id,name,sort_order,created_at,updated_at"),
+    ("notes", "id,title,content,tag_id,pinned,linked_date,deleted_at,created_at,updated_at,group_id"),
     ("recurring_rules", "id,title,note,tag_id,priority,frequency,weekdays_json,month_day,mode,start_min,duration,starts_on,ends_on,active,archived,created_at,updated_at,interval_count,subtasks_json"),
     ("recurring_occurrences", "id,rule_id,occurrence_date,record_json"),
     ("pomodoro_sessions", "id,date,phase,task_id,subtask_id,task_title_snapshot,planned_minutes,actual_seconds,started_at,ended_at,completed"),
@@ -61,6 +63,8 @@ pub(crate) struct Preview {
     trash: i64,
     drafts: usize,
     recurring_rules: usize,
+    notes: i64,
+    note_groups: usize,
 }
 
 #[derive(Default)]
@@ -133,6 +137,9 @@ fn validate_field(column: &str, value: &Cell) -> AppResult<()> {
         ("date" | "date_start" | "date_end" | "starts_on" | "ends_on" | "occurrence_date" | "scheduled_date", Cell::Text(s)) => {
             validate_date(s, "备份中的日期")?;
         }
+        ("linked_date", Cell::Text(s)) if !s.is_empty() => {
+            validate_date(s, "备份中的便签日期")?;
+        }
         ("started_at" | "ended_at", Cell::Text(s)) => {
             chrono::DateTime::parse_from_rfc3339(s).map_err(|_| invalid("备份含有无效的专注时间"))?;
         }
@@ -159,7 +166,7 @@ fn validate_field(column: &str, value: &Cell) -> AppResult<()> {
                 return Err(invalid("备份含有无效的重复子任务清单"));
             }
         }
-        ("done" | "active" | "archived", Cell::Integer(n)) if !(0..=1).contains(n) => return Err(invalid("备份含有无效的任务状态")),
+        ("done" | "active" | "archived" | "pinned" | "auto_completed_by_parent", Cell::Integer(n)) if !(0..=1).contains(n) => return Err(invalid("备份含有无效的任务状态")),
         _ => {}
     }
     Ok(())
@@ -169,8 +176,8 @@ fn insert_rows(connection: &Connection, backup: &Backup, validate: bool) -> AppR
     for &(table, columns) in TABLES {
         let rows = match backup.data.get(table) {
             Some(rows) => rows,
-            // Earlier v1 backups predate focus history. Restore has already cleared the table.
-            None if table == "pomodoro_sessions" => continue,
+            // Earlier v1 backups predate focus history, notes, and note_groups. Restore has already cleared the table.
+            None if matches!(table, "pomodoro_sessions" | "notes" | "note_groups") => continue,
             None => return Err(invalid("备份缺少必需的数据表")),
         };
         let names: Vec<_> = columns.split(',').collect();
@@ -214,6 +221,30 @@ fn insert_rows(connection: &Connection, backup: &Backup, validate: bool) -> AppR
                     });
                 }
                 normalized.push(Cell::Null);
+                &normalized
+            } else if table == "task_subtasks" && raw_row.len() == names.len() - 1 {
+                // Earlier v1 backups predate auto_completed_by_parent column.
+                normalized = Vec::with_capacity(names.len());
+                for cell in raw_row {
+                    normalized.push(match cell {
+                        Cell::Null => Cell::Null,
+                        Cell::Integer(n) => Cell::Integer(*n),
+                        Cell::Text(s) => Cell::Text(s.clone()),
+                    });
+                }
+                normalized.push(Cell::Integer(0));
+                &normalized
+            } else if table == "notes" && raw_row.len() == names.len() - 1 {
+                // Earlier v1 backups predate group_id column on notes.
+                normalized = Vec::with_capacity(names.len());
+                for cell in raw_row {
+                    normalized.push(match cell {
+                        Cell::Null => Cell::Null,
+                        Cell::Integer(n) => Cell::Integer(*n),
+                        Cell::Text(s) => Cell::Text(s.clone()),
+                    });
+                }
+                normalized.push(Cell::Text(String::new()));
                 &normalized
             } else {
                 raw_row
@@ -276,16 +307,23 @@ fn validate_backup(backup: &Backup, file_name: String) -> AppResult<Preview> {
     conn.execute_batch(BASE_SCHEMA_SQL)?;
     conn.execute_batch(OCCURRENCE_SCHEMA_SQL)?;
     conn.execute_batch(super::database_subtasks::MIGRATION)?;
+    super::database_subtasks::migrate_auto_completion(&conn)?;
     conn.execute_batch(super::database_pomodoro::MIGRATION)?;
+    conn.execute_batch(super::database_notes::MIGRATION)?;
+    super::database_notes::migrate_note_groups(&conn)?;
     migrate_recurring_enhancements(&conn)?;
     migrate_task_cancellation(&conn)?;
     let tx = conn.transaction()?;
     insert_rows(&tx, backup, true)?;
     let tasks = tx.query_row("SELECT count(*) FROM tasks WHERE deleted_at IS NULL", [], |r| r.get(0))?;
-    let trash = tx.query_row("SELECT count(*) FROM tasks WHERE deleted_at IS NOT NULL", [], |r| r.get(0))?;
+    let trash_tasks: i64 = tx.query_row("SELECT count(*) FROM tasks WHERE deleted_at IS NOT NULL", [], |r| r.get(0))?;
+    let trash_notes: i64 = tx.query_row("SELECT count(*) FROM notes WHERE deleted_at IS NOT NULL", [], |r| r.get(0))?;
+    let notes = tx.query_row("SELECT count(*) FROM notes WHERE deleted_at IS NULL", [], |r| r.get(0))?;
+    let note_groups: usize = tx.query_row("SELECT count(*) FROM note_groups", [], |r| r.get::<_, i64>(0))? as usize;
     Ok(Preview {
-        token: Uuid::new_v4(), file_name, exported_at: backup.exported_at.clone(), tasks, trash,
+        token: Uuid::new_v4(), file_name, exported_at: backup.exported_at.clone(), tasks, trash: trash_tasks + trash_notes,
         drafts: backup.data["drafts"].len(), recurring_rules: backup.data["recurring_rules"].len(),
+        notes, note_groups,
     })
 }
 
@@ -390,6 +428,10 @@ mod tests {
                   ('a','active','第二项',0,0,NULL,NULL,NULL,NULL);
             INSERT INTO drafts (id,title,tag_id,date_start,date_end,updated_at)
             VALUES('draft','草稿','work','2026-08-10','2026-08-10','2026-08-10T08:00:00+08:00');
+            INSERT INTO note_groups (id,name,sort_order,created_at,updated_at)
+            VALUES('ng-1','工作笔记',0,'2026-08-10T08:00:00+08:00','2026-08-10T08:00:00+08:00');
+            INSERT INTO notes (id,title,content,tag_id,group_id,pinned,linked_date,deleted_at,created_at,updated_at)
+            VALUES('note-1','会议纪要','重点整理','work','ng-1',1,'2026-08-10',NULL,'2026-08-10T08:00:00+08:00','2026-08-10T09:00:00+08:00');
             INSERT INTO recurring_rules(id,title,frequency,interval_count,starts_on,start_min,archived,active,subtasks_json,created_at,updated_at)
             VALUES('rule','已归档','weekly',2,'2026-08-10',600,1,0,'[{"id":"rs-1","text":"检查发版清单"}]','2026-08-10T08:00:00+08:00','2026-08-10T08:00:00+08:00');
             INSERT INTO recurring_occurrences(id,rule_id,occurrence_date,record_json)
@@ -423,7 +465,7 @@ mod tests {
         assert_eq!(payload.data["pomodoro_sessions"].len(), 1);
         assert_eq!(payload.data["pomodoro_sessions"][0][5], Cell::Text("已删除的任务".into()));
         let preview = validate_backup(&payload, "sample".into()).unwrap();
-        assert_eq!((preview.tasks, preview.trash, preview.drafts, preview.recurring_rules), (1, 1, 1, 1));
+        assert_eq!((preview.tasks, preview.trash, preview.drafts, preview.recurring_rules, preview.notes, preview.note_groups), (1, 1, 1, 1, 1, 1));
         assert_eq!(payload.data, capture(&source.connection).unwrap().data);
 
         let path = dir.path().join("target.sqlite3");
@@ -462,6 +504,8 @@ mod tests {
         let before = capture(&target.connection).unwrap();
         let mut legacy = capture(&Database::in_memory().unwrap().connection).unwrap();
         legacy.data.remove("pomodoro_sessions");
+        legacy.data.remove("notes");
+        legacy.data.remove("note_groups");
         let path = dir.path().join("legacy.dayweave-backup");
         write_backup(&path, &legacy, false).unwrap();
         let legacy = read_backup(&path).unwrap();
@@ -472,15 +516,23 @@ mod tests {
         assert!(restored.data["pomodoro_sessions"].is_empty());
         assert!(restored.data["tasks"].is_empty());
 
-        // Legacy 17-column recurring_rules rows (before interval_count/subtasks_json) still restore cleanly.
+        // Legacy 17-column recurring_rules rows, 9-column task_subtasks rows, and 9-column notes rows still restore cleanly.
         let mut legacy_rules = before;
+        legacy_rules.data.remove("note_groups");
+        legacy_rules.data.get_mut("notes").unwrap()[0].truncate(9);
         legacy_rules.data.get_mut("recurring_rules").unwrap()[0].truncate(17);
+        for row in legacy_rules.data.get_mut("task_subtasks").unwrap().iter_mut() {
+            row.truncate(9);
+        }
         validate_backup(&legacy_rules, "legacy-rules".into()).unwrap();
         target.restore_backup(&legacy_rules, dir.path()).unwrap();
+        assert_eq!(target.get_note("note-1").unwrap().group_id, "");
         let archived = target.list_archived_recurring_rules().unwrap();
         assert_eq!(archived.len(), 1);
         assert_eq!(archived[0].interval, 1);
         assert!(archived[0].subtasks.is_empty());
+        let restored_task = target.get_task("active").unwrap();
+        assert!(restored_task.subtasks.iter().all(|s| !s.auto_completed_by_parent));
     }
 
     #[test]

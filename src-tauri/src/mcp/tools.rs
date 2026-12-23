@@ -338,8 +338,14 @@ impl SubtaskArg {
                 id: None,
                 text,
                 done: false,
+                auto_completed_by_parent: false,
             },
-            Self::Object { id, text, done } => SubtaskInput { id, text, done },
+            Self::Object { id, text, done } => SubtaskInput {
+                id,
+                text,
+                done,
+                auto_completed_by_parent: false,
+            },
         }
     }
 }
@@ -784,6 +790,7 @@ fn build_patch_task_input(
                     id: Some(s.id.clone()),
                     text: s.text.clone(),
                     done: s.done,
+                    auto_completed_by_parent: s.auto_completed_by_parent,
                 })
                 .collect();
             (kept, Some(Vec::new()))
@@ -802,11 +809,13 @@ fn build_patch_task_input(
                         id: None,
                         text: text.clone(),
                         done: false,
+                        auto_completed_by_parent: false,
                     },
                     SubtaskArg::Object { id, text, done } => SubtaskInput {
                         id: id.clone(),
                         text: text.clone(),
                         done: *done,
+                        auto_completed_by_parent: false,
                     },
                 };
                 if let Some(ref id) = sub_input.id {

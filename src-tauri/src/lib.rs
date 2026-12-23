@@ -24,11 +24,12 @@ use std::{
 };
 
 use database::{
-    Database, DraftDto, DraftInput, PostponeRecurringOccurrenceInput, PostponeRecurringResultDto,
-    RecurringOccurrenceDto, RecurringOccurrenceStateInput, RecurringRuleDto, RecurringRuleInput,
-    RescheduleRecurringOccurrenceInput, RescheduleRecurringResultDto, SubtaskSchedule, TagDto,
-    TaskBlockNotificationDto, TaskDto, TaskInput, TaskScheduleChange,
-    UndoPostponeRecurringOccurrenceInput, UndoRestartTaskInput, WorkspaceSnapshotDto,
+    Database, DraftDto, DraftInput, NoteDto, NoteGroupDto, NoteInput, PostponeRecurringOccurrenceInput,
+    PostponeRecurringResultDto, RecurringOccurrenceDto, RecurringOccurrenceStateInput,
+    RecurringRuleDto, RecurringRuleInput, RescheduleRecurringOccurrenceInput,
+    RescheduleRecurringResultDto, SubtaskSchedule, TagDto, TaskBlockNotificationDto, TaskDto,
+    TaskInput, TaskScheduleChange, UndoPostponeRecurringOccurrenceInput, UndoRestartTaskInput,
+    TrashKind, WorkspaceSnapshotDto,
 };
 use floating_window::FloatingStateDto;
 use tauri::{
@@ -285,8 +286,8 @@ fn purge_task(app: AppHandle, state: State<'_, AppState>, task_id: String) -> Re
 }
 
 #[tauri::command]
-fn empty_trash(app: AppHandle, state: State<'_, AppState>) -> Result<usize, String> {
-    with_database_emit(&app, &state, |db| db.empty_trash())
+fn empty_trash(app: AppHandle, state: State<'_, AppState>, kind: TrashKind) -> Result<usize, String> {
+    with_database_emit(&app, &state, |db| db.empty_trash(kind))
 }
 
 // ---- Drafts ----
@@ -307,6 +308,127 @@ fn delete_draft(
     draft_id: String,
 ) -> Result<(), String> {
     with_database_emit(&app, &state, |db| db.delete_draft(&draft_id))
+}
+
+// ---- Note Groups ----
+
+#[tauri::command]
+fn create_note_group(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<NoteGroupDto, String> {
+    with_database_emit(&app, &state, |db| db.create_note_group(&name))
+}
+
+#[tauri::command]
+fn update_note_group(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    group_id: String,
+    name: String,
+) -> Result<NoteGroupDto, String> {
+    with_database_emit(&app, &state, |db| db.update_note_group(&group_id, &name))
+}
+
+#[tauri::command]
+fn delete_note_group(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    group_id: String,
+) -> Result<(), String> {
+    with_database_emit(&app, &state, |db| db.delete_note_group(&group_id))
+}
+
+#[tauri::command]
+fn reorder_note_groups(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    group_ids: Vec<String>,
+) -> Result<Vec<NoteGroupDto>, String> {
+    with_database_emit(&app, &state, |db| db.reorder_note_groups(&group_ids))
+}
+
+// ---- Notes ----
+
+#[tauri::command]
+fn create_note(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: NoteInput,
+) -> Result<NoteDto, String> {
+    with_database_emit(&app, &state, |db| db.create_note(input))
+}
+
+#[tauri::command]
+fn append_note(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_id: String,
+    content: String,
+) -> Result<NoteDto, String> {
+    with_database_emit(&app, &state, |db| db.append_note(&note_id, &content))
+}
+
+#[tauri::command]
+fn update_note(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_id: String,
+    input: NoteInput,
+) -> Result<NoteDto, String> {
+    with_database_emit(&app, &state, |db| db.update_note(&note_id, input))
+}
+
+#[tauri::command]
+fn move_note_to_group(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_id: String,
+    group_id: String,
+) -> Result<NoteDto, String> {
+    with_database_emit(&app, &state, |db| db.move_note_to_group(&note_id, &group_id))
+}
+
+#[tauri::command]
+fn soft_delete_note(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_id: String,
+) -> Result<NoteDto, String> {
+    with_database_emit(&app, &state, |db| db.soft_delete_note(&note_id))
+}
+
+#[tauri::command]
+fn restore_note(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_id: String,
+) -> Result<NoteDto, String> {
+    with_database_emit(&app, &state, |db| db.restore_note(&note_id))
+}
+
+#[tauri::command]
+fn purge_note(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_id: String,
+) -> Result<(), String> {
+    with_database_emit(&app, &state, |db| db.purge_note(&note_id))
+}
+
+#[tauri::command]
+fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    let clean = url.trim();
+    let lower = clean.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://"))
+        || clean.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("仅支持打开 http:// 或 https:// 链接".into());
+    }
+    app.opener()
+        .open_url(clean, None::<&str>)
+        .map_err(|error| format!("无法打开外部链接：{error}"))
 }
 
 // ---- Recurring Rules & Occurrences ----
@@ -1535,6 +1657,18 @@ pub fn run() {
             empty_trash,
             upsert_draft,
             delete_draft,
+            create_note_group,
+            update_note_group,
+            delete_note_group,
+            reorder_note_groups,
+            create_note,
+            update_note,
+            append_note,
+            move_note_to_group,
+            soft_delete_note,
+            restore_note,
+            purge_note,
+            open_external_url,
             create_recurring_rule,
             update_recurring_rule,
             toggle_recurring_rule,

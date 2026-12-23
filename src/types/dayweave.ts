@@ -3,8 +3,8 @@ export type TagColor = "blue" | "indigo" | "emerald" | "amber" | "rose";
 export type EventBlockColor = TagColor | "slate";
 export type Priority = "" | "P1" | "P2";
 export type RecurrenceFrequency = "daily" | "weekdays" | "weekly" | "monthly" | "yearly";
-export type AppModule = "workbench" | "tasks" | "insights" | "recurring" | "trash" | "settings";
-export type CalendarView = "day" | "month";
+export type AppModule = "workbench" | "tasks" | "insights" | "notes" | "recurring" | "trash" | "settings";
+export type CalendarView = "day" | "week" | "month";
 export type FloatingExpandedView = "today" | "month-compact" | "month-board";
 export type FloatingView = FloatingExpandedView | "capsule";
 
@@ -152,6 +152,7 @@ export interface Subtask {
   done: boolean;
   completedAt?: string | null;
   schedule?: SubtaskSchedule | null;
+  autoCompletedByParent?: boolean;
 }
 
 export interface Task {
@@ -196,7 +197,7 @@ export type TaskInput = {
   duration: number;
   dateStart: string;
   dateEnd: string;
-  subtasks: { id?: string; text: string; done: boolean }[];
+  subtasks: { id?: string; text: string; done: boolean; autoCompletedByParent?: boolean }[];
   changedSubtaskDoneIds?: string[];
   clearConflictingSubtaskSchedules?: boolean;
 };
@@ -217,6 +218,38 @@ export interface Draft {
 
 export type DraftInput = Omit<Draft, "id" | "updatedAt"> & { id?: string };
 
+export type TrashKind = "task" | "note";
+
+export interface NoteGroup {
+  id: string;
+  name: string;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Note {
+  id: string;
+  title: string;
+  content: string;
+  tagId: string;
+  groupId: string;
+  pinned: boolean;
+  linkedDate: string;
+  deletedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NoteInput {
+  title: string;
+  content: string;
+  tagId: string;
+  groupId?: string;
+  pinned: boolean;
+  linkedDate: string;
+}
+
 export interface RecurringSubtaskTemplate {
   id: string;
   text: string;
@@ -232,6 +265,7 @@ export interface RecurringOccurrenceSubtask {
   text: string;
   done: boolean;
   completedAt?: string | null;
+  autoCompletedByParent?: boolean;
 }
 
 export interface RecurringRule {
@@ -349,6 +383,9 @@ export interface WorkspaceSnapshot {
   tasks: Task[];
   trash: Task[];
   drafts: Draft[];
+  noteGroups?: NoteGroup[];
+  notes?: Note[];
+  trashedNotes?: Note[];
   recurringRules: RecurringRule[];
   archivedRecurringRules: RecurringRule[];
   settings: Record<string, string>;

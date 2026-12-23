@@ -112,7 +112,10 @@ function fixture(mode) {
       state.snap.settings['ui.theme_mode'] = scenario.get('postpone');
     }
   }
-  if (mode === 'trash') state.snap.trash=[{...task,id:'trash-a',deletedAt:day},{...task,id:'trash-b',deletedAt:day}];
+  if (mode === 'trash') {
+    state.snap.trash=[{...task,id:'trash-a',deletedAt:day},{...task,id:'trash-b',deletedAt:day}];
+    state.snap.trashedNotes=[{id:'note-trash',title:'Saved note',content:'Body',groupId:'',tagId:'',pinned:false,linkedDate:day,createdAt:day,updatedAt:day,deletedAt:day}];
+  }
   if (mode === 'consistency') {
     state.floating = {visible:true, shortcut:'Alt+Shift+Space'};
     if (new URLSearchParams(location.search).has('capsule')) {
@@ -403,7 +406,7 @@ function fixture(mode) {
         if (!sub) throw Error('Unknown subtask ID');
         if (cmd === 'set_subtask_done') {
           if (typeof args.done !== 'boolean') throw Error('Expected desired state, not toggle');
-          if (sub.done !== args.done) Object.assign(sub,{done:args.done,completedAt:args.done ? new Date().toISOString() : null});
+          if (sub.done !== args.done) Object.assign(sub,{done:args.done,completedAt:args.done ? new Date().toISOString() : null,autoCompletedByParent:false});
         } else {
           const p = args.schedule;
           if (sub.done || parent.mode !== 'flex' || (p !== null && (!p || p.date < parent.dateStart || p.date > parent.dateEnd || !Number.isInteger(p.startMin) || !Number.isInteger(p.duration) || p.startMin < 0 || p.duration <= 0 || p.startMin+p.duration > 1440))) throw Error('Invalid subtask schedule');
@@ -417,7 +420,13 @@ function fixture(mode) {
           const prior = state.snap.tasks.find(t=>t.id===taskId);
           if (!prior || prior.updatedAt !== expectedUpdatedAt) throw Error('任务已变更');
           if (prior.subtasks.some(s=>s.schedule && (schedule.mode!=='flex' || s.schedule.date<schedule.dateStart || s.schedule.date>schedule.dateEnd))) throw Error('子任务安排冲突');
-          return {...prior,...schedule,updatedAt:`version-${calls.length}`};
+          const nowIso = new Date().toISOString();
+          const subtasks = prior.done !== schedule.done
+            ? prior.subtasks.map(s => schedule.done
+              ? (s.done ? s : {...s, done:true, completedAt:nowIso, autoCompletedByParent:true})
+              : (s.autoCompletedByParent ? {...s, done:false, completedAt:null, autoCompletedByParent:false} : s))
+            : prior.subtasks;
+          return {...prior,...schedule,subtasks,updatedAt:`version-${calls.length}`};
         });
         state.snap.tasks = state.snap.tasks.map(task=>saved.find(item=>item.id===task.id) ?? task);
         return structuredClone(saved);
@@ -428,13 +437,30 @@ function fixture(mode) {
         const {changedSubtaskDoneIds, ...input} = args.input;
         const saved = {...prev,...input};
         if (mode === 'subtasks') {
+          const nowIso = new Date().toISOString();
+          const explicitIds = new Set();
           saved.subtasks = input.subtasks.map(draft => {
             const old = prev.subtasks.find(s=>s.id===draft.id);
-            const changed = !old || changedSubtaskDoneIds?.includes(draft.id);
+            if (!old) {
+              explicitIds.add(draft.id);
+              const autoByParent = Boolean(draft.done && input.done && draft.autoCompletedByParent);
+              return {id:draft.id,text:draft.text,done:draft.done,completedAt:draft.done ? nowIso : null,schedule:null,autoCompletedByParent:autoByParent};
+            }
+            const changed = changedSubtaskDoneIds ? changedSubtaskDoneIds.includes(draft.id) : draft.done !== old.done;
+            if (changed) explicitIds.add(draft.id);
             const done = changed ? draft.done : old.done;
-            const completedAt = changed && done !== (old?.done ?? false) ? (done ? new Date().toISOString() : null) : old?.completedAt ?? null;
-            return {id:draft.id,text:draft.text,done,completedAt,schedule:old?.schedule ?? null};
+            const completedAt = changed && done !== old.done ? (done ? nowIso : null) : old.completedAt ?? null;
+            const autoCompletedByParent = changed ? false : Boolean(old.autoCompletedByParent);
+            const base = {id:draft.id,text:draft.text,done,completedAt,schedule:old.schedule ?? null};
+            return old.autoCompletedByParent !== undefined || autoCompletedByParent ? {...base, autoCompletedByParent} : base;
           });
+          if (prev.done !== input.done) {
+            saved.subtasks = saved.subtasks.map(s => {
+              if (explicitIds.has(s.id)) return s;
+              if (input.done) return s.done ? s : {...s, done:true, completedAt:nowIso, autoCompletedByParent:true};
+              return s.autoCompletedByParent ? {...s, done:false, completedAt:null, autoCompletedByParent:false} : s;
+            });
+          }
         }
         state.snap.tasks[i]=saved;
         return structuredClone(saved);
@@ -455,7 +481,13 @@ function fixture(mode) {
         return restored;
       }
       case 'purge_task': state.snap.trash = state.snap.trash.filter(t=>t.id!==args.taskId); return null;
-      case 'empty_trash': state.snap.trash = []; return 1;
+      case 'empty_trash': {
+        const key = args.kind === 'task' ? 'trash' : args.kind === 'note' ? 'trashedNotes' : null;
+        if (!key) throw new Error('Missing trash category');
+        const count = state.snap[key].length;
+        state.snap[key] = [];
+        return count;
+      }
       case 'create_recurring_rule': { const saved = {...args.input,id:'rule-a',createdAt:day,updatedAt:day}; state.snap.recurringRules.push(saved); return saved; }
       case 'update_recurring_rule': { const saved = {...state.snap.recurringRules[0],...args.input}; state.snap.recurringRules[0]=saved; return saved; }
       case 'archive_recurring_rule': {
@@ -1071,7 +1103,7 @@ async function run() {
       await openOverdue();
       await row('all-day','排到今天');
       await toast('今日全天');
-      await wait(query('.dw-flex-card.is-overdue-carried'));
+      await wait(query('.dw-allday-chip.is-overdue-carried'));
       await evaluate('audit.snap.tasks.find(t=>t.id==="all-day").updatedAt="external-edit"');
       await press('z',2);
       await toast('撤销失败');
@@ -1319,18 +1351,18 @@ async function run() {
       await press('Escape');
       await wait('!document.querySelector("[role=listbox]")');
       assert.equal(await writes('upsert_draft'),0);
-      assert.equal(await count('.dw-modal'),1);
+      assert.equal(await count('.dw-modal[role=dialog]'),1);
       await press('Escape');
-      await wait('!document.querySelector(".dw-modal")');
+      await wait('!document.querySelector(".dw-modal[role=dialog]")');
       assert.equal(await writes('upsert_draft'),1);
       assert.equal(await evaluate('audit.snap.drafts[0].title'),'escape preserves draft');
 
       await open('close preserves draft');
       await click('.dw-modal [aria-label="关闭弹窗"]');
-      await wait('!document.querySelector(".dw-modal")');
+      await wait('!document.querySelector(".dw-modal[role=dialog]")');
       await open('backdrop preserves draft');
       await js(()=>document.querySelector('.dw-modal-backdrop').dispatchEvent(new MouseEvent('mousedown',{bubbles:true})));
-      await wait('!document.querySelector(".dw-modal")');
+      await wait('!document.querySelector(".dw-modal[role=dialog]")');
       assert.deepEqual(await evaluate('audit.snap.drafts.map(d=>d.title)'),['escape preserves draft','close preserves draft','backdrop preserves draft']);
 
       await fault('upsert_draft',true);
@@ -1346,9 +1378,9 @@ async function run() {
       await press('Escape');
       await click('.dw-modal [aria-label="关闭弹窗"]');
       assert.equal(await writes('upsert_draft'),draftsBefore);
-      assert.equal(await count('.dw-modal'),1);
+      assert.equal(await count('.dw-modal[role=dialog]'),1);
       await release('upsert_draft');
-      await wait('!document.querySelector(".dw-modal")');
+      await wait('!document.querySelector(".dw-modal[role=dialog]")');
 
       await press('n',2);
       await wait('!!document.querySelector(".dw-modal-draft-row button")');
@@ -1356,11 +1388,13 @@ async function run() {
       await byText('.dw-modal-draft-item span','escape preserves draft');
       await wait('document.querySelector(".dw-modal input")?.value === "escape preserves draft"');
       const draftId=await evaluate('audit.snap.drafts[0].id');
+      await byText('.dw-modal[role=dialog] button', '源码');
       await js(()=>document.querySelector('.dw-modal textarea').focus());
       await type('preserve note');
       await fault('create_task',true);
       await click('.dw-modal button[type=submit]');
       await wait('document.querySelector(".dw-toast.is-error")?.innerText.includes("创建任务失败")');
+      await byText('.dw-modal[role=dialog] button', '源码');
       assert.equal(await evaluate('document.querySelector(".dw-modal textarea").value'),'preserve note');
       assert.equal(await evaluate('audit.snap.tasks.length'),1);
       assert.equal(await evaluate('audit.snap.drafts.length'),4);
@@ -1371,21 +1405,23 @@ async function run() {
       await retryTwice('.dw-modal form');
       await wait('audit.pending.some(p=>p.cmd==="create_task")');
       await press('Escape');
-      assert.equal(await count('.dw-modal'),1);
+      assert.equal(await count('.dw-modal[role=dialog]'),1);
       assert.equal(await writes('create_task'),2);
       assert.equal(await evaluate('audit.pending.find(p=>p.cmd==="create_task").args.fromDraftId'),draftId);
       await release('create_task');
-      await wait('!document.querySelector(".dw-modal")');
+      await wait('!document.querySelector(".dw-modal[role=dialog]")');
       assert.equal(await writes('delete_draft'),0);
       assert.equal(await evaluate('audit.snap.drafts.length'),3);
       assert.equal(await evaluate('audit.snap.tasks.length'),2);
 
       await js(()=>document.querySelector('.dw-quick-input').focus());
-      await type('quick retry');
+      await type('quick retry 高优');
+      await wait('document.querySelector(".dw-quick-preview .dw-badge-p1")?.textContent === "P1"');
+      assert.ok(await evaluate('!document.querySelector(".dw-quick-preview").textContent.includes("高优")'));
       await fault('create_task',true);
       await press('Enter');
       await wait('document.querySelector(".dw-toast.is-error")?.innerText.includes("快速创建失败")');
-      assert.equal(await evaluate('document.querySelector(".dw-quick-input").value'),'quick retry');
+      assert.equal(await evaluate('document.querySelector(".dw-quick-input").value'),'quick retry 高优');
       await fault('create_task',false);
       await defer('create_task');
       await retryTwice('.dw-quick-form');
@@ -1493,10 +1529,28 @@ async function run() {
       assert.equal(await writes('create_task'),beforeNavigation);
 
       const showQuickTime = async () => {
+        const { x, y } = await js(() => {
+          const r = document.querySelector('.dw-quick-input').getBoundingClientRect();
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        });
+        await rpc('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+        await rpc('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+        await wait('document.querySelector(".dw-quick-help-btn")');
         await click('.dw-quick-help-btn');
         await wait('document.querySelector(".dw-quick-hint-row .dw-hint-chip")');
       };
       const quickTime = () => evaluate('document.querySelector(".dw-quick-hint-row .dw-hint-chip").textContent.trim()');
+      assert.deepEqual(
+        await js(() => ({
+          helpBtns: document.querySelectorAll('.dw-top-capture .dw-quick-help-btn').length,
+          tabKbds: document.querySelectorAll('.dw-top-capture .switch-tip kbd').length,
+          draftTips: document.querySelectorAll('.dw-top-capture .switch-tip').length,
+          modeTip: document.querySelector('.dw-top-capture .dw-capture-modes')?.getAttribute('data-dw-tip') || '',
+          modeTipKbd: document.querySelector('.dw-top-capture .dw-capture-modes')?.getAttribute('data-dw-tip-kbd') || '',
+        })),
+        { helpBtns: 0, tabKbds: 0, draftTips: 0, modeTip: '输入时切换任务 / 便签', modeTipKbd: 'Tab' },
+        'collapsed empty quick capture must omit ? and Tab keycap while keeping Tab hover tip on mode switcher',
+      );
       await showQuickTime();
       assert.equal(await quickTime(),'09:00');
       await js(()=>audit.tickClock('2026-10-01T01:22:00Z'));
@@ -1508,9 +1562,61 @@ async function run() {
       await js(()=>document.querySelector('.dw-quick-form').requestSubmit());
       await wait('audit.snap.tasks.some(t=>t.title==="Dynamic time" && t.mode==="timeline" && t.startMin===555)');
 
+      // Verify draft indicator still appears when blurred with unsaved text, and expanded note pin icon matches NotesView
+      await js(() => document.querySelector('.dw-quick-input')?.focus());
+      await type('unsaved draft');
+      await press('Escape');
+      await wait('document.querySelector(".dw-top-capture .switch-tip")?.textContent?.trim() === "草稿"');
+      await js(() => document.querySelector('.dw-quick-input')?.focus());
+      await js(() => {
+        const el = document.querySelector('.dw-quick-input');
+        el.select();
+      });
+      await press('Backspace');
+      await click('.dw-top-capture .dw-capture-modes button:last-child');
+      await wait('document.querySelector(".dw-top-capture .expand")');
+      await click('.dw-top-capture .expand');
+      await wait('document.querySelector(".dw-top-capture button[aria-label=\'置顶便签\']")');
+      const pinBefore = await js(() => {
+        const btn = document.querySelector('.dw-top-capture button[aria-label="置顶便签"]');
+        const svg = btn?.querySelector('svg');
+        const path = svg?.querySelector('path');
+        return {
+          title: btn?.getAttribute('title'),
+          ariaPressed: btn?.getAttribute('aria-pressed'),
+          width: svg?.getAttribute('width'),
+          height: svg?.getAttribute('height'),
+          fill: svg?.getAttribute('fill'),
+          strokeWidth: svg?.getAttribute('stroke-width'),
+          d: path?.getAttribute('d'),
+        };
+      });
+      assert.deepEqual(pinBefore, {
+        title: '置顶便签',
+        ariaPressed: 'false',
+        width: '14',
+        height: '14',
+        fill: 'none',
+        strokeWidth: '2',
+        d: 'M16 3l5 5-2 2-2-1-4 4 1 5-2 2-4-4-5 5-1-1 5-5-4-4 2-2 5 1 4-4-1-2 2-2z',
+      });
+      await click('.dw-top-capture button[aria-label="置顶便签"]');
+      await wait('document.querySelector(".dw-top-capture button[aria-label=\'取消置顶\']")');
+      const pinAfter = await js(() => {
+        const btn = document.querySelector('.dw-top-capture button[aria-label="取消置顶"]');
+        const svg = btn?.querySelector('svg');
+        return {
+          title: btn?.getAttribute('title'),
+          ariaPressed: btn?.getAttribute('aria-pressed'),
+          fill: svg?.getAttribute('fill'),
+        };
+      });
+      assert.deepEqual(pinAfter, { title: '取消置顶', ariaPressed: 'true', fill: 'currentColor' });
+      await press('Escape');
+
       const reload = async query => {
         await rpc('Page.navigate',{url:`http://127.0.0.1:${port}/${query}`});
-        await wait('window.audit?.calls.some(x=>x.cmd==="list_recurring_occurrences_range") && document.querySelector(".dw-workbench")');
+        await wait(`location.search === ${JSON.stringify(query)} && window.audit?.calls.some(x=>x.cmd==="list_recurring_occurrences_range") && document.querySelector(".dw-workbench")`);
       };
       await reload('?snap-30');
       await showQuickTime();
@@ -1545,11 +1651,11 @@ async function run() {
       await wait('!!document.querySelector("dialog.dw-modal[open]")');
       assert.equal(await evaluate('document.activeElement?.textContent?.trim()'),'继续编辑');
       await byText('dialog.dw-modal[open] button','继续编辑');
-      await wait('!document.querySelector("dialog.dw-modal") && !!document.querySelector(".dw-drawer-right")');
+      await wait('!document.querySelector("dialog.dw-modal[open]") && !!document.querySelector(".dw-drawer-right")');
       await byText('.dw-drawer-right button','取消');
       await wait('!!document.querySelector("dialog.dw-modal[open]")');
       await byText('dialog.dw-modal[open] button','放弃修改');
-      await wait('!document.querySelector("dialog.dw-modal") && !document.querySelector(".dw-drawer-right")');
+      await wait('!document.querySelector("dialog.dw-modal[open]") && !document.querySelector(".dw-drawer-right")');
       assert.equal(await writes('update_task'),0);
       assert.equal(await evaluate('document.querySelector(".dw-event-title").textContent'),'Audit initial');
 
@@ -1559,7 +1665,7 @@ async function run() {
       await wait('!!document.querySelector("dialog.dw-modal[open]")');
       assert.equal(await evaluate('document.activeElement.textContent.trim()'),'取消');
       await byText('dialog.dw-modal[open] button','取消');
-      await wait('!document.querySelector("dialog.dw-modal")');
+      await wait('!document.querySelector("dialog.dw-modal[open]")');
       assert.equal(await writes('soft_delete_task'),0);
       await byText('.dw-drawer-right button','移入回收站');
       await wait('!!document.querySelector("dialog.dw-modal[open]")');
@@ -1570,52 +1676,61 @@ async function run() {
       await click('button[aria-label="回收站"]');
       await wait('document.querySelectorAll(".dw-module .dw-task-row").length === 3');
       assert.equal(await count('.dw-trash-countdown'),3);
-      assert.ok(await evaluate('document.querySelector(".dw-trash-countdown").textContent.includes("天后彻底删除")'));
-      const restoreBtn=()=>pointerByText('.dw-module button','恢复任务');
+      assert.ok(await evaluate('document.querySelector(".dw-trash-countdown").title.includes("天后彻底删除")'));
+      const restoreBtn=()=>pointerByText('.dw-module button','恢复');
       const purge=()=>pointerByText('.dw-module button','彻底删除');
-      const empty=()=>pointerByText('.dw-module button','清空回收站');
+      const empty=()=>pointerByText('.dw-module button','清空已删任务');
       assert.equal(await evaluate('getComputedStyle(document.querySelector("dialog")).display'),'none');
       assert.ok(await evaluate('[...document.querySelectorAll(".dw-module button")].find(b=>b.textContent.trim()==="彻底删除").classList.contains("dw-btn-danger-outline")'));
       await restoreBtn();
       await wait('!!document.querySelector("dialog[open]")');
       assert.equal(await evaluate('document.activeElement.textContent.trim()'),'取消');
-      await byText('dialog button','取消');
+      await byText('dialog[open] button','取消');
       await wait('!document.querySelector("dialog[open]")');
       assert.equal(await writes('restore_task'),0);
       await restoreBtn();
       await wait('!!document.querySelector("dialog[open]")');
-      await byText('dialog button','确认恢复');
+      await byText('dialog[open] button','确认恢复');
       await wait('!document.querySelector("dialog[open]") && document.querySelectorAll(".dw-module .dw-task-row").length === 2');
       assert.equal(await writes('restore_task'),1);
       await purge();
       await wait('!!document.querySelector("dialog[open]")');
       assert.equal(await evaluate('document.activeElement.textContent.trim()'),'取消');
-      assert.ok(await evaluate('document.querySelector("dialog").innerText.includes("Audit initial")'));
-      await byText('dialog button','取消');
+      assert.ok(await evaluate('document.querySelector("dialog[open]").innerText.includes("Audit initial")'));
+      await byText('dialog[open] button','取消');
       await wait('!document.querySelector("dialog[open]")');
       assert.equal(await writes('purge_task'),0);
       await empty();
       await wait('!!document.querySelector("dialog[open]")');
-      assert.ok(await evaluate('document.querySelector("dialog").innerText.includes("2 项任务")'));
+      assert.ok(await evaluate('document.querySelector("dialog[open]").innerText.includes("2 项任务")'));
       await press('Escape');
       await wait('!document.querySelector("dialog[open]")');
       assert.equal(await writes('empty_trash'),0);
       assert.equal(await count('.dw-task-row'),2);
       await purge();
       await defer('purge_task');
-      await pointerByText('dialog button','确认彻底删除');
+      await pointerByText('dialog[open] button','确认彻底删除');
       await wait('audit.pending.some(p=>p.cmd==="purge_task")');
       await press('Escape');
       assert.equal(await count('dialog[open]'),1);
-      await byText('dialog button','确认彻底删除');
+      await byText('dialog[open] button','确认彻底删除');
       assert.equal(await writes('purge_task'),1);
       await release('purge_task');
       await wait('!document.querySelector("dialog[open]") && document.querySelectorAll(".dw-task-row").length === 1');
       await empty();
-      await byText('dialog button','确认清空');
+      await byText('dialog[open] button','确认清空');
       await wait('!document.querySelector("dialog[open]") && !document.querySelector(".dw-task-row")');
       assert.equal(await writes('empty_trash'),1);
-      log('TRASH_CONFIRMATION',{cancelWrites:0,softDeleteWrites:1,restoreWrites:1,purgeWrites:1,emptyWrites:1,safeFocus:true});
+      assert.equal(await evaluate('audit.snap.trashedNotes.length'),1);
+      await click('.dw-trash .dw-capture-modes button:last-child');
+      await wait('document.querySelector(".dw-trash-name")?.textContent.includes("Saved note")');
+      await pointerByText('.dw-module button','清空已删便签');
+      await wait('document.querySelector("dialog[open]")?.innerText.includes("1 条便签")');
+      assert.ok(await evaluate('document.querySelector("dialog[open]").innerText.includes("任务不受影响")'));
+      await byText('dialog[open] button','确认清空');
+      await wait('!document.querySelector("dialog[open]") && !document.querySelector(".dw-task-row")');
+      assert.deepEqual(await js(() => audit.calls.filter(x => x.cmd === 'empty_trash').map(x => x.args)),[{kind:'task'},{kind:'note'}]);
+      log('TRASH_CONFIRMATION',{cancelWrites:0,softDeleteWrites:1,restoreWrites:1,purgeWrites:1,emptyWrites:2,safeFocus:true});
     }
     if(mode==='consistency') {
       await rpc('Page.navigate',{url:`http://127.0.0.1:${port}/?note-preview`});
@@ -1940,13 +2055,17 @@ async function run() {
       assert.equal(await writes('update_task'),6);
       assert.equal(JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json','utf8')).app.windows[0].dragDropEnabled,false,
         'Windows Tauri drag-drop interception must be disabled');
-      // Verify main window "未来安排" tab to the right of "待安排" follows floating rules
+      // Verify main window "待安排 / 全天 / 未来" tabs appear left-to-right and follow floating rules
       assert.equal(await js(() => {
         const tabs = [...document.querySelectorAll('.dw-pool-tabs [role=tab]')];
-        return tabs.length === 2 && tabs[0].textContent.includes('待安排') && tabs[1].textContent.includes('未来安排')
-          && tabs[1].getBoundingClientRect().left > tabs[0].getBoundingClientRect().left;
-      }), true, '未来安排 tab must appear to the right of 待安排');
-      await click('.dw-pool-tabs [role=tab]:nth-child(2)');
+        return tabs.length === 3
+          && tabs[0].textContent.includes('待安排')
+          && tabs[1].textContent.includes('全天')
+          && tabs[2].textContent.includes('未来')
+          && tabs[1].getBoundingClientRect().left > tabs[0].getBoundingClientRect().left
+          && tabs[2].getBoundingClientRect().left > tabs[1].getBoundingClientRect().left;
+      }), true, '待安排 / 全天 / 未来 tabs must appear left-to-right');
+      await click('.dw-pool-tabs [role=tab]:nth-child(3)');
       await wait('document.querySelectorAll(".dw-upcoming-row").length === 3');
       assert.equal(await count('.dw-pool-toolbar'), 0);
       assert.deepEqual(await js(() => [...document.querySelectorAll('.dw-upcoming-title')].map(e => e.textContent)), ['Mini calendar drop', 'Month drop', 'send']);
@@ -2030,7 +2149,7 @@ async function run() {
       assert.equal(await closes(),0,'rapid hotkey open+dismiss must not issue redundant capsule shrink IPC');
       await hotkey();
       assert.equal(await evaluate('document.activeElement.value'),'Retained quick draft');
-      await press('Tab');
+      await js(sel=>document.querySelector(sel).focus(),submit);
       await wait(`document.activeElement.matches(${JSON.stringify(submit)}) && ${lastHold} === true`);
       await js(()=>{window.dispatchEvent(new Event('blur'));window.dispatchEvent(new Event('blur'));});
       await closed();
@@ -2052,7 +2171,7 @@ async function run() {
       assert.equal(await evaluate(focused),false,'late focus must not resurrect closed quick capture');
       await hotkey();
       assert.equal(await evaluate('document.activeElement.value'),'Retained quick draft');
-      await press('Tab');
+      await js(sel=>document.querySelector(sel).focus(),submit);
       await press('Escape');
       await closed();
       await hotkey();
@@ -2099,11 +2218,11 @@ async function run() {
             }), `${theme} capsule: title or actions misaligned`);
             continue;
           }
-          const entry = '.dw-fl-tools [aria-label="打开番茄浮窗"]';
+          const entry = '.dw-fl-tools .dw-fl-pomo-btn';
           await wait(`document.querySelector('${entry}')`);
-          const opened = await writes('open_pomodoro_window');
+          const toggled = await writes('toggle_pomodoro_window');
           await click(entry);
-          assert.equal(await writes('open_pomodoro_window'),opened+1);
+          assert.equal(await writes('toggle_pomodoro_window'),toggled+1);
           if (view !== 'month-board') assert.ok(await count('.dw-fl-row-hover .dw-pomo-entry'));
           assert.ok(await js(() => {
             const header = document.querySelector('.dw-fl-head');
@@ -2128,8 +2247,9 @@ async function run() {
       },{completedPhase,nextPhaseId,nextPhase,minutes});
       const setMini = async on => {
         await click(on ? '[aria-label="收起为迷你胶囊"]' : '.dw-pw-mini-exp');
-        await rpc('Emulation.setDeviceMetricsOverride',{width:on?252:368,height:on?74:312,deviceScaleFactor:1,mobile:false});
+        await rpc('Emulation.setDeviceMetricsOverride',{width:on?260:368,height:on?86:312,deviceScaleFactor:1,mobile:false});
         await wait(on ? 'document.querySelector(".dw-pw-mini")' : 'document.querySelector(".dw-pw-win")');
+        await js(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
       };
       const time = text => wait(`document.querySelector("[role=timer]")?.innerText==="${text}"`);
       const initial = await evaluate('audit.pomodoro');
@@ -2299,7 +2419,7 @@ async function run() {
           await moveTo(-40,-40);
           await wait('document.querySelector(".dw-pw-edge-tab")');
         }
-        await click('.dw-pw-edge-tab');
+        await click('.dw-pw-edge-expand');
         await wait('document.querySelector(".dw-pw-win")');
         await dock(edge,false);
         await click('[aria-label="固定展开"]');
@@ -2569,35 +2689,18 @@ async function run() {
       log('SUBTASK_SCROLL',{autoScroll:true,moveToLast:true});
 
       await switchWindow('?flex-locate');
-      const flexToggle = '.dw-flex-list [aria-label="Audit initial 子任务"] > button';
+      const flexToggle = '.dw-day-allday-bar .dw-allday-sub-btn';
       await wait(`document.querySelector('${flexToggle}')`);
-      const listTop = await js(s => {
-        const trigger = document.querySelector(s);
-        const list = trigger.closest('.dw-flex-list');
-        list.scrollTop += trigger.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom + 5;
-        trigger.focus({preventScroll:true});
-        if (trigger.getBoundingClientRect().bottom < list.getBoundingClientRect().bottom - 10) {
-          throw Error('Multi-day expand trigger must start near the bottom of the list');
-        }
-        return list.scrollTop;
-      }, flexToggle);
-      await press('Enter');
-      await wait(`document.querySelector('${flexToggle}').getAttribute('aria-expanded') === 'true'`);
-      assert.equal(await js((s, from) => {
-        const trigger = document.querySelector(s);
-        const card = trigger.closest('.dw-flex-card');
-        const list = card.parentElement;
-        const inset = parseFloat(getComputedStyle(list).paddingTop);
-        const top = list.getBoundingClientRect().top;
-        return list.scrollTop > from && Math.abs(card.getBoundingClientRect().top - top - inset) <= 1
-          && trigger === document.activeElement && Boolean(card.querySelector('.dw-all-task-subtasks-list'));
-      }, flexToggle, listTop), true, 'expanding a multi-day card must align the active card inside its own list without moving focus');
+      await click(flexToggle);
+      await wait('document.querySelector(".dw-allday-sub-popover .dw-all-task-subtasks-list")');
       assert.equal(await count('.dw-drawer-right'), 0);
       assert.equal(await writes('update_task'), 0);
-      log('FLEX_EXPAND_LOCATION',{multiDay:true,keyboardFocus:true,writes:0});
+      await press('Escape');
+      await wait('!document.querySelector(".dw-allday-sub-popover")');
+      log('FLEX_EXPAND_LOCATION',{topAllDayPopover:true,writes:0});
 
       const openFlexDrawer = async () => {
-        await pointerByText('.dw-flex-card-title','Audit initial');
+        await pointerByText('.dw-allday-chip-title','Audit initial');
         await wait('document.querySelector(".dw-subtask-list")');
       };
       await openFlexDrawer();
@@ -2658,6 +2761,29 @@ async function run() {
       assert.deepEqual(await order('.dw-subtask-text'), savedSubtasks.map(s => s.text));
       log('DRAWER_SUBTASK_EDIT',{tooltipLightAndDark:true,escape:true,blankPreserved:true,shortcutSave:true,reopen:true});
 
+      // Verify parent completion cascades to undone subtasks and restores pre-completion state in Drawer & card checkbox
+      const drawerSubStates = () => js(() => [...document.querySelectorAll('.dw-drawer-right .dw-subtask-item input[type="checkbox"]')].map(i => i.checked));
+      const initialDrawerSubs = await drawerSubStates();
+      assert.deepEqual(initialDrawerSubs, [false, true, false], 'pre-completion subtasks should be [false, true, false]');
+      await click('.dw-drawer-right .dw-insp-title-row input[type="checkbox"]');
+      assert.deepEqual(await drawerSubStates(), [true, true, true], 'checking parent in drawer must immediately check undone subtasks');
+      await click('.dw-drawer-right .dw-insp-title-row input[type="checkbox"]');
+      assert.deepEqual(await drawerSubStates(), [false, true, false], 'unchecking parent in drawer before save must restore pre-completion subtasks');
+      assert.equal(await js(() => Boolean(document.querySelector('.dw-insp-dirty-badge'))), false, 'reverting parent checkbox in drawer must clear dirty badge');
+      // Check parent in drawer and save, then reopen and uncheck parent and save
+      await click('.dw-drawer-right .dw-insp-title-row input[type="checkbox"]');
+      await press('s', 2);
+      await wait('!document.querySelector(".dw-drawer-right")');
+      const afterDrawerComplete = await evaluate('audit.snap.tasks.find(t=>t.id==="audit-task")');
+      assert.equal(afterDrawerComplete.done, true);
+      assert.deepEqual(afterDrawerComplete.subtasks.map(s => [s.id, s.done, Boolean(s.autoCompletedByParent)]), [['A', true, true], ['B', true, false], ['C', true, true]]);
+      // Quick-uncheck directly on the top all-day chip checkbox -> restores A & C to false while keeping B true
+      await click('.dw-allday-chip input.dw-checkbox');
+      await wait('audit.snap.tasks.find(t=>t.id==="audit-task").done === false');
+      const afterCardUncheck = await evaluate('audit.snap.tasks.find(t=>t.id==="audit-task")');
+      assert.deepEqual(afterCardUncheck.subtasks.map(s => [s.id, s.done, Boolean(s.autoCompletedByParent)]), [['A', false, false], ['B', true, false], ['C', false, false]]);
+      log('PARENT_SUBTASK_CASCADE',{drawerPreviewAndRevert:true,drawerSaveCascade:true,cardUncheckRestore:true});
+
       await rpc('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:1,mobile:false});
       await switchWindow('?schedule=light');
       await wait('location.search === "?schedule=light" && audit.calls.some(x => x.cmd === "list_recurring_occurrences_range") && document.querySelector(".dw-progress-box") && !document.querySelector(".dw-occurrence-status")');
@@ -2691,8 +2817,8 @@ async function run() {
       assert.equal(dayHeaderBefore.progressVal, '暂无安排');
       assert.equal(dayHeaderBefore.hasEmpty, true);
 
-      await click('.dw-flex-list .dw-all-task-subtasks > button');
-      await wait('document.querySelector(".dw-subtask-arrange")');
+      await click('.dw-day-allday-bar .dw-allday-sub-btn');
+      await wait('document.querySelector(".dw-allday-sub-popover .dw-subtask-arrange")');
       assert.equal(await js(() => document.querySelector('.dw-subtask-arrange')?.hasAttribute('draggable')), false,
         'subtask arrange trigger must use pointer drag instead of native HTML5 draggable');
       const subtaskPointAt = async (minute) => js((min) => {
@@ -2800,8 +2926,8 @@ async function run() {
       const action = 'button[aria-label="推迟一天"]';
       const timeline = '.dw-event-block:not([aria-label^="子任务："])';
       const child = '.dw-event-block[aria-label^="子任务：Scheduled child"]';
-      const getFlexButton = title => js((name, s) => [...document.querySelectorAll('.dw-flex-card')]
-        .find(el=>el.querySelector('.dw-flex-card-title')?.textContent===name)?.querySelector(s)?.focus(), title, action);
+      const getFlexButton = title => js((name, s) => [...document.querySelectorAll('.dw-allday-chip')]
+        .find(el=>el.querySelector('.dw-allday-chip-title')?.textContent===name)?.querySelector(s)?.focus(), title, action);
       const toast = text => wait(`document.querySelector('.dw-toast')?.textContent.includes(${JSON.stringify(text)})`);
       const undo = () => pointerByText('.dw-toast-undo', '撤销Ctrl+Z');
       const changeDay = label => click(`.dw-canvas-header .dw-step-group button[aria-label="${label}"]`);
@@ -2811,7 +2937,7 @@ async function run() {
       assert.equal(await evaluate('document.documentElement.dataset.theme'), 'dark');
       assert.equal(await count(`.dw-event-block[aria-label^="子任务：Completed child"] ${action}`), 0);
       assert.equal(await count(`.dw-pool-list ${action}`), 0);
-      assert.equal(await count(`.dw-flex-card ${action}`), 2, 'only unfinished single-day flex cards offer postpone');
+      assert.equal(await count(`.dw-allday-chip ${action}`), 2, 'only unfinished single-day flex chips offer postpone');
 
       await fault('update_task',true);
       await pointerByText(`${timeline} ${action}`, '');
@@ -2908,9 +3034,9 @@ async function run() {
       const beforeWrites = await navigationWrites();
       await wait('document.querySelector(".dw-timeline-scroll") && document.querySelector(".dw-pool-list")');
 
-      // 1) Workbench day view: scroll timeline + switch left panel to 未来安排 & scroll it
+      // 1) Workbench day view: scroll timeline + switch left panel to 未来 & scroll it
       const dayTarget = await setScroll('.dw-timeline-scroll', 680);
-      await clickContains('.dw-pool-tabs button', '未来安排');
+      await clickContains('.dw-pool-tabs button', '未来');
       await wait('document.querySelector(".dw-upcoming-list")');
       const upcomingTarget = await setScroll('.dw-upcoming-list', 160);
 
@@ -3153,20 +3279,33 @@ async function run() {
       // Verify Month view sticky parent header
       await verifySticky('.dw-woven-list', '.dw-woven-flex-item', '.dw-woven-flex-top', 'Month flex sticky');
 
-      // Switch to Day view and verify Day view expanded height budget + sticky parent header
+      // Switch to Day view and verify pinned top All-Day bar + subtask popover + no left flex section, then verify Week view
       await byText('.dw-view-switch button', '日');
-      await wait('document.querySelector(".dw-flex-list")');
-      const collapsedMaxH = await evaluate('parseFloat(getComputedStyle(document.querySelector(".dw-flex-list")).maxHeight)');
-      assert.equal(collapsedMaxH, 164, 'collapsed day flex list must stay compact at 164px');
-      await verifySticky('.dw-flex-list', '.dw-flex-card', '.dw-flex-card-head', 'Day flex sticky');
-      const expandedMaxHCheck = await js(() => {
-        document.querySelector('.dw-flex-card .dw-all-task-subtasks > button').click();
+      await wait('document.querySelector(".dw-day-allday-bar")');
+      assert.equal(await count('.dw-left-panel .dw-flex-section'), 0, 'left panel flex section must be removed in day view');
+      await click('.dw-day-allday-bar .dw-allday-sub-btn');
+      await wait('document.querySelector(".dw-allday-sub-popover .dw-all-task-subtasks-list")');
+      await press('Escape');
+      await wait('!document.querySelector(".dw-allday-sub-popover")');
+
+      await byText('.dw-view-switch button', '周');
+      await wait('document.querySelector(".dw-week-scroll") && document.querySelectorAll(".dw-week-day-head").length === 7');
+      const weekAlign = await js(() => {
+        const heads = [...document.querySelectorAll('.dw-week-day-head')].map(el => el.getBoundingClientRect());
+        const adCols = [...document.querySelectorAll('.dw-week-allday-bg-col')].map(el => el.getBoundingClientRect());
+        const dayCols = [...document.querySelectorAll('.dw-week-col')].map(el => el.getBoundingClientRect());
+        const maxDrift = Math.max(
+          ...heads.map((h, i) => Math.max(
+            Math.abs(h.x - adCols[i].x),
+            Math.abs(h.width - adCols[i].width),
+            Math.abs(h.x - dayCols[i].x),
+            Math.abs(h.width - dayCols[i].width),
+          )),
+        );
+        return { headCount: heads.length, maxDrift };
       });
-      await wait('document.querySelector(".dw-flex-card .dw-all-task-subtasks-list")');
-      const expandedMaxH = await evaluate('parseFloat(getComputedStyle(document.querySelector(".dw-flex-list")).maxHeight)');
-      assert.equal(expandedMaxH, 212, 'expanded day flex list must relax to 212px');
-      await click('.dw-flex-card .dw-all-task-subtasks > button');
-      await wait('!document.querySelector(".dw-flex-card .dw-all-task-subtasks-list")');
+      assert.equal(weekAlign.headCount, 7);
+      assert.ok(weekAlign.maxDrift < 1, `Week columns must align within 1px, got ${weekAlign.maxDrift}`);
 
       assert.deepEqual(await navigationWrites(), beforeWrites);
       log('NAVIGATION_VIEW_MEMORY', {

@@ -226,7 +226,13 @@ function toTaskInput(task: Task): TaskInput {
     duration: task.duration,
     dateStart: task.dateStart,
     dateEnd: task.dateEnd,
-    subtasks: task.subtasks.map((s) => ({ id: s.id, text: s.text, done: s.done })),
+    subtasks: task.subtasks.map((s) => ({
+      id: s.id,
+      text: s.text,
+      done: s.done,
+      autoCompletedByParent: Boolean(s.autoCompletedByParent),
+    })),
+    changedSubtaskDoneIds: [],
   };
 }
 

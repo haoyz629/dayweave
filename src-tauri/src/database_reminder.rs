@@ -238,11 +238,23 @@ impl Database {
             }
             return Ok(false);
         }
-        let changed = self.connection.execute(
+        let tx = self.connection.transaction()?;
+        let changed = tx.execute(
             "UPDATE tasks SET done = 1, updated_at = ?2 WHERE id = ?1 AND done = 0 AND deleted_at IS NULL",
             params![reminder.task_id, now],
         )?;
-        Ok(changed == 1)
+        if changed == 1 {
+            Self::cascade_parent_done_to_subtasks(
+                &tx,
+                &reminder.task_id,
+                true,
+                &std::collections::HashSet::new(),
+                &now,
+            )?;
+            tx.commit()?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub fn snooze_task_block_reminder(
@@ -459,6 +471,7 @@ mod tests {
                         id: Some("sub-rem".into()),
                         text: "对齐指标".into(),
                         done: false,
+                        auto_completed_by_parent: false,
                     }],
                 },
                 None,
@@ -490,5 +503,42 @@ mod tests {
         assert!(after.subtasks[0].done);
         assert!(after.subtasks[0].completed_at.is_some());
         assert_eq!(saved.subtasks[0].schedule, after.subtasks[0].schedule);
+    }
+
+    #[test]
+    fn completing_main_task_from_reminder_auto_completes_and_allows_restore() {
+        let mut db = Database::in_memory().unwrap();
+        let now = at("2026-11-23T09:15:00+08:00");
+        let task = db
+            .create_task(
+                TaskInput {
+                    title: "发版检查".into(),
+                    note: String::new(),
+                    mode: "timeline".into(),
+                    tag_id: String::new(),
+                    priority: "P1".into(),
+                    done: false,
+                    date: TODAY.into(),
+                    start_min: 540,
+                    duration: 15,
+                    date_start: TODAY.into(),
+                    date_end: TODAY.into(),
+                    changed_subtask_done_ids: None,
+                    clear_conflicting_subtask_schedules: false,
+                    subtasks: vec![
+                        SubtaskInput { id: Some("s1".into()), text: "已做完的".into(), done: true, auto_completed_by_parent: false },
+                        SubtaskInput { id: Some("s2".into()), text: "未做完的".into(), done: false, auto_completed_by_parent: false },
+                    ],
+                },
+                None,
+            )
+            .unwrap();
+        let due = db.claim_due_task_block_notifications_at(5, now).unwrap();
+        let end_rem = due.iter().find(|r| r.block_id == task.id && r.is_end).unwrap();
+        assert!(db.complete_task_block_reminder(end_rem).unwrap());
+        let after = db.get_task(&task.id).unwrap();
+        assert!(after.done);
+        assert!(after.subtasks[0].done && !after.subtasks[0].auto_completed_by_parent);
+        assert!(after.subtasks[1].done && after.subtasks[1].auto_completed_by_parent);
     }
 }

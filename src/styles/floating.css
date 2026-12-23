@@ -40,10 +40,10 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-ink-muted: var(--w-text-3);
   --fl-ink-faint: color-mix(in oklab, var(--w-text) 44%, transparent);
   --fl-accent-glass: var(--w-accent-ink);
-  --fl-hairline: var(--w-border);
-  --fl-surface-tint: color-mix(in oklab, var(--w-surface) calc(var(--fl-alpha) * 100%), transparent);
+  --fl-hairline: var(--w-divider-soft);
+  --fl-surface-tint: color-mix(in oklab, var(--w-canvas) calc(var(--fl-alpha) * 100%), transparent);
   --fl-surface-border: var(--w-card-border);
-  --fl-surface-shadow: var(--w-rim-top), inset 0 0 0 1px var(--w-border);
+  --fl-surface-shadow: var(--w-rim-top);
   --fl-surface-radius: var(--w-radius-md);
   --fl-ctrl-radius: var(--w-radius-sm);
   --fl-badge-radius: min(4px, var(--w-radius-sm));
@@ -57,7 +57,7 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-card-surface: color-mix(in oklab, var(--w-card) 68%, transparent);
   --fl-card-surface-hover: color-mix(in oklab, var(--w-card-hover) 86%, transparent);
   --fl-card-border: var(--w-card-border);
-  --fl-card-shadow: var(--w-rim-top), var(--w-shadow-xs);
+  --fl-card-shadow: var(--w-shadow-xs);
   --fl-well-bg: color-mix(in oklab, var(--w-input) 66%, transparent);
   --fl-well-bg-hover: color-mix(in oklab, var(--w-input-focus) 84%, transparent);
   --fl-well-bg-solid: var(--w-input-focus);
@@ -66,7 +66,7 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-popover-bg: var(--w-card);
   --fl-popover-border: var(--w-card-border);
   --fl-popover-shadow: var(--w-shadow-float);
-  --fl-dock-fill: color-mix(in oklab, var(--w-surface) 92%, var(--w-bg-base));
+  --fl-dock-fill: color-mix(in oklab, var(--w-card) 92%, var(--w-bg-base));
   --fl-dock-fill-hover: var(--w-card-hover);
   --fl-dock-edge: color-mix(in oklab, var(--w-border-strong) 88%, var(--w-text) 12%);
   --fl-dock-edge-hover: var(--w-accent-border);
@@ -88,43 +88,31 @@ html.dw-floating-doc .dw-tooltip-sub {
 .dw-fl-c-blue {
   --fl-dot: var(--w-tag-blue);
   --fl-ink: var(--w-tag-blue);
-  --fl-card-bg: color-mix(in oklab, var(--w-card) 88%, var(--w-tag-blue) 12%);
-  --fl-card-bd: color-mix(in oklab, var(--w-tag-blue) 28%, var(--w-border));
   --fl-badge-bg: color-mix(in oklab, var(--w-tag-blue) 14%, transparent);
 }
 .dw-fl-c-indigo {
   --fl-dot: var(--w-tag-indigo);
   --fl-ink: var(--w-tag-indigo);
-  --fl-card-bg: color-mix(in oklab, var(--w-card) 88%, var(--w-tag-indigo) 12%);
-  --fl-card-bd: color-mix(in oklab, var(--w-tag-indigo) 28%, var(--w-border));
   --fl-badge-bg: color-mix(in oklab, var(--w-tag-indigo) 14%, transparent);
 }
 .dw-fl-c-emerald {
   --fl-dot: var(--w-tag-emerald);
   --fl-ink: var(--w-emerald-text);
-  --fl-card-bg: color-mix(in oklab, var(--w-card) 88%, var(--w-tag-emerald) 12%);
-  --fl-card-bd: color-mix(in oklab, var(--w-tag-emerald) 28%, var(--w-border));
   --fl-badge-bg: color-mix(in oklab, var(--w-tag-emerald) 14%, transparent);
 }
 .dw-fl-c-amber {
   --fl-dot: var(--w-tag-amber);
   --fl-ink: var(--w-amber-text);
-  --fl-card-bg: color-mix(in oklab, var(--w-card) 88%, var(--w-tag-amber) 12%);
-  --fl-card-bd: color-mix(in oklab, var(--w-tag-amber) 30%, var(--w-border));
   --fl-badge-bg: color-mix(in oklab, var(--w-tag-amber) 14%, transparent);
 }
 .dw-fl-c-rose {
   --fl-dot: var(--w-tag-rose);
   --fl-ink: var(--w-rose-text);
-  --fl-card-bg: color-mix(in oklab, var(--w-card) 88%, var(--w-tag-rose) 12%);
-  --fl-card-bd: color-mix(in oklab, var(--w-tag-rose) 28%, var(--w-border));
   --fl-badge-bg: color-mix(in oklab, var(--w-tag-rose) 14%, transparent);
 }
 .dw-fl-c-slate {
   --fl-dot: var(--w-slate);
   --fl-ink: var(--w-text-2);
-  --fl-card-bg: color-mix(in oklab, var(--w-card) 90%, var(--w-slate) 10%);
-  --fl-card-bd: color-mix(in oklab, var(--w-slate) 26%, var(--w-border));
   --fl-badge-bg: color-mix(in oklab, var(--w-slate) 14%, transparent);
 }
 
@@ -144,7 +132,7 @@ html.dw-floating-doc .dw-tooltip-sub {
 }
 
 .dw-fl-root.is-interacting .dw-fl-surface {
-  background: color-mix(in oklab, var(--w-surface) 74%, transparent);
+  background: color-mix(in oklab, var(--w-canvas) 74%, transparent);
   border-color: var(--w-accent-border);
 }
 
@@ -363,10 +351,10 @@ html.dw-floating-doc .dw-tooltip-sub {
   transform: translateY(-0.5px);
 }
 .dw-fl-pomo-btn.is-open {
-  background: var(--w-seg-thumb);
-  border-color: var(--w-seg-thumb-border);
+  background: var(--w-card);
+  border-color: var(--w-card-border);
   color: var(--fl-ink-primary);
-  box-shadow: var(--w-seg-thumb-shadow);
+  box-shadow: var(--fl-card-shadow);
 }
 .dw-fl-pomo-btn.is-open:hover {
   background: var(--w-card-hover);
@@ -510,12 +498,9 @@ html.dw-floating-doc .dw-tooltip-sub {
   border-color: var(--w-border-strong);
 }
 
-.dw-fl-row.is-done {
-  opacity: 0.56;
-}
 .dw-fl-row.is-done .dw-fl-row-title {
   text-decoration: line-through;
-  color: var(--fl-ink-muted);
+  color: var(--fl-ink-secondary);
 }
 
 /* Theme-Aware Checkbox */
@@ -885,8 +870,13 @@ html.dw-floating-doc .dw-tooltip-sub {
    Theme-Aware Quick Capture Well (Aligned to 12px rail)
    ========================================================================= */
 .dw-fl-quick-wrap {
+  position: relative;
   padding: 6px 12px 8px;
   flex-shrink: 0;
+}
+.dw-fl-quick-wrap .dw-qc-ac-pop {
+  left: 12px;
+  right: 12px;
 }
 .dw-fl-quick-line {
   display: flex;
@@ -1530,6 +1520,11 @@ html.dw-floating-doc .dw-tooltip-sub {
   text-overflow: ellipsis;
 }
 .dw-fl-board-lunar.is-accent { color: var(--w-accent-ink); font-weight: 600; }
+.dw-fl-board-ev,
+.dw-fl-board-span-bar {
+  --fl-card-bg: color-mix(in srgb, var(--fl-dot) var(--w-event-tint), var(--w-canvas));
+  --fl-card-bd: color-mix(in srgb, var(--fl-dot) var(--w-event-edge-tint), var(--w-canvas));
+}
 .dw-fl-board-ev {
   position: relative;
   display: flex;
@@ -1561,7 +1556,6 @@ html.dw-floating-doc .dw-tooltip-sub {
 .dw-fl-board-ev:hover {
   border-color: var(--fl-dot, var(--w-accent));
 }
-.dw-fl-board-ev.is-done { opacity: 0.52; text-decoration: line-through; }
 .dw-fl-board-ev-text {
   flex: 1;
   min-width: 0;
@@ -1626,8 +1620,11 @@ html.dw-floating-doc .dw-tooltip-sub {
   background: var(--fl-dot, var(--w-accent));
   pointer-events: none;
 }
+.dw-fl-board-ev.is-done,
 .dw-fl-board-span-bar.is-done {
-  opacity: 0.56;
+  --fl-card-bg: color-mix(in srgb, var(--w-text) 4%, var(--w-canvas));
+  --fl-card-bd: transparent;
+  opacity: 0.88;
   text-decoration: line-through;
 }
 .dw-fl-board-span-bar.is-cont-left {
@@ -1732,6 +1729,7 @@ html.dw-floating-doc .dw-tooltip-sub {
   white-space: nowrap;
 }
 .dw-fl-cap-quick {
+  position: relative;
   width: 100%;
   padding: 8px 12px 10px;
   border-top: 1px solid var(--fl-hairline);
@@ -1739,6 +1737,10 @@ html.dw-floating-doc .dw-tooltip-sub {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+.dw-fl-cap-quick .dw-qc-ac-pop {
+  left: 12px;
+  right: 12px;
 }
 .dw-fl-cap-quick-hint {
   display: flex;
@@ -2560,10 +2562,7 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-ink-muted: var(--w-text-3);
   --fl-ink-faint: color-mix(in oklab, var(--w-text-3) 52%, transparent);
   --fl-accent-glass: var(--w-accent-ink);
-  --fl-hairline: var(--w-border);
-  --fl-surface-tint: color-mix(in oklab, var(--w-bg-base) calc(var(--fl-alpha) * 100%), transparent);
   --fl-surface-border: var(--w-card-border);
-  --fl-surface-shadow: var(--w-rim-top), inset 0 0 0 1px color-mix(in oklab, var(--w-bg-base) 56%, transparent);
   --fl-chrome-bg: color-mix(in oklab, var(--w-shell-bar) 82%, transparent);
   --fl-glass-control: color-mix(in oklab, var(--w-control-bg) 78%, transparent);
   --fl-glass-control-hover: color-mix(in oklab, var(--w-subtle) 94%, transparent);
@@ -2572,7 +2571,6 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-card-surface: color-mix(in oklab, var(--w-card) 92%, transparent);
   --fl-card-surface-hover: color-mix(in oklab, var(--w-card-hover) 96%, transparent);
   --fl-card-border: var(--w-card-border);
-  --fl-card-shadow: var(--w-rim-top), var(--w-shadow-xs);
   --fl-well-bg: color-mix(in oklab, var(--w-input) 88%, transparent);
   --fl-well-bg-hover: color-mix(in oklab, var(--w-card) 92%, transparent);
   --fl-well-bg-solid: var(--w-input-focus);
@@ -2591,31 +2589,6 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-dock-spine-hover: var(--w-accent);
   --fl-dock-spine-done: color-mix(in oklab, var(--w-success) 86%, transparent);
   color: var(--fl-ink-primary);
-}
-
-.dw-fl-root[data-theme="dark"] .dw-fl-c-blue {
-  --fl-card-bg: color-mix(in oklab, var(--w-card) 82%, var(--w-tag-blue) 18%);
-  --fl-card-bd: color-mix(in oklab, var(--w-tag-blue) 32%, var(--w-border));
-}
-.dw-fl-root[data-theme="dark"] .dw-fl-c-indigo {
-  --fl-card-bg: color-mix(in oklab, var(--w-card) 82%, var(--w-tag-indigo) 18%);
-  --fl-card-bd: color-mix(in oklab, var(--w-tag-indigo) 32%, var(--w-border));
-}
-.dw-fl-root[data-theme="dark"] .dw-fl-c-emerald {
-  --fl-card-bg: color-mix(in oklab, var(--w-card) 82%, var(--w-tag-emerald) 18%);
-  --fl-card-bd: color-mix(in oklab, var(--w-tag-emerald) 30%, var(--w-border));
-}
-.dw-fl-root[data-theme="dark"] .dw-fl-c-amber {
-  --fl-card-bg: color-mix(in oklab, var(--w-card) 82%, var(--w-tag-amber) 18%);
-  --fl-card-bd: color-mix(in oklab, var(--w-tag-amber) 32%, var(--w-border));
-}
-.dw-fl-root[data-theme="dark"] .dw-fl-c-rose {
-  --fl-card-bg: color-mix(in oklab, var(--w-card) 82%, var(--w-tag-rose) 18%);
-  --fl-card-bd: color-mix(in oklab, var(--w-tag-rose) 32%, var(--w-border));
-}
-.dw-fl-root[data-theme="dark"] .dw-fl-c-slate {
-  --fl-card-bg: color-mix(in oklab, var(--w-card) 88%, var(--w-slate) 12%);
-  --fl-card-bd: var(--w-border-strong);
 }
 
 .dw-fl-root[data-theme="dark"].is-interacting:not([data-dock-collapsed="true"]) .dw-fl-surface {
@@ -2641,7 +2614,7 @@ html.dw-floating-doc .dw-tooltip-sub {
 }
 
 .dw-fl-root[data-theme="dark"] .dw-fl-board-cell {
-  background: color-mix(in oklab, var(--w-surface) 74%, transparent);
+  background: color-mix(in oklab, var(--w-card) 74%, transparent);
 }
 .dw-fl-root[data-theme="dark"] .dw-fl-board-cell.is-other {
   background: color-mix(in oklab, var(--w-bg-base) 56%, transparent);
@@ -2713,7 +2686,8 @@ html.dw-floating-doc .dw-tooltip-sub {
 .dw-fl-row:focus-within .dw-fl-row-time.hide-on-hover { display: none; }
 .dw-fl-row.is-focusing,
 .dw-fl-row.is-focusing:hover {
-  border-color: var(--w-tomato-border); background: var(--w-tomato-soft);
+  border-color: var(--w-tomato-border);
+  background: color-mix(in srgb, var(--w-tomato-soft) 70%, var(--w-card));
 }
 .dw-fl-row.is-focusing .dw-fl-dot { background: var(--phase); }
 .dw-fl-board-ev { gap: 3px; }
@@ -2857,7 +2831,7 @@ html.dw-floating-doc .dw-tooltip-sub {
   z-index: 4;
   gap: 7px;
   padding: 10px 16px;
-  background: var(--w-surface);
+  background: var(--w-card);
   overflow: hidden;
 }
 .dw-pomo-drawer-head {
@@ -2868,12 +2842,13 @@ html.dw-floating-doc .dw-tooltip-sub {
 }
 .dw-pomo-drawer-head [role="tablist"] { flex: 1; }
 .dw-pomo-drawer-close { width: 26px; height: 26px; flex: none; }
-.dw-pomo-drawer [role="tablist"] { display: flex; padding: 3px; border-radius: 8px; background: var(--w-seg-track); gap: 3px; }
+.dw-pomo-drawer [role="tablist"] { display: flex; padding: 3px; border-radius: var(--w-radius-md); border: 1px solid var(--w-seg-track-border); background: var(--w-seg-track); gap: 3px; }
 .dw-pomo-drawer [role="tab"] {
   flex: 1; display: inline-flex; justify-content: center; align-items: center; gap: 6px;
-  height: 28px; font-weight: 600; font-size: 12.5px; background: transparent; color: var(--w-text-2); border: 0; border-radius: 6px; cursor: pointer;
+  height: 28px; font-weight: 600; font-size: 12.5px; background: transparent; color: var(--w-text-2); border: 1px solid transparent; border-radius: var(--w-radius-sm); cursor: pointer;
 }
-.dw-pomo-drawer [aria-selected="true"] { background: var(--w-seg-thumb); color: var(--w-tomato-ink); box-shadow: var(--w-shadow-xs); }
+.dw-pomo-drawer [role="tab"]:hover:not([aria-selected="true"]) { color: var(--w-text); background: var(--w-seg-hover); }
+.dw-pomo-drawer [aria-selected="true"] { background: var(--w-seg-thumb); color: var(--w-seg-active-text); border-color: var(--w-seg-thumb-border); box-shadow: var(--w-seg-thumb-shadow); }
 .dw-pomo-drawer form { display: flex; gap: 7px; }
 .dw-pomo-drawer input {
   flex: 1; min-width: 0; height: 32px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--w-border);
@@ -2963,7 +2938,6 @@ html.dw-floating-doc .dw-tooltip-sub {
 
 /* 1. Coral — Warm Felt Desk, Lit Cotton Stationery & Soft Letterpress Stamp */
 :root[data-style="coral"] .dw-fl-root {
-  --fl-surface-tint: color-mix(in oklab, var(--w-bg-base) calc(var(--fl-alpha) * 100%), transparent);
   --fl-surface-border: var(--w-card-border);
   --fl-surface-shadow: var(--w-rim-top), var(--w-shadow-card);
   --fl-surface-radius: 10px;
@@ -2983,11 +2957,10 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-dock-spine-hover: var(--w-accent);
 }
 :root[data-style="coral"] .dw-fl-root[data-theme="dark"] {
-  --fl-surface-tint: color-mix(in oklab, var(--w-bg-base) calc(var(--fl-alpha) * 100%), transparent);
   --fl-surface-border: var(--w-card-border);
   --fl-chrome-bg: color-mix(in oklab, var(--w-shell-bar) 88%, transparent);
   --fl-card-surface: color-mix(in oklab, var(--w-card) 94%, transparent);
-  --fl-dock-fill: color-mix(in oklab, var(--w-surface) 96%, var(--w-bg-base));
+  --fl-dock-fill: color-mix(in oklab, var(--w-card) 96%, var(--w-bg-base));
   --fl-dock-edge: color-mix(in oklab, var(--w-border-strong) 84%, var(--w-text) 16%);
   --fl-dock-rim: color-mix(in oklab, var(--w-text) 14%, transparent);
   --fl-dock-spine: color-mix(in oklab, var(--w-text-2) 54%, transparent);
@@ -3013,7 +2986,6 @@ html.dw-floating-doc .dw-tooltip-sub {
 
 /* 2. Terrazzo — Architectural Warm Paper, 0px Square 2px Ink & Rust Signal */
 :root[data-style="terrazzo"] .dw-fl-root {
-  --fl-surface-tint: color-mix(in oklab, var(--w-bg-base) calc(var(--fl-alpha) * 100%), transparent);
   --fl-surface-border: var(--w-card-border);
   --fl-surface-shadow: none;
   --fl-surface-radius: 0px;
@@ -3024,7 +2996,7 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-chrome-bg: color-mix(in oklab, var(--w-shell-bar) 90%, transparent);
   --fl-card-surface: var(--w-card);
   --fl-card-surface-hover: var(--w-card-hover);
-  --fl-card-border: var(--w-card-border);
+  --fl-card-border: color-mix(in srgb, var(--w-text) 38%, transparent);
   --fl-card-shadow: none;
   --fl-well-bg: var(--w-input);
   --fl-well-bg-hover: var(--w-input-focus);
@@ -3044,13 +3016,11 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-dock-spine-hover: var(--w-accent);
 }
 :root[data-style="terrazzo"] .dw-fl-root[data-theme="dark"] {
-  --fl-surface-tint: color-mix(in oklab, var(--w-bg-base) calc(var(--fl-alpha) * 100%), transparent);
   --fl-surface-border: var(--w-card-border);
   --fl-chrome-bg: color-mix(in oklab, var(--w-shell-bar) 92%, transparent);
   --fl-popover-shadow:
     0 12px 28px -6px oklch(8% 0.006 60 / 0.52),
     0 2px 8px oklch(8% 0.006 60 / 0.28);
-  --fl-dock-fill: var(--w-surface);
   --fl-dock-fill-hover: var(--w-card-hover);
   --fl-dock-edge: var(--w-card-border);
 }
@@ -3062,7 +3032,7 @@ html.dw-floating-doc .dw-tooltip-sub {
 }
 :root[data-style="terrazzo"] .dw-fl-row.is-now {
   border-width: 1.5px;
-  box-shadow: 3px 3px 0 color-mix(in oklab, var(--w-card-border) 18%, transparent);
+  box-shadow: 2px 2px 0 color-mix(in oklab, var(--w-card-border) 14%, transparent);
 }
 :root[data-style="terrazzo"] .dw-fl-quick-line {
   border-width: 1.5px;
@@ -3134,8 +3104,18 @@ html.dw-floating-doc .dw-tooltip-sub {
 :root[data-style="terrazzo"] .dw-pomo-square,
 :root[data-style="terrazzo"] .dw-pomo-primary,
 :root[data-style="terrazzo"] .dw-pomo-play,
+:root[data-style="terrazzo"] .dw-pomo-entry,
+:root[data-style="terrazzo"] .dw-pomo-meta,
+:root[data-style="terrazzo"] .dw-fl-row-hover .dw-pomo-entry,
+:root[data-style="terrazzo"] .dw-fl-board-pomo,
+:root[data-style="terrazzo"] .dw-pomo-notice.is-floating,
+:root[data-style="terrazzo"] .dw-pomo-drawer input,
+:root[data-style="terrazzo"] .dw-pomo-drawer form button,
+:root[data-style="terrazzo"] .dw-pomo-drawer [role="switch"],
+:root[data-style="terrazzo"] .dw-pomo-drawer [role="switch"] i,
 :root[data-style="terrazzo"] .dw-pomo-queue button,
 :root[data-style="terrazzo"] .dw-pomo-confirm-card,
+:root[data-style="terrazzo"] .dw-pomo-confirm-card button,
 :root[data-style="terrazzo"] .dw-pomo-cycle i {
   border-radius: 0px;
 }

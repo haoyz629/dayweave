@@ -11,15 +11,15 @@
   --pw-sp-4: 16px;
   --pw-sp-5: 20px;
 
-  --pw-sh-light-1: oklch(24% 0.028 250 / 0.16);
-  --pw-sh-light-2: oklch(24% 0.025 250 / 0.07);
-  --pw-sh-dark-1: oklch(8% 0.004 250 / 0.56);
-  --pw-sh-dark-2: oklch(8% 0.004 250 / 0.32);
+  --pw-sh-light-1: oklch(24% 0.028 250 / 0.11);
+  --pw-sh-light-2: oklch(24% 0.025 250 / 0.05);
+  --pw-sh-dark-1: oklch(8% 0.004 250 / 0.36);
+  --pw-sh-dark-2: oklch(8% 0.004 250 / 0.22);
   --pw-rim-dark: oklch(96% 0.004 250 / 0.12);
   --pw-rim-dark-top: oklch(96% 0.004 250 / 0.07);
   --pw-dark-cta-ink: oklch(14% 0.006 250);
   --pw-coral-rim: oklch(99% 0.004 80 / 0.90);
-  --pw-coral-sh: oklch(32% 0.030 50 / 0.26);
+  --pw-coral-sh: oklch(32% 0.030 50 / 0.16);
   --pw-sk-light-a: oklch(90% 0.009 248);
   --pw-sk-light-b: oklch(95% 0.006 248);
   --pw-sk-dark-a: oklch(24% 0.006 250);
@@ -66,10 +66,10 @@
   --pw-radius-pill: 999px;
   --pw-border-w: var(--w-card-border-w);
   --pw-frame-border: var(--w-card-border);
-  --pw-surface-float: var(--w-surface-float);
-  --pw-surface-sub: color-mix(in oklab, var(--w-accent) 4%, var(--w-card));
+  --pw-surface-float: var(--w-card);
+  --pw-surface-sub: var(--w-canvas);
   --pw-surface-well: var(--w-seg-track);
-  --pw-hairline: var(--w-border);
+  --pw-hairline: var(--w-divider-soft);
   --pw-seg-thumb-shadow: var(--w-seg-thumb-shadow);
   --pw-sk-a: var(--pw-sk-light-a);
   --pw-sk-b: var(--pw-sk-light-b);
@@ -104,8 +104,6 @@
 }
 
 .dw-pw-root[data-theme="dark"] {
-  --pw-surface-float: var(--w-card);
-  --pw-surface-sub: var(--w-canvas);
   --pw-surface-well: var(--w-input);
   --pw-sk-a: var(--pw-sk-dark-a);
   --pw-sk-b: var(--pw-sk-dark-b);
@@ -131,16 +129,15 @@
 /* Coral Theme Overrides */
 :root[data-style="coral"] .dw-pw-root {
   --pw-radius: 12px;
-  --pw-surface-sub: var(--w-bg-base);
   --pw-prog-track: var(--pw-prog-track-coral-light);
   --pw-prog-border: var(--pw-prog-border-coral-light);
   --pw-shadow-card:
     inset 0 1px 0 var(--pw-coral-rim),
-    6px 8px 18px -6px var(--pw-coral-sh),
+    4px 5px 12px -5px var(--pw-coral-sh),
     0 0 0 1px var(--w-card-border);
   --pw-shadow-mini:
     inset 0 1px 0 var(--pw-coral-rim),
-    4px 6px 14px -5px var(--pw-coral-sh),
+    3px 4px 10px -4px var(--pw-coral-sh),
     0 0 0 1px var(--w-card-border);
   --pw-cta-bg: var(--w-btn-primary-bg);
   --pw-cta-hover: var(--w-btn-primary-hover);
@@ -148,7 +145,6 @@
 }
 
 :root[data-style="coral"] .dw-pw-root[data-theme="dark"] {
-  --pw-surface-sub: var(--w-canvas);
   --pw-prog-track: var(--pw-prog-track-coral-dark);
   --pw-prog-border: var(--pw-prog-border-dark);
   --pw-shadow-card:
@@ -165,15 +161,14 @@
   --pw-radius-sm: 0px;
   --pw-radius-xs: 0px;
   --pw-radius-pill: 0px;
-  --pw-surface-sub: var(--w-bg-base);
   --pw-prog-track: var(--pw-prog-track-terrazzo-light);
   --pw-prog-border: var(--pw-prog-border-terrazzo-light);
   --pw-shadow-card:
     0 0 0 2px var(--w-card-border),
-    0 8px 20px -4px var(--pw-sh-light-1);
+    0 8px 20px -4px oklch(16% 0.006 60 / 0.14);
   --pw-shadow-mini:
     0 0 0 2px var(--w-card-border),
-    0 6px 16px -4px var(--pw-sh-light-1);
+    0 6px 16px -4px oklch(16% 0.006 60 / 0.14);
   --pw-cta-bg: var(--w-btn-primary-bg);
   --pw-cta-hover: var(--w-btn-primary-hover);
   --pw-cta-ink: var(--w-btn-primary-on);
@@ -182,7 +177,6 @@
 }
 
 :root[data-style="terrazzo"] .dw-pw-root[data-theme="dark"] {
-  --pw-surface-sub: var(--w-canvas);
   --pw-prog-track: var(--pw-prog-track-terrazzo-dark);
   --pw-prog-border: var(--pw-prog-border-terrazzo-dark);
   --pw-shadow-card: 0 0 0 2px var(--w-card-border);

@@ -6,12 +6,14 @@ import { subtaskCompletionLabel } from "../utils/subtaskSchedule";
 import { ScheduledSubtaskBlock, scheduledChildrenOn } from "./ScheduledSubtaskBlock";
 import { FocusCount } from "./FocusHistory";
 import {
+  calcDayProgressLabel,
   fmtDuration,
   fmtMinutes,
   formatDateLongCn,
   formatDateShortCn,
   getCellWorkState,
   getDateSubtitle,
+  isDateInRange,
   shiftDate,
 } from "../utils/dateUtils";
 import { extractTagFromText } from "../utils/quickCapture";
@@ -24,6 +26,7 @@ import {
 } from "../utils/timelineLayout";
 import { getMaxVisibleSubtasks, selectSubtaskWindow } from "../utils/timelineSubtasks";
 import type { IndexedSubtask, SubtaskWindowResult } from "../utils/timelineSubtasks";
+import { sortDayAllDayEntries } from "../utils/weekAllDayLayout";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
 import { copyTextToClipboard } from "../utils/clipboard";
 import { CopyIcon } from "./CopyIcon";
@@ -33,6 +36,7 @@ import { SortableSubtasks } from "./SortableSubtasks";
 import { PostponeDayButton, PostponeTomorrowIcon } from "./PostponeDayButton";
 import { FocusIcon, type FocusTarget } from "./FloatingPomodoro";
 import { OverdueRollover, type OverdueRolloverProps } from "./OverdueRollover";
+import { AllDaySubtaskPopover, type AllDaySubPopoverAnchor } from "./AllDaySubtaskPopover";
 
 const TOTAL_MINS = 24 * 60; // 1440px (1px = 1 minute)
 
@@ -97,6 +101,18 @@ interface DayTimelineProps {
   ) => Promise<boolean>;
   onLocateTodayToast: (msg: string, isError?: boolean) => void;
   onStartFocus?: (target: FocusTarget) => void;
+  onQuickScheduleSubtask?: (task: Task, subtask: Subtask) => void;
+  onLocateSubtaskSchedule?: (task: Task, subtask: Subtask) => void;
+  draggingSubtaskKey?: string | null;
+  onSubtaskPointerDown?: (
+    task: Task,
+    subtask: Subtask,
+    clientX: number,
+    clientY: number,
+    pointerId: number,
+  ) => void;
+  shouldSuppressSubtaskClick?: () => boolean;
+  allDayDropActive?: boolean;
 }
 
 interface DragInteraction {
@@ -215,6 +231,12 @@ export function DayTimeline({
   onInlineCreateTask,
   onLocateTodayToast,
   onStartFocus,
+  onQuickScheduleSubtask,
+  onLocateSubtaskSchedule,
+  draggingSubtaskKey = null,
+  onSubtaskPointerDown,
+  shouldSuppressSubtaskClick,
+  allDayDropActive = false,
 }: DayTimelineProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
@@ -278,6 +300,8 @@ export function DayTimeline({
     rect: { left: number; top: number; bottom: number; width: number; height: number };
   } | null>(null);
   const [subPopoverCoords, setSubPopoverCoords] = useState<{ left: number; top: number } | null>(null);
+  const [allDayExpanded, setAllDayExpanded] = useState(false);
+  const [allDaySubPopover, setAllDaySubPopover] = useState<AllDaySubPopoverAnchor | null>(null);
   const { pending, saving, save } = useSaveAttempt();
   const scheduleWrites = useRef(new Set<string>());
   const changeSchedule = useCallback(async (task: Task, subtask: Subtask, next: SubtaskSchedule | null, successMessage?: string) => {
@@ -363,14 +387,16 @@ export function DayTimeline({
     );
   };
 
-  // Close subtask popover when switching date or starting drag/select
+  // Close subtask popovers when switching date or starting drag/select
   useEffect(() => {
     setSubPopover(null);
+    setAllDaySubPopover(null);
   }, [selectedDate]);
 
   useEffect(() => {
     if (dragState?.moved || selectState?.moved) {
       setSubPopover(null);
+      setAllDaySubPopover(null);
     }
   }, [dragState?.moved, selectState?.moved]);
 
@@ -563,6 +589,57 @@ export function DayTimeline({
     [occurrences, selectedDate],
   );
   const dayChildren = useMemo(() => scheduledChildrenOn(subtaskParents, selectedDate), [subtaskParents, selectedDate]);
+  const dayFlexTasks = useMemo(
+    () => tasks.filter((t) => t.mode === "flex" && isDateInRange(selectedDate, t.dateStart, t.dateEnd)),
+    [tasks, selectedDate],
+  );
+  const dayFlexOccs = useMemo(
+    () => occurrences.filter((o) => o.mode === "flex" && o.occurrenceDate === selectedDate),
+    [occurrences, selectedDate],
+  );
+  const dayAllDayItems = useMemo(
+    () =>
+      sortDayAllDayEntries([
+        ...dayFlexTasks.map((task) => ({ kind: "task" as const, id: task.id, task })),
+        ...dayFlexOccs.map((occ) => ({ kind: "occ" as const, id: occ.id, occ })),
+      ]),
+    [dayFlexTasks, dayFlexOccs],
+  );
+  const totalAllDayCount = dayAllDayItems.length;
+  const visibleAllDayItems = allDayExpanded ? dayAllDayItems : dayAllDayItems.slice(0, 4);
+  const hiddenAllDayCount = Math.max(0, totalAllDayCount - visibleAllDayItems.length);
+
+  // Auto-expand top all-day strip when locating/highlighting an all-day item beyond the collapsed 4-item window
+  useEffect(() => {
+    if (!justWovenTaskId || allDayExpanded) return;
+    const idx = dayAllDayItems.findIndex((item) => item.id === justWovenTaskId);
+    if (idx >= 4) setAllDayExpanded(true);
+  }, [justWovenTaskId, dayAllDayItems, allDayExpanded]);
+
+  const handleOpenAllDaySubPopover = useCallback(
+    (id: string, anchorEl: HTMLElement, kind: "task" | "occ") => {
+      setSubPopover(null);
+      setAllDaySubPopover((prev) => {
+        if (prev?.kind === kind && prev.id === id) return null;
+        const r = anchorEl.getBoundingClientRect();
+        return {
+          kind,
+          id,
+          rect: { left: r.left, top: r.top, bottom: r.bottom, width: r.width, height: r.height },
+        };
+      });
+    },
+    [],
+  );
+
+  const activeAllDaySubTask = useMemo(
+    () => (allDaySubPopover?.kind === "task" ? tasks.find((t) => t.id === allDaySubPopover.id) ?? null : null),
+    [allDaySubPopover, tasks],
+  );
+  const activeAllDaySubOcc = useMemo(
+    () => (allDaySubPopover?.kind === "occ" ? occurrences.find((o) => o.id === allDaySubPopover.id) ?? null : null),
+    [allDaySubPopover, occurrences],
+  );
 
   useEffect(() => {
     if (!scrollTopGetterRef) return;
@@ -1142,6 +1219,281 @@ export function DayTimeline({
               <path strokeLinecap="round" strokeLinejoin="round" d="M9 18l6-6-6-6" />
             </svg>
           </button>
+        </div>
+      </div>
+
+      {/* Pinned Top All-Day / Multi-Day Strip (Unified with Week View Collapse/Expand, No + Button) */}
+      <div
+        className={`dw-day-allday-bar${totalAllDayCount === 0 ? " is-empty" : ""}${allDayDropActive ? " is-drop-over" : ""}`}
+        data-allday-drop={selectedDate}
+      >
+        <div className="dw-day-allday-gutter">
+          <span className="dw-allday-gutter-label">全天</span>
+          {totalAllDayCount > 0 && (
+            <span className="dw-allday-gutter-count tabular-nums">{totalAllDayCount}</span>
+          )}
+          {totalAllDayCount > 4 && (
+            <button
+              type="button"
+              className={`dw-week-allday-expand-btn${allDayExpanded ? " is-open" : ""}`}
+              aria-expanded={allDayExpanded}
+              aria-label={allDayExpanded ? "收起全天任务" : "展开全部全天任务"}
+              onClick={() => setAllDayExpanded((v) => !v)}
+              {...tip(allDayExpanded ? "收起全天任务" : "展开全部全天任务", { side: "right" })}
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
+              </svg>
+            </button>
+          )}
+        </div>
+
+        <div className="dw-day-allday-body">
+          {totalAllDayCount === 0 ? (
+            <div className="dw-day-allday-empty-row">
+              <span>当日暂无全天或多日任务 · 可将左侧待安排拖放至此</span>
+            </div>
+          ) : (
+            <>
+              <div className="dw-day-allday-grid win-scroll">
+                {visibleAllDayItems.map((entry) => {
+                  if (entry.kind === "task") {
+                    const t = entry.task;
+                    const spanBadge = calcDayProgressLabel(t.dateStart, t.dateEnd, selectedDate);
+                    const compactSpan = spanBadge ? spanBadge.replace(/^第\s*|\s+/g, "") : null;
+                    const tg = getTag(t.tagId);
+                    const canPostpone = !t.done && t.dateStart === t.dateEnd;
+                    const hasHover = !t.done && (canPostpone || Boolean(onStartFocus));
+                    const hasDual = !t.done && canPostpone && Boolean(onStartFocus);
+                    const subDone = t.subtasks.filter((s) => s.done).length;
+                    const allSubDone = t.subtasks.length > 0 && subDone === t.subtasks.length;
+                    const isPopOpen = allDaySubPopover?.kind === "task" && allDaySubPopover.id === t.id;
+                    return (
+                      <div
+                        key={t.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => onOpenInspector(t.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            onOpenInspector(t.id);
+                          }
+                        }}
+                        className={`dw-allday-chip ev-${getColorClass(t.tagId)}${hasHover ? " has-hover-action" : ""}${hasDual ? " has-dual-hover-action" : ""}${t.done ? " is-done" : ""}${selectedTaskId === t.id ? " is-selected" : ""}${justWovenTaskId === t.id ? " is-overdue-carried is-just-woven" : ""}`}
+                        data-locate-task-id={t.id}
+                        {...taskTip(
+                          {
+                            title: t.title,
+                            period: spanBadge ?? "全天",
+                            priority: t.priority,
+                            tagName: tg?.name,
+                            subtasks: t.subtasks.length > 0 ? `${subDone}/${t.subtasks.length}` : undefined,
+                            note: t.note,
+                            done: t.done,
+                          },
+                          "bottom",
+                        )}
+                      >
+                        <input
+                          type="checkbox"
+                          className="dw-checkbox"
+                          checked={t.done}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => onToggleTaskDone(t)}
+                        />
+                        <span className="dw-allday-chip-title">{t.title}</span>
+                        <div className="dw-allday-chip-meta">
+                          {t.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
+                          {t.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
+                          <FocusCount taskId={t.id} />
+                          {compactSpan && <span className="dw-allday-span-tag tabular-nums">{compactSpan}</span>}
+                          {t.subtasks.length > 0 && (
+                            <button
+                              type="button"
+                              className={`dw-allday-sub-btn dw-sub-popover-trigger${allSubDone ? " is-complete" : ""}${isPopOpen ? " is-open" : ""}`}
+                              aria-expanded={isPopOpen}
+                              aria-label={`${t.title} 子任务（${subDone}/${t.subtasks.length}）`}
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleOpenAllDaySubPopover(t.id, e.currentTarget, "task");
+                              }}
+                              {...tip("查看子任务（支持排序与拖入时间轴）", { side: "top" })}
+                            >
+                              <span className="tabular-nums">{subDone}/{t.subtasks.length}</span>
+                              <ChevronDownIcon />
+                            </button>
+                          )}
+                        </div>
+                        {hasHover && (
+                          <div className={`dw-hover-action-group dw-allday-hover-action${hasDual ? " is-dual" : ""}`}>
+                            {onStartFocus && (
+                              <button
+                                type="button"
+                                className="dw-return-pool-btn is-pomo"
+                                aria-label={`开始专注：${t.title}`}
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onStartFocus({ taskId: t.id, title: t.title, meta: "全天" });
+                                }}
+                                {...tip("开始番茄专注", { side: "top" })}
+                              >
+                                <FocusIcon name="tomato" />
+                              </button>
+                            )}
+                            {canPostpone && (
+                              <PostponeDayButton date={t.dateStart} onPostpone={() => onPostponeTask(t)} />
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  const occ = entry.occ;
+                  const tg = getTag(occ.tagId);
+                  const occSubs = occ.subtasks ?? [];
+                  const subDone = occSubs.filter((s) => s.done).length;
+                  const allSubDone = occSubs.length > 0 && subDone === occSubs.length;
+                  const isPopOpen = allDaySubPopover?.kind === "occ" && allDaySubPopover.id === occ.id;
+                  return (
+                    <div
+                      key={occ.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => onInspectRecurringRule?.(occ.ruleId)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onInspectRecurringRule?.(occ.ruleId);
+                        }
+                      }}
+                      className={`dw-allday-chip ev-${getColorClass(occ.tagId)} has-hover-action${!occ.done ? " has-dual-hover-action" : ""}${occ.done ? " is-done" : ""}`}
+                      {...taskTip(
+                        {
+                          title: occ.title,
+                          period: "全天 · 重复",
+                          priority: occ.priority,
+                          tagName: tg?.name,
+                          subtasks: occSubs.length > 0 ? `${subDone}/${occSubs.length}` : undefined,
+                          note: occ.note,
+                          done: occ.done,
+                        },
+                        "bottom",
+                      )}
+                    >
+                      <input
+                        type="checkbox"
+                        className="dw-checkbox"
+                        checked={occ.done}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => onToggleOccurrenceDone(occ)}
+                      />
+                      <span className="dw-allday-chip-title">
+                        <RecurringIcon />
+                        <span>{occ.title}</span>
+                      </span>
+                      <div className="dw-allday-chip-meta">
+                        {occ.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
+                        {occ.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
+                        <FocusCount taskId={occ.id} />
+                        {occSubs.length > 0 && (
+                          <button
+                            type="button"
+                            className={`dw-allday-sub-btn dw-sub-popover-trigger${allSubDone ? " is-complete" : ""}${isPopOpen ? " is-open" : ""}`}
+                            aria-expanded={isPopOpen}
+                            aria-label={`${occ.title} 子任务（${subDone}/${occSubs.length}）`}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenAllDaySubPopover(occ.id, e.currentTarget, "occ");
+                            }}
+                            {...tip("查看子任务", { side: "top" })}
+                          >
+                            <span className="tabular-nums">{subDone}/{occSubs.length}</span>
+                            <ChevronDownIcon />
+                          </button>
+                        )}
+                      </div>
+                      {!occ.done ? (
+                        <div className="dw-hover-action-group dw-allday-hover-action is-dual">
+                          {onStartFocus && (
+                            <button
+                              type="button"
+                              className="dw-return-pool-btn is-pomo"
+                              aria-label={`开始专注：${occ.title}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onStartFocus({ taskId: occ.id, title: occ.title, meta: "全天" });
+                              }}
+                              {...tip("开始番茄专注", { side: "top" })}
+                            >
+                              <FocusIcon name="tomato" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="dw-return-pool-btn"
+                            aria-label="推迟到明天"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onPostponeOccurrence(occ);
+                            }}
+                            {...tip(
+                              occ.occurrenceDate === todayDate
+                                ? `推迟到明天（${formatDateShortCn(shiftDate(occ.occurrenceDate, 1))}）`
+                                : `推迟一天（${formatDateShortCn(shiftDate(occ.occurrenceDate, 1))}）`,
+                              { side: "top" },
+                            )}
+                          >
+                            <PostponeTomorrowIcon />
+                          </button>
+                          <button
+                            type="button"
+                            className="dw-return-pool-btn"
+                            aria-label="移除当日重复安排"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSkipOccurrence(occ);
+                            }}
+                            {...tip("移除当日重复安排", { side: "top" })}
+                          >
+                            <RemoveIcon />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="dw-return-pool-btn dw-allday-hover-action"
+                          aria-label="移除当日重复安排"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSkipOccurrence(occ);
+                          }}
+                          {...tip("移除当日重复安排", { side: "top" })}
+                        >
+                          <RemoveIcon />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              {!allDayExpanded && hiddenAllDayCount > 0 && (
+                <div className="dw-day-allday-more-row">
+                  <button
+                    type="button"
+                    className="dw-week-allday-more-btn"
+                    onClick={() => setAllDayExpanded(true)}
+                  >
+                    +{hiddenAllDayCount} 更多
+                  </button>
+                </div>
+              )}
+            </>
+          )}
         </div>
       </div>
 
@@ -2438,6 +2790,22 @@ export function DayTimeline({
           document.body,
         );
       })()}
+      <AllDaySubtaskPopover
+        anchor={allDaySubPopover}
+        task={activeAllDaySubTask}
+        occ={activeAllDaySubOcc}
+        tags={tags}
+        viewedDate={selectedDate}
+        draggingSubtaskKey={draggingSubtaskKey}
+        onClose={() => setAllDaySubPopover(null)}
+        onToggleSubtaskDone={onToggleSubtaskDone}
+        onReorderSubtasks={onReorderSubtasks}
+        onToggleOccurrenceSubtaskDone={onToggleOccurrenceSubtaskDone}
+        onQuickScheduleSubtask={onQuickScheduleSubtask}
+        onLocateSubtaskSchedule={onLocateSubtaskSchedule}
+        onSubtaskPointerDown={onSubtaskPointerDown}
+        shouldSuppressSubtaskClick={shouldSuppressSubtaskClick}
+      />
     </div>
   );
 }

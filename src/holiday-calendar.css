@@ -45,7 +45,7 @@
   font-weight: 500;
   cursor: pointer;
   padding: 4px 8px;
-  border-radius: 6px;
+  border-radius: min(6px, var(--w-radius-sm));
 }
 .holiday-calendar-settings .settings-text-button:hover {
   background: var(--w-accent-soft);

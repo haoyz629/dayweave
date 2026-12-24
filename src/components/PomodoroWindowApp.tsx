@@ -667,6 +667,16 @@ export function PomodoroWindowApp() {
       clearConfirm();
       setFlowPendingCollapse(false);
       if (docked) {
+        if (nextMini) {
+          setLastCompletion(null);
+          setStartHoldActive(false);
+          if (startHoldTimerRef.current) {
+            window.clearTimeout(startHoldTimerRef.current);
+            startHoldTimerRef.current = null;
+          }
+          setHovered(false);
+          suppressHoverUntilRef.current = performance.now() + 220;
+        }
         suppressHoverRef.current = nextMini;
         if (nextMini && pomo?.settings.keepDockedVisible) savePomoSettings({ keepDockedVisible: false });
         await changeDock(nextMini);
@@ -1695,12 +1705,12 @@ export function PomodoroWindowApp() {
   };
 
   // FORM 3: Edge-Docked Collapsed States
-  // - Paused / Idle (not phase-completed alert): 10px sculpted edge fin (Left/Right 10x84, Top 108x10)
+  // - Paused / Idle: 10px sculpted edge fin (Left/Right 10x84, Top 108x10)
   // - Top running / flow: 214x36 single-row slim bar (6-dot drag grip on right)
   // - Side running / flow: 118x52 compact tab (vertical 6-dot drag grip on desktop-facing outer side)
   if (collapsed) {
     const edge = winState.dockedEdge ?? "right";
-    const isSlimFin = winState.dockSlim ?? (paused || (idle && !completionAlert));
+    const isSlimFin = winState.dockSlim ?? (paused || idle);
     const expandHoverHandlers = {
       onPointerEnter: () => {
         if (performance.now() < suppressHoverUntilRef.current) return;

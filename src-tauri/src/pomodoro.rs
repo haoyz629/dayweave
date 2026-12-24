@@ -257,7 +257,7 @@ fn format_mmss(secs: u32) -> String {
 
 impl PomodoroStateDto {
     pub fn prefers_slim_dock_fin(&self) -> bool {
-        matches!(self.status, Status::Paused) || (self.status == Status::Idle && !self.ready)
+        matches!(self.status, Status::Idle | Status::Paused)
     }
 
     fn dock_mode(&self) -> DockMode {
@@ -813,7 +813,7 @@ fn dispatch(app: &AppHandle, action: Action) -> Result<PomodoroStateDto, String>
     if state != before {
         let _ = app.emit("pomodoro:state-updated", &state);
         crate::sync_tray_pomodoro_menu(app, &state);
-        if before.prefers_slim_dock_fin() != state.prefers_slim_dock_fin() {
+        if completed.is_none() && before.prefers_slim_dock_fin() != state.prefers_slim_dock_fin() {
             pomodoro_window::sync_dock_collapsed_surface(app);
         }
     }
@@ -1369,5 +1369,51 @@ mod tests {
         assert_eq!(long_idle.skip_text, "跳过长休，切回专注");
         assert_eq!(long_idle.reset_text, "重置长休");
         assert!(!long_idle.reset_enabled);
+    }
+
+    #[test]
+    fn slim_dock_fin_applies_to_paused_and_all_idle_states_including_after_break_or_skip() {
+        let mut db = Database::in_memory().unwrap();
+        let mut now = noon();
+        let mut t = Timer::new(&db, now).unwrap();
+
+        // Fresh idle prefers the 10px slim fin
+        assert!(t.state.prefers_slim_dock_fin());
+
+        // Running focus uses the live countdown tab; pausing switches to the slim fin
+        t.apply(Action::Start(None), &mut db, now).unwrap();
+        assert!(!t.state.prefers_slim_dock_fin());
+        t.apply(Action::Pause { expected_generation: None }, &mut db, now).unwrap();
+        assert!(t.state.prefers_slim_dock_fin());
+        t.apply(Action::Resume { expected_generation: None }, &mut db, now).unwrap();
+        assert!(!t.state.prefers_slim_dock_fin());
+
+        // Grace and Flow keep the live tab
+        now = t.deadline;
+        t.advance(&db, now).unwrap();
+        assert_eq!(t.state.status, Status::Grace);
+        assert!(!t.state.prefers_slim_dock_fin());
+        now += TimeDelta::seconds(FLOW_GRACE_SECONDS);
+        t.advance(&db, now).unwrap();
+        assert_eq!(t.state.status, Status::Flow);
+        assert!(!t.state.prefers_slim_dock_fin());
+
+        // Finishing flow into an automatic break keeps the live tab; when the break ends
+        // naturally (ready = true, status = Idle), collapsing must still return to the slim fin.
+        t.apply(Action::FinishFlow { start_break: true, expected_generation: None }, &mut db, now).unwrap();
+        assert_eq!((t.state.phase, t.state.status), (Phase::Short, Status::Running));
+        assert!(!t.state.prefers_slim_dock_fin());
+        now = t.deadline;
+        t.advance(&db, now).unwrap();
+        assert_eq!((t.state.phase, t.state.status, t.state.ready), (Phase::Focus, Status::Idle, true));
+        assert!(t.state.prefers_slim_dock_fin());
+
+        // Skipping any phase leaves status = Idle (with ready = true) and still collapses to the slim fin
+        t.apply(Action::Skip { expected_generation: None }, &mut db, now).unwrap();
+        assert_eq!((t.state.phase, t.state.status, t.state.ready), (Phase::Short, Status::Idle, true));
+        assert!(t.state.prefers_slim_dock_fin());
+        t.apply(Action::Skip { expected_generation: None }, &mut db, now).unwrap();
+        assert_eq!((t.state.phase, t.state.status, t.state.ready), (Phase::Focus, Status::Idle, true));
+        assert!(t.state.prefers_slim_dock_fin());
     }
 }

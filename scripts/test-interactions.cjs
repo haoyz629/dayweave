@@ -256,6 +256,8 @@ function fixture(mode) {
         if (cmd==='open_pomodoro_window') win.visible=true;
         if (cmd==='set_pomodoro_window_mini') win.mini=args.mini;
         if (cmd==='set_pomodoro_dock_collapsed') win.dockCollapsed=args.collapsed;
+        const pStatus = state.pomodoro?.status ?? 'idle';
+        win.dockSlim = Boolean(win.dockedEdge) && Boolean(win.dockCollapsed) && (pStatus === 'idle' || pStatus === 'paused');
         return structuredClone(win);
       }
       case 'get_pomodoro_state': {
@@ -2408,7 +2410,9 @@ async function run() {
       await wait('audit.pomodoro.status==="running" && audit.pomodoro.phase==="short" && audit.pomodoro.todayFocusMinutes===28');
       const dock = async (edge,collapsed) => {
         await js(([edge,collapsed]) => {
-          Object.assign(audit.pomodoroWindow,{visible:true,mini:false,dockedEdge:edge,dockCollapsed:collapsed});
+          const pStatus = audit.pomodoro?.status ?? 'idle';
+          const dockSlim = Boolean(edge) && Boolean(collapsed) && (pStatus === 'idle' || pStatus === 'paused');
+          Object.assign(audit.pomodoroWindow,{visible:true,mini:false,dockedEdge:edge,dockCollapsed:collapsed,dockSlim});
           audit.emit('pomodoro-window-state-updated',structuredClone(audit.pomodoroWindow));
         },[edge,collapsed]);
         await rpc('Emulation.setDeviceMetricsOverride',{width:collapsed?124:356,height:collapsed?84:312,deviceScaleFactor:1,mobile:false});
@@ -2447,7 +2451,32 @@ async function run() {
         await click('[aria-label="收起到屏幕边缘"]');
         await wait('document.querySelector(".dw-pw-edge-tab") && !audit.pomodoro.settings.keepDockedVisible');
       }
-      log('POMODORO_VIEWS',{bothThemes:true,autoShortAndLong:true,manualStartOrSkip:true,tenSecondWarning:true,backgroundFlash:true,completionFlashes:2,mini:true,staleTickIgnored:true,reducedMotion:true,dockEdges:2});
+      // Regression: after a break completes naturally (ready=true, status=idle) or after Skip,
+      // collapsing the docked window must shrink to the 10px slim edge fin instead of getting stuck on the 118px side tab.
+      await dock('right',false);
+      await finish('short',++id,'focus',5);
+      await updateClock({phase:'focus',phaseId:id,status:'idle',ready:true,remainingSeconds:1500,totalSeconds:1500,todayCompletedCount:3});
+      await wait('document.querySelector(".dw-pw-status-strip")?.innerText.includes("休息已结束")');
+      await byText('.dw-pw-inflow-btn','稍后');
+      await wait('!document.querySelector(".dw-pw-status-strip")');
+      await rpc('Input.dispatchMouseEvent',{type:'mouseMoved',x:-40,y:-40});
+      await wait('document.querySelector(".dw-pw-dock-fin-btn.is-edge-right") && !document.querySelector(".dw-pw-edge-tab")');
+      await click('.dw-pw-dock-fin-btn.is-edge-right');
+      await wait('document.querySelector(".dw-pw-win")');
+      await dock('right',false);
+      await finish('short',++id,'focus',5);
+      await updateClock({phase:'focus',phaseId:id,status:'idle',ready:true,remainingSeconds:1500,totalSeconds:1500,todayCompletedCount:3});
+      await wait('document.querySelector(".dw-pw-status-strip")?.innerText.includes("休息已结束")');
+      await click('[aria-label="收起到屏幕边缘"]');
+      await wait('document.querySelector(".dw-pw-dock-fin-btn.is-edge-right") && !document.querySelector(".dw-pw-edge-tab")');
+      await click('.dw-pw-dock-fin-btn.is-edge-right');
+      await wait('document.querySelector(".dw-pw-win") && !document.querySelector(".dw-pw-status-strip")');
+      await dock('right',false);
+      await updateClock({phase:'focus',phaseId:++id,status:'idle',ready:true,remainingSeconds:1500,totalSeconds:1500,todayCompletedCount:3});
+      await rpc('Input.dispatchMouseEvent',{type:'mouseMoved',x:120,y:120});
+      await rpc('Input.dispatchMouseEvent',{type:'mouseMoved',x:-40,y:-40});
+      await wait('document.querySelector(".dw-pw-dock-fin-btn.is-edge-right") && !document.querySelector(".dw-pw-edge-tab")');
+      log('POMODORO_VIEWS',{bothThemes:true,autoShortAndLong:true,manualStartOrSkip:true,tenSecondWarning:true,backgroundFlash:true,completionFlashes:2,mini:true,staleTickIgnored:true,reducedMotion:true,dockEdges:2,idleSlimFinRegression:true});
     }
     if (mode === 'subtasks') {
       const openDrawer = async () => {

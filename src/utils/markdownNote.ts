@@ -1392,10 +1392,10 @@ export function filterCodeLanguages(query: string): CodeLanguageOption[] {
 }
 
 export function matchCodeFenceTrigger(textBeforeCaret: string): { token: string; query: string } | null {
-  const match = textBeforeCaret.match(/^(```([a-zA-Z0-9_+#-]*))$/);
+  const match = textBeforeCaret.match(/^(```([a-zA-Z0-9_+#\u4e00-\u9fff-]+))$/);
   if (!match) return null;
   return {
     token: match[1],
-    query: match[2] ?? "",
+    query: match[2],
   };
 }

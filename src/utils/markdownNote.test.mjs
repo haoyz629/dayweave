@@ -281,11 +281,12 @@ test("shouldTreatPasteAsMarkdown distinguishes plain/auto-linked HTML wrappers f
   );
 });
 
-test("matchCodeFenceTrigger detects triple-backtick language queries at line start", () => {
-  assert.deepEqual(matchCodeFenceTrigger("```"), { token: "```", query: "" });
+test("matchCodeFenceTrigger only triggers after typing a language query following triple backticks", () => {
+  assert.equal(matchCodeFenceTrigger("```"), null);
   assert.deepEqual(matchCodeFenceTrigger("```j"), { token: "```j", query: "j" });
   assert.deepEqual(matchCodeFenceTrigger("```mermaid"), { token: "```mermaid", query: "mermaid" });
   assert.deepEqual(matchCodeFenceTrigger("```c++"), { token: "```c++", query: "c++" });
+  assert.deepEqual(matchCodeFenceTrigger("```流程图"), { token: "```流程图", query: "流程图" });
   assert.equal(matchCodeFenceTrigger("``"), null);
   assert.equal(matchCodeFenceTrigger("prefix ```js"), null);
   assert.equal(matchCodeFenceTrigger("```js code"), null);

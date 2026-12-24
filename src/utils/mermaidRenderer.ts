@@ -203,6 +203,176 @@ export interface MermaidRenderOutput {
   svg: string;
 }
 
+export interface CssStyleDeclarationItem {
+  property: string;
+  value: string;
+  important: boolean;
+}
+
+/**
+ * Parse an inline CSS style attribute into individual declarations without
+ * splitting semicolons inside quoted strings or parenthesized expressions
+ * (such as font-family lists or CSS relative color syntax `color(from ...)`).
+ */
+export function parseCssDeclarations(styleText: string): CssStyleDeclarationItem[] {
+  const declarations: CssStyleDeclarationItem[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  let parenDepth = 0;
+
+  const flush = () => {
+    const trimmed = current.trim();
+    current = "";
+    if (!trimmed) return;
+    const colonIndex = trimmed.indexOf(":");
+    if (colonIndex <= 0) return;
+    const property = trimmed.slice(0, colonIndex).trim();
+    let value = trimmed.slice(colonIndex + 1).trim();
+    if (!property || !value) return;
+    let important = false;
+    if (/\s*!important$/i.test(value)) {
+      important = true;
+      value = value.replace(/\s*!important$/i, "").trim();
+    }
+    if (!value) return;
+    declarations.push({ property, value, important });
+  };
+
+  for (let i = 0; i < styleText.length; i += 1) {
+    const ch = styleText[i];
+    if (quote) {
+      current += ch;
+      if (ch === "\\" && i + 1 < styleText.length) {
+        current += styleText[i + 1];
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth += 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ")") {
+      if (parenDepth > 0) parenDepth -= 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ";" && parenDepth === 0) {
+      flush();
+      continue;
+    }
+    current += ch;
+  }
+  flush();
+  return declarations;
+}
+
+function suffixSvgIds(svgRoot: Element, idSuffix: string) {
+  const cleanSuffix = idSuffix.trim();
+  if (!cleanSuffix) return;
+  const idMap = new Map<string, string>();
+  const elements = [svgRoot, ...Array.from(svgRoot.querySelectorAll("*"))];
+
+  for (const el of elements) {
+    const id = el.getAttribute("id");
+    if (id) {
+      const nextId = `${id}-${cleanSuffix}`;
+      idMap.set(id, nextId);
+      el.setAttribute("id", nextId);
+    }
+  }
+  if (idMap.size === 0) return;
+
+  const rewriteUrlRefs = (raw: string) =>
+    raw.replace(/url\(\s*(['"]?)#([^)'"]+)\1\s*\)/g, (full, quoteChar: string, targetId: string) => {
+      const mapped = idMap.get(targetId);
+      return mapped ? `url(${quoteChar}#${mapped}${quoteChar})` : full;
+    });
+
+  for (const el of elements) {
+    if (el.tagName.toLowerCase() === "style" && el.textContent) {
+      let nextCss = el.textContent;
+      for (const [oldId, nextId] of idMap) {
+        const escaped = oldId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        nextCss = nextCss.replace(new RegExp(`#${escaped}(?![A-Za-z0-9_-])`, "g"), `#${nextId}`);
+      }
+      if (nextCss !== el.textContent) el.textContent = nextCss;
+      continue;
+    }
+    for (const attr of Array.from(el.attributes)) {
+      if (attr.name === "id") continue;
+      if ((attr.name === "href" || attr.name === "xlink:href") && attr.value.startsWith("#")) {
+        const mapped = idMap.get(attr.value.slice(1));
+        if (mapped) el.setAttribute(attr.name, `#${mapped}`);
+        continue;
+      }
+      if (attr.value.includes("url(")) {
+        const nextVal = rewriteUrlRefs(attr.value);
+        if (nextVal !== attr.value) el.setAttribute(attr.name, nextVal);
+      }
+    }
+  }
+}
+
+/**
+ * Mount a Mermaid-generated SVG into a container element while transferring
+ * inline `style="..."` attributes through CSSOM (`style.setProperty`).
+ * This avoids CSP `style-src` inline-attribute blocks when Tauri injects a
+ * nonce into `style-src` for static `<style>` tags in `index.html`.
+ */
+export function mountMermaidSvg(container: HTMLElement, svgMarkup: string, idSuffix?: string): boolean {
+  container.replaceChildren();
+  const trimmed = svgMarkup.trim();
+  if (!trimmed || typeof DOMParser === "undefined") return false;
+
+  const parsed = new DOMParser().parseFromString(trimmed, "image/svg+xml");
+  const root = parsed.documentElement;
+  if (!root || root.tagName.toLowerCase() !== "svg" || parsed.querySelector("parsererror")) {
+    return false;
+  }
+
+  if (idSuffix) {
+    suffixSvgIds(root, idSuffix);
+  }
+
+  // Strip raw `style` attributes before adopting into the live document so CSP
+  // never sees an inline style attribute during insertion, then hydrate via CSSOM.
+  const styledTargets: Array<{ el: Element; declarations: CssStyleDeclarationItem[] }> = [];
+  const allStyled = root.hasAttribute("style")
+    ? [root, ...Array.from(root.querySelectorAll("[style]"))]
+    : Array.from(root.querySelectorAll("[style]"));
+
+  for (const el of allStyled) {
+    const rawStyle = el.getAttribute("style") ?? "";
+    el.removeAttribute("style");
+    const declarations = parseCssDeclarations(rawStyle);
+    if (declarations.length > 0) {
+      styledTargets.push({ el, declarations });
+    }
+  }
+
+  const adopted = container.ownerDocument.adoptNode(root);
+  container.appendChild(adopted);
+
+  for (const { el, declarations } of styledTargets) {
+    const inlineStyle = (el as Element & Partial<ElementCSSInlineStyle>).style;
+    if (!inlineStyle) continue;
+    for (const { property, value, important } of declarations) {
+      inlineStyle.setProperty(property, value, important ? "important" : "");
+    }
+  }
+
+  return true;
+}
+
 export function renderMermaidDiagram(source: string): Promise<MermaidRenderOutput> {
   const code = source.trim();
   if (!code) {

@@ -1,9 +1,11 @@
 import {
+  type CSSProperties,
   type ReactNode,
   forwardRef,
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -19,7 +21,7 @@ import {
   type Editor,
   type NodeViewProps,
 } from "@tiptap/react";
-import { AllSelection, NodeSelection, Plugin, PluginKey, Selection, type EditorState } from "@tiptap/pm/state";
+import { AllSelection, NodeSelection, Plugin, PluginKey, Selection, TextSelection, type EditorState } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
 import CodeBlock from "@tiptap/extension-code-block";
@@ -43,6 +45,7 @@ import {
 import {
   formatMermaidError,
   getDocumentThemeSignature,
+  mountMermaidSvg,
   renderMermaidDiagram,
   subscribeDocumentThemeChange,
 } from "../utils/mermaidRenderer";
@@ -349,6 +352,318 @@ function getParagraphStyleCaption(blockKind: string | "mixed"): string {
   return "正文";
 }
 
+function MermaidSvgHost({
+  svg,
+  idSuffix,
+  className,
+  title,
+  style,
+  onDoubleClick,
+}: {
+  svg: string;
+  idSuffix?: string;
+  className?: string;
+  title?: string;
+  style?: CSSProperties;
+  onDoubleClick?: () => void;
+}) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+
+  useLayoutEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    mountMermaidSvg(host, svg, idSuffix);
+    return () => {
+      host.replaceChildren();
+    };
+  }, [svg, idSuffix]);
+
+  return <div ref={hostRef} className={className} title={title} style={style} onDoubleClick={onDoubleClick} />;
+}
+
+function CodeLanguagePicker({
+  value,
+  displayLabel,
+  portalTarget,
+  onChange,
+}: {
+  value: string;
+  displayLabel: string;
+  portalTarget: Element;
+  onChange: (nextLang: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [pos, setPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const scrollByKeyRef = useRef(false);
+
+  const options = useMemo<readonly CodeLanguageOption[]>(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      const hasCurrentPreset = CODE_LANGUAGE_OPTIONS.some((item) => item.value === value);
+      if (!hasCurrentPreset && value) {
+        return [
+          {
+            value,
+            label: displayLabel,
+            aliases: [value.toLowerCase()],
+            desc: "当前自定义语言",
+            icon: "</>",
+          },
+          ...CODE_LANGUAGE_OPTIONS,
+        ];
+      }
+      return CODE_LANGUAGE_OPTIONS;
+    }
+
+    const matched = filterCodeLanguages(trimmed);
+    const normalizedCustom = normalizeCodeLanguage(trimmed);
+    const hasExact = matched.some(
+      (item) =>
+        item.value === normalizedCustom ||
+        item.label.toLowerCase() === trimmed.toLowerCase(),
+    );
+    if (hasExact || !normalizedCustom) return matched;
+    return [
+      ...matched,
+      {
+        value: normalizedCustom,
+        label: trimmed,
+        aliases: [trimmed.toLowerCase()],
+        desc: "使用自定义语言",
+        icon: "</>",
+      },
+    ];
+  }, [query, value, displayLabel]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    function updatePos() {
+      const trigger = triggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const panelW = 224;
+      const panelH = 304;
+      const pad = 10;
+      const spaceBelow = window.innerHeight - rect.bottom - pad;
+      const top =
+        spaceBelow >= 210 ? rect.bottom + 5 : Math.max(pad, rect.top - Math.min(panelH, 290) - 5);
+      const left = Math.max(pad, Math.min(rect.left, window.innerWidth - panelW - pad));
+      setPos({ top: Math.round(top), left: Math.round(left) });
+    }
+    updatePos();
+    window.addEventListener("resize", updatePos);
+    window.addEventListener("scroll", updatePos, true);
+    return () => {
+      window.removeEventListener("resize", updatePos);
+      window.removeEventListener("scroll", updatePos, true);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    setQuery("");
+    const initialIdx = Math.max(
+      0,
+      CODE_LANGUAGE_OPTIONS.findIndex((item) => item.value === value),
+    );
+    const hasCurrentPreset = CODE_LANGUAGE_OPTIONS.some((item) => item.value === value);
+    scrollByKeyRef.current = true;
+    setActiveIdx(!hasCurrentPreset && value ? 0 : initialIdx);
+    window.requestAnimationFrame(() => searchInputRef.current?.focus());
+
+    function onPointerDown(e: PointerEvent) {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (triggerRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+      setOpen(false);
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    }
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open, value]);
+
+  useEffect(() => {
+    if (!open || !scrollByKeyRef.current) return;
+    scrollMenuOptionIntoView(listRef.current, activeIdx);
+  }, [open, activeIdx]);
+
+  const selectLanguage = (nextLang: string) => {
+    onChange(nextLang);
+    setOpen(false);
+  };
+
+  return (
+    <div className="dw-rt-code-lang-picker">
+      <button
+        ref={triggerRef}
+        type="button"
+        className={`dw-rt-code-lang-btn${open ? " is-open" : ""}`}
+        aria-label="代码块语言"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="dw-rt-code-lang-btn-label">{displayLabel}</span>
+        <svg
+          className="dw-rt-code-lang-chevron"
+          width="11"
+          height="11"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          aria-hidden="true"
+        >
+          <path strokeLinecap="round" strokeLinejoin="round" d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+
+      {open &&
+        createPortal(
+          <div
+            ref={panelRef}
+            className="dw-rt-code-lang-pop"
+            role="dialog"
+            aria-label="选择代码块语言"
+            style={{ top: `${pos.top}px`, left: `${pos.left}px` }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div className="dw-rt-code-lang-search">
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                aria-hidden="true"
+              >
+                <circle cx="11" cy="11" r="7" />
+                <path d="M20 20l-3.5-3.5" strokeLinecap="round" />
+              </svg>
+              <input
+                ref={searchInputRef}
+                type="text"
+                className="dw-rt-code-lang-search-input"
+                value={query}
+                maxLength={32}
+                placeholder="搜索语言…"
+                aria-label="搜索代码块语言"
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  scrollByKeyRef.current = true;
+                  setActiveIdx(0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowDown" && options.length > 0) {
+                    e.preventDefault();
+                    scrollByKeyRef.current = true;
+                    setActiveIdx((i) => (i + 1) % options.length);
+                  } else if (e.key === "ArrowUp" && options.length > 0) {
+                    e.preventDefault();
+                    scrollByKeyRef.current = true;
+                    setActiveIdx((i) => (i - 1 + options.length) % options.length);
+                  } else if (e.key === "Enter") {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    e.preventDefault();
+                    const picked = options[Math.min(activeIdx, options.length - 1)];
+                    if (picked) selectLanguage(picked.value);
+                  }
+                }}
+              />
+              {query && (
+                <button
+                  type="button"
+                  className="dw-rt-code-lang-search-clear"
+                  aria-label="清空搜索"
+                  onClick={() => {
+                    setQuery("");
+                    scrollByKeyRef.current = true;
+                    setActiveIdx(0);
+                    searchInputRef.current?.focus();
+                  }}
+                >
+                  ×
+                </button>
+              )}
+            </div>
+
+            <div
+              ref={listRef}
+              className="dw-rt-code-lang-list win-scroll"
+              role="listbox"
+              aria-label="代码块语言列表"
+            >
+              {options.length === 0 ? (
+                <div className="dw-rt-code-lang-empty">没有匹配的语言</div>
+              ) : (
+                options.map((item, idx) => {
+                  const isSelected = item.value === value;
+                  const isActive = idx === activeIdx;
+                  return (
+                    <button
+                      key={item.value || "plain"}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      className={`dw-rt-code-lang-opt${isSelected ? " is-selected" : ""}${
+                        isActive ? " is-active" : ""
+                      }`}
+                      onMouseEnter={() => {
+                        scrollByKeyRef.current = false;
+                        setActiveIdx(idx);
+                      }}
+                      onClick={() => selectLanguage(item.value)}
+                    >
+                      <span className="dw-rt-code-lang-opt-main">
+                        <span className="dw-rt-code-lang-icon">{item.icon}</span>
+                        <span className="dw-rt-code-lang-name">{item.label}</span>
+                      </span>
+                      {isSelected && (
+                        <svg
+                          className="dw-rt-code-lang-check"
+                          width="13"
+                          height="13"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.4"
+                          aria-hidden="true"
+                        >
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                        </svg>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>,
+          portalTarget,
+        )}
+    </div>
+  );
+}
+
 function CodeBlockNodeView({ editor, node, updateAttributes, getPos }: NodeViewProps) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
@@ -492,19 +807,12 @@ function CodeBlockNodeView({ editor, node, updateAttributes, getPos }: NodeViewP
     >
       <div className="dw-rt-codeblock-head" contentEditable={false}>
         {isEditable ? (
-          <select
-            className="dw-rt-code-lang"
-            aria-label="代码块语言"
+          <CodeLanguagePicker
             value={selectValue}
-            onChange={(e) => updateAttributes({ language: e.target.value })}
-          >
-            {CODE_LANGUAGE_OPTIONS.map((item) => (
-              <option key={item.value || "plain"} value={item.value}>
-                {item.label}
-              </option>
-            ))}
-            {!hasPreset && selectValue && <option value={selectValue}>{selectValue}</option>}
-          </select>
+            displayLabel={displayLabel}
+            portalTarget={portalTarget}
+            onChange={(nextLang) => updateAttributes({ language: nextLang })}
+          />
         ) : (
           <span className="dw-rt-code-lang-readonly">{displayLabel}</span>
         )}
@@ -582,7 +890,8 @@ function CodeBlockNodeView({ editor, node, updateAttributes, getPos }: NodeViewP
           ) : rendering && !svg ? (
             <div className="dw-rt-mermaid-loading">正在渲染 Mermaid 图表…</div>
           ) : (
-            <div
+            <MermaidSvgHost
+              svg={svg}
               className="dw-rt-mermaid-svg win-scroll"
               title="双击放大查看全图"
               onDoubleClick={() => {
@@ -590,7 +899,6 @@ function CodeBlockNodeView({ editor, node, updateAttributes, getPos }: NodeViewP
                 setZoomScale(1);
                 setZoomOpen(true);
               }}
-              dangerouslySetInnerHTML={{ __html: svg }}
             />
           )}
         </div>
@@ -668,10 +976,11 @@ function CodeBlockNodeView({ editor, node, updateAttributes, getPos }: NodeViewP
                   setZoomScale((s) => Math.max(0.5, Math.min(3, Math.round((s + delta) * 100) / 100)));
                 }}
               >
-                <div
+                <MermaidSvgHost
+                  svg={svg}
+                  idSuffix="zoom"
                   className="dw-rt-mermaid-zoom-canvas"
                   style={{ zoom: zoomScale }}
-                  dangerouslySetInnerHTML={{ __html: svg }}
                 />
               </div>
             </div>
@@ -680,6 +989,34 @@ function CodeBlockNodeView({ editor, node, updateAttributes, getPos }: NodeViewP
         )}
     </NodeViewWrapper>
   );
+}
+
+function selectCodeBlockContent(editor: Editor): boolean {
+  const { state, view } = editor;
+  const { selection } = state;
+  if (selection instanceof AllSelection || selection instanceof NodeSelection) {
+    return false;
+  }
+  const { $from, $to } = selection;
+  if (
+    $from.parent.type.name !== "codeBlock" ||
+    $to.parent.type.name !== "codeBlock" ||
+    !$from.sameParent($to)
+  ) {
+    return false;
+  }
+  const blockPos = $from.before();
+  const domNode = view.nodeDOM(blockPos);
+  if (domNode instanceof HTMLElement && domNode.querySelector("pre.dw-rt-mermaid-code-hidden")) {
+    return false;
+  }
+  const start = $from.start();
+  const end = $from.end();
+  if (selection.from === start && selection.to === end) {
+    return true;
+  }
+  view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, start, end)));
+  return true;
 }
 
 const EnhancedCodeBlock = CodeBlock.extend({
@@ -694,6 +1031,7 @@ const EnhancedCodeBlock = CodeBlock.extend({
         this.editor.commands.insertContent("  ");
         return true;
       },
+      "Mod-a": () => selectCodeBlockContent(this.editor),
     };
   },
 });
@@ -1133,6 +1471,36 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
             }
           }
 
+          // Bare ``` + Enter creates a plain code block smoothly (without popup)
+          if (
+            !currentFence &&
+            !currentSlash &&
+            event.key === "Enter" &&
+            !event.shiftKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            !event.isComposing &&
+            editor
+          ) {
+            const { selection } = editor.state;
+            if (
+              selection.empty &&
+              selection.$from.parent.type.name === "paragraph" &&
+              selection.$from.parent.textContent === "```" &&
+              selection.$from.parentOffset === 3
+            ) {
+              event.preventDefault();
+              editor
+                .chain()
+                .focus()
+                .deleteRange({ from: selection.from - 3, to: selection.from })
+                .setCodeBlock({ language: "" })
+                .run();
+              return true;
+            }
+          }
+
           // Mod+K opens link editing in bubble or link popover
           if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
             event.preventDefault();
@@ -1271,6 +1639,36 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
       setBubble(null);
       setLinkPopover(null);
     }, [editor, noteId, value]);
+
+    // Scope Ctrl/Cmd+A to the active code block in read-only mode as well
+    useEffect(() => {
+      if (!readOnly) return;
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+        if (e.key.toLowerCase() !== "a") return;
+        const shell = wrapperRef.current;
+        if (!shell) return;
+        const sel = window.getSelection();
+        if (!sel || sel.rangeCount === 0) return;
+        const findCodePre = (node: Node | null): HTMLElement | null => {
+          const el = node instanceof Element ? node : node?.parentElement ?? null;
+          const pre = el?.closest(".dw-rt-codeblock pre:not(.dw-rt-mermaid-code-hidden)") as HTMLElement | null;
+          return pre && shell.contains(pre) ? pre : null;
+        };
+        const anchorPre = findCodePre(sel.anchorNode);
+        const focusPre = findCodePre(sel.focusNode);
+        if (!anchorPre || anchorPre !== focusPre) return;
+        const codeEl = anchorPre.querySelector("code") ?? anchorPre;
+        const range = document.createRange();
+        range.selectNodeContents(codeEl);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        e.preventDefault();
+        e.stopPropagation();
+      };
+      document.addEventListener("keydown", onKeyDown, true);
+      return () => document.removeEventListener("keydown", onKeyDown, true);
+    }, [readOnly]);
 
     // Dismiss floating popovers when clicking outside
     useEffect(() => {

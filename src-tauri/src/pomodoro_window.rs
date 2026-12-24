@@ -24,8 +24,16 @@ pub const EXPANDED_WIDTH: f64 = 368.0;
 pub const EXPANDED_DEFAULT_HEIGHT: f64 = 312.0;
 const EXPANDED_MIN_HEIGHT: f64 = 300.0;
 const EXPANDED_MAX_HEIGHT: f64 = 520.0;
-const DOCK_WIDTH: f64 = 132.0;
-const DOCK_HEIGHT: f64 = 112.0;
+// Side-docked running card: 118x52px + 12px transparent margin on non-docked sides.
+const DOCK_SIDE_WIDTH: f64 = 130.0;
+const DOCK_SIDE_HEIGHT: f64 = 76.0;
+// Top-docked running slim bar: 214x36px + 12px left/right/bottom transparent margin.
+const DOCK_TOP_WIDTH: f64 = 238.0;
+const DOCK_TOP_HEIGHT: f64 = 48.0;
+// Paused / idle full-collapse edge fin: 10px flush against screen edge with zero outer margin.
+const DOCK_FIN_THICKNESS: f64 = 10.0;
+const DOCK_FIN_SIDE_HEIGHT: f64 = 84.0;
+const DOCK_FIN_TOP_WIDTH: f64 = 108.0;
 const DOCK_SNAP: f64 = 16.0;
 const DOCK_RELEASE: f64 = 40.0;
 
@@ -51,6 +59,7 @@ pub struct PomodoroWindowStateDto {
     pub mini: bool,
     pub docked_edge: Option<DockEdge>,
     pub dock_collapsed: bool,
+    pub dock_slim: bool,
     pub always_on_top: bool,
     pub avoid_sidebar: bool,
     pub dodging: bool,
@@ -64,14 +73,21 @@ pub struct PomodoroWindowStateDto {
 pub enum DockEdge {
     Left,
     Right,
+    Top,
 }
 
 // Store a point on the chosen monitor, independent of the expanded card's size
 // and any temporary displacement caused by the task sidebar.
+// Extra fields carry `#[serde(default)]` for backward compatibility with saved Left/Right JSON.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct DockPosition {
     edge: DockEdge,
     x: i32,
+    #[serde(default)]
+    y: i32,
+    #[serde(default)]
+    center_x: i32,
+    #[serde(default)]
     center_y: i32,
 }
 
@@ -296,13 +312,47 @@ fn current_mini_height(app: &AppHandle) -> f64 {
         .unwrap_or(MINI_HEIGHT)
 }
 
-fn logical_size_for_mode(app: &AppHandle, mini: bool) -> (f64, f64) {
-    if current_dock(app).is_some() {
-        if dock_collapsed(app) {
-            (DOCK_WIDTH, DOCK_HEIGHT)
+fn prefers_slim_dock_fin(app: &AppHandle) -> bool {
+    app.try_state::<PomodoroRuntime>()
+        .is_some_and(|rt| rt.prefers_slim_dock_fin())
+}
+
+fn is_dock_slim_active(app: &AppHandle) -> bool {
+    current_dock(app).is_some() && dock_collapsed(app) && prefers_slim_dock_fin(app)
+}
+
+fn logical_size_for_dock(edge: DockEdge, collapsed: bool, slim_fin: bool, expanded_height: f64) -> (f64, f64) {
+    if collapsed {
+        if slim_fin {
+            match edge {
+                DockEdge::Left | DockEdge::Right => (DOCK_FIN_THICKNESS, DOCK_FIN_SIDE_HEIGHT),
+                DockEdge::Top => (DOCK_FIN_TOP_WIDTH, DOCK_FIN_THICKNESS),
+            }
         } else {
-            (EXPANDED_WIDTH - WINDOW_OUTER_PAD / 2.0, current_expanded_height(app))
+            match edge {
+                DockEdge::Left | DockEdge::Right => (DOCK_SIDE_WIDTH, DOCK_SIDE_HEIGHT),
+                DockEdge::Top => (DOCK_TOP_WIDTH, DOCK_TOP_HEIGHT),
+            }
         }
+    } else {
+        match edge {
+            DockEdge::Left | DockEdge::Right => (EXPANDED_WIDTH - WINDOW_OUTER_PAD / 2.0, expanded_height),
+            DockEdge::Top => (
+                EXPANDED_WIDTH,
+                (expanded_height - WINDOW_OUTER_PAD / 2.0).max(EXPANDED_MIN_HEIGHT - WINDOW_OUTER_PAD / 2.0),
+            ),
+        }
+    }
+}
+
+fn logical_size_for_mode(app: &AppHandle, mini: bool) -> (f64, f64) {
+    if let Some(dock) = current_dock(app) {
+        logical_size_for_dock(
+            dock.edge,
+            dock_collapsed(app),
+            prefers_slim_dock_fin(app),
+            current_expanded_height(app),
+        )
     } else if mini {
         (current_mini_width(app), current_mini_height(app))
     } else {
@@ -319,11 +369,14 @@ pub fn read_state(app: &AppHandle) -> PomodoroWindowStateDto {
     let dodging = app
         .try_state::<PomodoroWindowRuntime>()
         .is_some_and(|rt| rt.dodging.load(Ordering::Relaxed));
+    let dock_collapsed = dock_collapsed(app);
+    let dock_slim = is_dock_slim_active(app);
     PomodoroWindowStateDto {
         visible,
         mini: read_mini(app),
         docked_edge: current_dock(app).map(|d| d.edge),
-        dock_collapsed: dock_collapsed(app),
+        dock_collapsed,
+        dock_slim,
         always_on_top,
         avoid_sidebar,
         dodging,
@@ -340,26 +393,58 @@ fn emit_state(app: &AppHandle) {
 
 fn dock_edge_at(
     x: i32,
+    y: i32,
     width: i32,
     work: (i32, i32, i32, i32),
     scale: f64,
     previous: Option<DockEdge>,
 ) -> Option<DockEdge> {
-    let left = x - work.0;
-    let right = work.2 - (x + width);
-    let edge = if left < right { DockEdge::Left } else { DockEdge::Right };
-    let threshold = if previous == Some(edge) { DOCK_RELEASE } else { DOCK_SNAP };
-    (left.min(right) <= (threshold * scale).round() as i32).then_some(edge)
+    let candidates = [
+        (DockEdge::Left, x - work.0),
+        (DockEdge::Right, work.2 - (x + width)),
+        (DockEdge::Top, y - work.1),
+    ];
+    let mut best: Option<(DockEdge, i32)> = None;
+    for (edge, dist) in candidates {
+        let threshold = if previous == Some(edge) { DOCK_RELEASE } else { DOCK_SNAP };
+        if dist <= (threshold * scale).round() as i32 {
+            let better = match best {
+                None => true,
+                Some((best_edge, best_dist)) => {
+                    dist < best_dist || (dist == best_dist && previous == Some(edge) && previous != Some(best_edge))
+                }
+            };
+            if better {
+                best = Some((edge, dist));
+            }
+        }
+    }
+    best.map(|(edge, _)| edge)
 }
 
 impl DockPosition {
+    fn probe_point(self) -> (i32, i32) {
+        match self.edge {
+            DockEdge::Left | DockEdge::Right => (self.x, self.center_y),
+            DockEdge::Top => (self.center_x, self.y),
+        }
+    }
+
     fn origin(self, w: i32, h: i32, work: (i32, i32, i32, i32)) -> (i32, i32) {
-        let x = match self.edge {
-            DockEdge::Left => work.0,
-            DockEdge::Right => (work.2 - w).max(work.0),
-        };
-        let y = (self.center_y - h / 2).clamp(work.1, (work.3 - h).max(work.1));
-        (x, y)
+        match self.edge {
+            DockEdge::Left => {
+                let y = (self.center_y - h / 2).clamp(work.1, (work.3 - h).max(work.1));
+                (work.0, y)
+            }
+            DockEdge::Right => {
+                let y = (self.center_y - h / 2).clamp(work.1, (work.3 - h).max(work.1));
+                ((work.2 - w).max(work.0), y)
+            }
+            DockEdge::Top => {
+                let x = (self.center_x - w / 2).clamp(work.0, (work.2 - w).max(work.0));
+                (x, work.1)
+            }
+        }
     }
 }
 
@@ -542,7 +627,10 @@ fn ensure_window(app: &AppHandle) -> Result<WebviewWindow, String> {
 
     let dock = read_setting(app, KEY_DOCK)
         .and_then(|value| serde_json::from_str::<DockPosition>(&value).ok())
-        .filter(|d| floating_window::win_is_point_on_any_monitor(d.x, d.center_y));
+        .filter(|d| {
+            let (px, py) = d.probe_point();
+            floating_window::win_is_point_on_any_monitor(px, py)
+        });
     if let Ok(mut saved) = rt.dock.lock() {
         *saved = dock;
     }
@@ -577,7 +665,8 @@ fn ensure_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
 
     if let Some(dock) = dock {
-        let work = floating_window::win_monitor_work_rect(dock.x, dock.center_y);
+        let (px, py) = dock.probe_point();
+        let work = floating_window::win_monitor_work_rect(px, py);
         let scale = window.scale_factor().unwrap_or(1.0);
         let (x, y) = dock.origin((w_log * scale).round() as i32, (h_log * scale).round() as i32, work);
         let _ = window.set_position(PhysicalPosition::new(x, y));
@@ -651,8 +740,10 @@ pub fn open_window(app: &AppHandle, expand_if_mini: bool) -> Result<PomodoroWind
     if let Some(rt) = app.try_state::<PomodoroWindowRuntime>() {
         // Explicit open/reveal should always present an actionable card instead of staying hidden in an edge tab.
         if current_dock(app).is_some() {
-            let valid = current_dock(app)
-                .is_some_and(|d| floating_window::win_is_point_on_any_monitor(d.x, d.center_y));
+            let valid = current_dock(app).is_some_and(|d| {
+                let (px, py) = d.probe_point();
+                floating_window::win_is_point_on_any_monitor(px, py)
+            });
             if !valid {
                 if let Ok(mut guard) = rt.dock.lock() {
                     *guard = None;
@@ -1065,6 +1156,19 @@ pub fn sync_sidebar_avoidance(app: &AppHandle) {
     sync_sidebar_avoidance_internal(app, true);
 }
 
+/// Sync the collapsed docked window's native size and state when timer status toggles between
+/// paused/idle (10px edge fin) and active countdown (compact side tab or slim top bar).
+pub fn sync_dock_collapsed_surface(app: &AppHandle) {
+    let Some(rt) = app.try_state::<PomodoroWindowRuntime>() else {
+        return;
+    };
+    if current_dock(app).is_none() || !dock_collapsed(app) || rt.drag_active.load(Ordering::SeqCst) {
+        return;
+    }
+    sync_sidebar_avoidance_internal(app, false);
+    emit_state(app);
+}
+
 fn set_dock_collapsed(app: &AppHandle, collapsed: bool) -> Result<PomodoroWindowStateDto, String> {
     let rt = app.state::<PomodoroWindowRuntime>();
     if current_dock(app).is_some() && !rt.drag_active.load(Ordering::SeqCst)
@@ -1095,7 +1199,8 @@ fn sync_sidebar_avoidance_internal(app: &AppHandle, animate: bool) {
 
     let dock = current_dock(app);
     let ((anchor_x, anchor_y), work_rect) = if let Some(dock) = dock {
-        let work = floating_window::win_monitor_work_rect(dock.x, dock.center_y);
+        let (px, py) = dock.probe_point();
+        let work = floating_window::win_monitor_work_rect(px, py);
         (dock.origin(w_phys, h_phys, work), work)
     } else {
         let Some((x, y)) = current_anchor_position(app)
@@ -1173,18 +1278,31 @@ fn docked_drag_position(
     start_y: i32,
     dx: i32,
     dy: i32,
+    win_w: i32,
     win_h: i32,
     dock_edge: DockEdge,
     same_monitor: bool,
     work: (i32, i32, i32, i32),
     release: i32,
 ) -> (i32, i32) {
-    let inward = if dock_edge == DockEdge::Left { dx } else { -dx };
-    if inward <= release && same_monitor {
-        let clamped_y = (start_y + dy).clamp(work.1, (work.3 - win_h).max(work.1));
-        (start_x, clamped_y)
-    } else {
-        (start_x + dx, start_y + dy)
+    match dock_edge {
+        DockEdge::Left | DockEdge::Right => {
+            let inward = if dock_edge == DockEdge::Left { dx } else { -dx };
+            if inward <= release && same_monitor {
+                let clamped_y = (start_y + dy).clamp(work.1, (work.3 - win_h).max(work.1));
+                (start_x, clamped_y)
+            } else {
+                (start_x + dx, start_y + dy)
+            }
+        }
+        DockEdge::Top => {
+            if dy <= release && same_monitor {
+                let clamped_x = (start_x + dx).clamp(work.0, (work.2 - win_w).max(work.0));
+                (clamped_x, start_y)
+            } else {
+                (start_x + dx, start_y + dy)
+            }
+        }
     }
 }
 
@@ -1205,17 +1323,23 @@ pub fn update_drag(app: &AppHandle) -> Result<(), String> {
     let (next_x, next_y) = if let Some(dock) = current_dock(app) {
         let scale = win.scale_factor().unwrap_or(1.0);
         let release = (DOCK_RELEASE * scale).round() as i32;
-        let dock_work = floating_window::win_monitor_work_rect(dock.x, dock.center_y);
+        let (px, py) = dock.probe_point();
+        let dock_work = floating_window::win_monitor_work_rect(px, py);
         let same_monitor = floating_window::win_monitor_work_rect(cx, cy) == dock_work;
-        let win_h = win
+        let (fallback_w, fallback_h) = match dock.edge {
+            DockEdge::Top => (DOCK_TOP_WIDTH, DOCK_TOP_HEIGHT),
+            DockEdge::Left | DockEdge::Right => (DOCK_SIDE_WIDTH, DOCK_SIDE_HEIGHT),
+        };
+        let (win_w, win_h) = win
             .outer_size()
-            .map(|s| s.height as i32)
-            .unwrap_or_else(|_| (DOCK_HEIGHT * scale).round() as i32);
+            .map(|s| (s.width as i32, s.height as i32))
+            .unwrap_or_else(|_| ((fallback_w * scale).round() as i32, (fallback_h * scale).round() as i32));
         docked_drag_position(
             session.start_win_x,
             session.start_win_y,
             dx,
             dy,
+            win_w,
             win_h,
             dock.edge,
             same_monitor,
@@ -1251,11 +1375,16 @@ pub fn end_drag(app: &AppHandle) -> Result<(), String> {
     let work = floating_window::win_monitor_work_rect(cx, cy);
     let (x, y) = (s.start_win_x + dx, s.start_win_y + dy);
     let previous = current_dock(app);
-    let mut edge = dock_edge_at(x, w, work, scale, previous.map(|d| d.edge));
+    let mut edge = dock_edge_at(x, y, w, work, scale, previous.map(|d| d.edge));
     if let Some(old) = previous {
-        // Dragging vertically while temporarily avoiding the sidebar stays docked.
-        if dx.abs() <= (DOCK_RELEASE * scale).round() as i32
-            && work == floating_window::win_monitor_work_rect(old.x, old.center_y)
+        // Dragging along the docked edge (or vertically while temporarily avoiding the sidebar) stays docked.
+        let orthogonal_delta = match old.edge {
+            DockEdge::Left | DockEdge::Right => dx.abs(),
+            DockEdge::Top => dy.abs(),
+        };
+        let (px, py) = old.probe_point();
+        if orthogonal_delta <= (DOCK_RELEASE * scale).round() as i32
+            && work == floating_window::win_monitor_work_rect(px, py)
         {
             edge = Some(old.edge);
         }
@@ -1263,11 +1392,28 @@ pub fn end_drag(app: &AppHandle) -> Result<(), String> {
 
     let compact = dock_collapsed(app) || read_mini(app);
     if let Some(edge) = edge {
-        let half = (DOCK_HEIGHT * scale / 2.0).round() as i32;
-        let dock = DockPosition {
-            edge,
-            x: if edge == DockEdge::Left { work.0 } else { work.2 - 1 },
-            center_y: (y + h / 2).clamp(work.1 + half, (work.3 - half).max(work.1 + half)),
+        let dock = match edge {
+            DockEdge::Left | DockEdge::Right => {
+                let half = (DOCK_SIDE_HEIGHT * scale / 2.0).round() as i32;
+                let anchor_x = if edge == DockEdge::Left { work.0 } else { work.2 - 1 };
+                DockPosition {
+                    edge,
+                    x: anchor_x,
+                    y: work.1,
+                    center_x: anchor_x,
+                    center_y: (y + h / 2).clamp(work.1 + half, (work.3 - half).max(work.1 + half)),
+                }
+            }
+            DockEdge::Top => {
+                let half = (DOCK_TOP_WIDTH * scale / 2.0).round() as i32;
+                DockPosition {
+                    edge,
+                    x: work.0,
+                    y: work.1,
+                    center_x: (x + w / 2).clamp(work.0 + half, (work.2 - half).max(work.0 + half)),
+                    center_y: work.1,
+                }
+            }
         };
         write_setting(app, KEY_DOCK, &serde_json::to_string(&dock).map_err(|e| e.to_string())?)?;
         *rt.dock.lock().map_err(|_| "番茄贴边位置不可用")? = Some(dock);
@@ -1282,7 +1428,11 @@ pub fn end_drag(app: &AppHandle) -> Result<(), String> {
         }
         let (width, height) = logical_size_for_mode(app, compact);
         let (nw, nh) = ((width * scale).round() as i32, (height * scale).round() as i32);
-        let left = if previous.is_some_and(|d| d.edge == DockEdge::Right) { x + w - nw } else { x };
+        let left = match previous.map(|d| d.edge) {
+            Some(DockEdge::Right) => x + w - nw,
+            Some(DockEdge::Top) => x + (w - nw) / 2,
+            _ => x,
+        };
         let ax = left.clamp(work.0, (work.2 - nw).max(work.0));
         let ay = y.clamp(work.1, (work.3 - nh).max(work.1));
         save_anchor_position(app, ax, ay);
@@ -1402,50 +1552,100 @@ mod tests {
     use super::*;
 
     #[test]
-    fn snap_has_a_larger_release_threshold_and_supports_negative_monitor_origins() {
+    fn snap_has_a_larger_release_threshold_and_supports_top_and_negative_monitor_origins() {
         let work = (-1920, 40, 0, 1080);
-        assert_eq!(dock_edge_at(-1900, 400, work, 1.5, None), Some(DockEdge::Left));
-        assert_eq!(dock_edge_at(-425, 400, work, 1.5, None), None);
-        assert_eq!(dock_edge_at(-425, 400, work, 1.5, Some(DockEdge::Right)), Some(DockEdge::Right));
-        assert_eq!(dock_edge_at(-461, 400, work, 1.5, Some(DockEdge::Right)), None);
-        assert_eq!(dock_edge_at(-1930, 400, work, 1.5, Some(DockEdge::Right)), Some(DockEdge::Left));
+        assert_eq!(dock_edge_at(-1900, 300, 400, work, 1.5, None), Some(DockEdge::Left));
+        assert_eq!(dock_edge_at(-425, 300, 400, work, 1.5, None), None);
+        assert_eq!(dock_edge_at(-425, 300, 400, work, 1.5, Some(DockEdge::Right)), Some(DockEdge::Right));
+        assert_eq!(dock_edge_at(-461, 300, 400, work, 1.5, Some(DockEdge::Right)), None);
+        assert_eq!(dock_edge_at(-1930, 300, 400, work, 1.5, Some(DockEdge::Right)), Some(DockEdge::Left));
+        // Top edge snap and release hysteresis
+        assert_eq!(dock_edge_at(-900, 56, 368, work, 1.5, None), Some(DockEdge::Top));
+        assert_eq!(dock_edge_at(-900, 90, 368, work, 1.5, None), None);
+        assert_eq!(dock_edge_at(-900, 90, 368, work, 1.5, Some(DockEdge::Top)), Some(DockEdge::Top));
+        assert_eq!(dock_edge_at(-900, 105, 368, work, 1.5, Some(DockEdge::Top)), None);
     }
 
     #[test]
     fn dock_expansion_preserves_center_and_anchor_near_the_taskbar() {
         let work = (20, 50, 1920, 1040);
-        let mut dock = DockPosition { edge: DockEdge::Right, x: 1919, center_y: 500 };
-        assert_eq!(dock.origin(124, 84, work), (1796, 458));
+        let mut dock = DockPosition { edge: DockEdge::Right, x: 1919, y: 50, center_x: 1919, center_y: 500 };
+        assert_eq!(dock.origin(130, 76, work), (1790, 462));
+        assert_eq!(dock.origin(10, 84, work), (1910, 458));
         assert_eq!(dock.origin(356, 312, work), (1564, 344));
         dock.center_y = 990;
         assert_eq!(dock.origin(356, 452, work), (1564, 588));
-        assert_eq!(dock.origin(124, 84, work), (1796, 948));
+        assert_eq!(dock.origin(130, 76, work), (1790, 952));
         dock.edge = DockEdge::Left;
         dock.center_y = 96;
         assert_eq!(dock.origin(356, 312, work), (20, 50));
-        assert_eq!(dock.origin(124, 84, work), (20, 54));
+        assert_eq!(dock.origin(10, 84, work), (20, 54));
+        // Top dock preserves center_x and clamps inside monitor horizontal work bounds
+        let mut top = DockPosition { edge: DockEdge::Top, x: 20, y: 50, center_x: 960, center_y: 50 };
+        assert_eq!(top.origin(238, 48, work), (841, 50));
+        assert_eq!(top.origin(108, 10, work), (906, 50));
+        assert_eq!(top.origin(368, 300, work), (776, 50));
+        top.center_x = 1880;
+        assert_eq!(top.origin(368, 300, work), (1552, 50));
     }
 
     #[test]
-    fn docked_drag_clamps_vertical_slide_and_releases_inward() {
+    fn legacy_dock_position_json_deserializes_with_defaults() {
+        let legacy: DockPosition = serde_json::from_str(r#"{"edge":"right","x":1919,"center_y":500}"#).unwrap();
+        assert_eq!(legacy.edge, DockEdge::Right);
+        assert_eq!(legacy.probe_point(), (1919, 500));
+        assert_eq!(legacy.origin(10, 84, (0, 0, 1920, 1040)), (1910, 458));
+    }
+
+    #[test]
+    fn logical_size_for_dock_switches_between_fin_running_tab_and_expanded() {
+        assert_eq!(logical_size_for_dock(DockEdge::Right, true, true, 312.0), (10.0, 84.0));
+        assert_eq!(logical_size_for_dock(DockEdge::Left, true, true, 312.0), (10.0, 84.0));
+        assert_eq!(logical_size_for_dock(DockEdge::Top, true, true, 312.0), (108.0, 10.0));
+        assert_eq!(logical_size_for_dock(DockEdge::Right, true, false, 312.0), (130.0, 76.0));
+        assert_eq!(logical_size_for_dock(DockEdge::Top, true, false, 312.0), (238.0, 48.0));
+        assert_eq!(logical_size_for_dock(DockEdge::Right, false, true, 340.0), (356.0, 340.0));
+        assert_eq!(logical_size_for_dock(DockEdge::Top, false, true, 340.0), (368.0, 328.0));
+    }
+
+    #[test]
+    fn docked_drag_clamps_axis_slide_and_releases_inward() {
         let work = (0, 0, 1920, 1040);
         // Right edge slide stays pinned horizontally and clamps vertical bounds to work area
         assert_eq!(
-            docked_drag_position(1788, 120, -18, 200, 112, DockEdge::Right, true, work, 40),
-            (1788, 320)
+            docked_drag_position(1790, 120, -18, 200, 130, 76, DockEdge::Right, true, work, 40),
+            (1790, 320)
         );
         assert_eq!(
-            docked_drag_position(1788, 120, -10, -400, 112, DockEdge::Right, true, work, 40),
-            (1788, 0)
+            docked_drag_position(1790, 120, -10, -400, 130, 76, DockEdge::Right, true, work, 40),
+            (1790, 0)
         );
         assert_eq!(
-            docked_drag_position(1788, 900, 0, 300, 112, DockEdge::Right, true, work, 40),
-            (1788, 1040 - 112)
+            docked_drag_position(1790, 900, 0, 300, 130, 76, DockEdge::Right, true, work, 40),
+            (1790, 1040 - 76)
         );
         // Pulling inward beyond release threshold frees horizontal movement
         assert_eq!(
-            docked_drag_position(1788, 120, -64, 30, 112, DockEdge::Right, true, work, 40),
-            (1724, 150)
+            docked_drag_position(1790, 120, -64, 30, 130, 76, DockEdge::Right, true, work, 40),
+            (1726, 150)
+        );
+        // Top edge slide stays pinned vertically and clamps horizontal bounds to work area
+        assert_eq!(
+            docked_drag_position(840, 0, 180, 18, 238, 48, DockEdge::Top, true, work, 40),
+            (1020, 0)
+        );
+        assert_eq!(
+            docked_drag_position(100, 0, -300, 12, 238, 48, DockEdge::Top, true, work, 40),
+            (0, 0)
+        );
+        assert_eq!(
+            docked_drag_position(1600, 0, 400, 10, 238, 48, DockEdge::Top, true, work, 40),
+            (1920 - 238, 0)
+        );
+        // Pulling downward past release threshold detaches from top edge
+        assert_eq!(
+            docked_drag_position(840, 0, 20, 72, 238, 48, DockEdge::Top, true, work, 40),
+            (860, 72)
         );
     }
 

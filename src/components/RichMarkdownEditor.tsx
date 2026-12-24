@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { Extension } from "@tiptap/core";
 import {
   EditorContent,
   NodeViewContent,
@@ -18,6 +19,8 @@ import {
   type Editor,
   type NodeViewProps,
 } from "@tiptap/react";
+import { AllSelection, NodeSelection, Plugin, PluginKey, Selection, type EditorState } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
 import CodeBlock from "@tiptap/extension-code-block";
 import Highlight from "@tiptap/extension-highlight";
@@ -27,7 +30,22 @@ import { TableKit } from "@tiptap/extension-table";
 import { Placeholder } from "@tiptap/extensions";
 import { openExternalUrl } from "../tauri";
 import { copyTextToClipboard } from "../utils/clipboard";
-import { looksLikeMarkdownPaste } from "../utils/markdownNote";
+import {
+  CODE_LANGUAGE_OPTIONS,
+  DEFAULT_MERMAID_TEMPLATE,
+  filterCodeLanguages,
+  isMermaidLanguage,
+  matchCodeFenceTrigger,
+  normalizeCodeLanguage,
+  shouldTreatPasteAsMarkdown,
+  type CodeLanguageOption,
+} from "../utils/markdownNote";
+import {
+  formatMermaidError,
+  getDocumentThemeSignature,
+  renderMermaidDiagram,
+  subscribeDocumentThemeChange,
+} from "../utils/mermaidRenderer";
 
 export interface RichMarkdownEditorHandle {
   focusStart: () => void;
@@ -52,20 +70,26 @@ interface RichMarkdownEditorProps {
   onNotify?: (msg: string, isError?: boolean) => void;
 }
 
-const CODE_LANGUAGES = [
-  { value: "", label: "纯文本" },
-  { value: "bash", label: "Bash" },
-  { value: "ts", label: "TypeScript" },
-  { value: "js", label: "JavaScript" },
-  { value: "python", label: "Python" },
-  { value: "rust", label: "Rust" },
-  { value: "sql", label: "SQL" },
-  { value: "json", label: "JSON" },
-  { value: "yaml", label: "YAML" },
-  { value: "html", label: "HTML" },
-  { value: "css", label: "CSS" },
-  { value: "markdown", label: "Markdown" },
-];
+function scrollMenuOptionIntoView(container: HTMLElement | null, activeIndex: number) {
+  if (!container) return;
+  if (activeIndex <= 0) {
+    container.scrollTop = 0;
+    return;
+  }
+  const items = container.querySelectorAll<HTMLElement>('[role="option"]');
+  const active = items[activeIndex];
+  if (!active) return;
+  const itemTop = active.offsetTop;
+  const itemBottom = itemTop + active.offsetHeight;
+  const viewTop = container.scrollTop;
+  const viewBottom = viewTop + container.clientHeight;
+  const pad = 6;
+  if (itemTop - pad < viewTop) {
+    container.scrollTop = Math.max(0, itemTop - pad);
+  } else if (itemBottom + pad > viewBottom) {
+    container.scrollTop = itemBottom + pad - container.clientHeight;
+  }
+}
 
 interface SlashCommandItem {
   id: string;
@@ -151,6 +175,24 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     run: (editor) => editor.chain().focus().toggleCodeBlock().run(),
   },
   {
+    id: "mermaid",
+    label: "Mermaid 图表",
+    desc: "流程图、时序图、状态图等",
+    shortcut: "```mermaid",
+    keywords: ["mermaid", "mmd", "diagram", "flowchart", "sequence", "chart", "图表", "流程图", "时序图", "架构图"],
+    icon: "◇",
+    run: (editor) =>
+      editor
+        .chain()
+        .focus()
+        .insertContent({
+          type: "codeBlock",
+          attrs: { language: "mermaid" },
+          content: [{ type: "text", text: DEFAULT_MERMAID_TEMPLATE }],
+        })
+        .run(),
+  },
+  {
     id: "table",
     label: "表格",
     desc: "插入 3×3 数据表",
@@ -177,17 +219,239 @@ function normalizeExternalUrl(raw: string): string {
   return `https://${trimmed}`;
 }
 
-function CodeBlockNodeView({ editor, node, updateAttributes }: NodeViewProps) {
+function hasDocumentContent(doc: EditorState["doc"]): boolean {
+  if (doc.childCount > 1) return true;
+  const first = doc.firstChild;
+  if (!first) return false;
+  return first.type.name !== "paragraph" || first.content.size > 0;
+}
+
+function isFullDocumentSelection(state: EditorState): boolean {
+  const { selection, doc } = state;
+  if (selection.empty || !hasDocumentContent(doc)) return false;
+  if (selection instanceof AllSelection) return true;
+  if (doc.childCount <= 1) return false;
+  const startPos = Selection.atStart(doc).from;
+  const endPos = Selection.atEnd(doc).to;
+  return selection.from <= startPos && selection.to >= endPos;
+}
+
+const SELECTION_VISUAL_PLUGIN_KEY = new PluginKey("dwSelectionVisual");
+const COVERABLE_BLOCK_TYPES = new Set(["codeBlock", "table", "blockquote", "horizontalRule"]);
+
+const SelectionVisualExtension = Extension.create({
+  name: "selectionVisual",
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: SELECTION_VISUAL_PLUGIN_KEY,
+        props: {
+          attributes(state): Record<string, string> {
+            return isFullDocumentSelection(state) ? { class: "is-all-selected" } : {};
+          },
+          decorations(state) {
+            const { selection, doc } = state;
+            if (selection.empty) return DecorationSet.empty;
+
+            const decos: Decoration[] = [];
+            if (selection instanceof NodeSelection) {
+              if (COVERABLE_BLOCK_TYPES.has(selection.node.type.name)) {
+                decos.push(
+                  Decoration.node(selection.from, selection.to, {
+                    class: "is-selection-covered",
+                  }),
+                );
+              }
+              return decos.length > 0 ? DecorationSet.create(doc, decos) : DecorationSet.empty;
+            }
+
+            if (isFullDocumentSelection(state)) {
+              return DecorationSet.empty;
+            }
+
+            const { from, to } = selection;
+            doc.nodesBetween(from, to, (node, pos) => {
+              if (!COVERABLE_BLOCK_TYPES.has(node.type.name)) return true;
+              const nodeEnd = pos + node.nodeSize;
+              const fullyCovered =
+                node.type.name === "codeBlock"
+                  ? from <= pos && to >= nodeEnd
+                  : from <= pos + 1 && to >= nodeEnd - 1;
+              if (fullyCovered) {
+                decos.push(Decoration.node(pos, nodeEnd, { class: "is-selection-covered" }));
+                return false;
+              }
+              return true;
+            });
+
+            return decos.length > 0 ? DecorationSet.create(doc, decos) : DecorationSet.empty;
+          },
+        },
+      }),
+    ];
+  },
+});
+
+function getUniformBlockKind(editor: Editor): string | "mixed" {
+  const { selection, doc } = editor.state;
+  const toKind = (node: { type: { name: string }; attrs?: Record<string, unknown> }): string => {
+    if (node.type.name === "heading") {
+      return `heading:${Number(node.attrs?.level) || 1}`;
+    }
+    if (node.type.name === "codeBlock") return "codeBlock";
+    if (node.type.name === "horizontalRule") return "hr";
+    return "paragraph";
+  };
+
+  if (selection.empty) {
+    return toKind(selection.$from.parent);
+  }
+  if (selection instanceof NodeSelection) {
+    return toKind(selection.node);
+  }
+
+  const kinds = new Set<string>();
+  const { from, to } = selection;
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (node.type.name === "horizontalRule") {
+      if (pos < to && pos + node.nodeSize > from) {
+        kinds.add(toKind(node));
+      }
+      return false;
+    }
+    if (node.isTextblock) {
+      const contentStart = pos + 1;
+      const contentEnd = pos + node.nodeSize - 1;
+      const included =
+        node.content.size > 0
+          ? from < contentEnd && to > contentStart
+          : from <= pos && to >= pos + node.nodeSize;
+      if (included) {
+        kinds.add(toKind(node));
+      }
+      return false;
+    }
+    return true;
+  });
+
+  if (kinds.size === 0) return toKind(selection.$from.parent);
+  if (kinds.size === 1) return [...kinds][0];
+  return "mixed";
+}
+
+function getParagraphStyleCaption(blockKind: string | "mixed"): string {
+  if (blockKind === "mixed") return "多样式";
+  if (blockKind === "codeBlock") return "代码块";
+  if (blockKind.startsWith("heading:")) {
+    const level = Number(blockKind.slice("heading:".length));
+    if (level >= 1 && level <= 4) return `标题 ${level}`;
+  }
+  return "正文";
+}
+
+function CodeBlockNodeView({ editor, node, updateAttributes, getPos }: NodeViewProps) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
-  const language = typeof node.attrs.language === "string" ? node.attrs.language : "";
+  const blockRef = useRef<HTMLDivElement | null>(null);
+  const rawLanguage = typeof node.attrs.language === "string" ? node.attrs.language : "";
+  const normalizedLang = normalizeCodeLanguage(rawLanguage);
+  const isMermaid = isMermaidLanguage(rawLanguage);
+  const codeText = node.textContent;
   const isEditable = editor.isEditable;
+
+  const [mermaidMode, setMermaidMode] = useState<"preview" | "code">(() => {
+    if (!isMermaid) return "code";
+    if (!isEditable) return "preview";
+    return codeText.trim().length > 0 ? "preview" : "code";
+  });
+  const prevIsMermaidRef = useRef(isMermaid);
+  const [themeSig, setThemeSig] = useState(getDocumentThemeSignature);
+  const [svg, setSvg] = useState("");
+  const [renderError, setRenderError] = useState<string | null>(null);
+  const [rendering, setRendering] = useState(false);
+  const [zoomOpen, setZoomOpen] = useState(false);
+  const [zoomScale, setZoomScale] = useState(1);
 
   useEffect(() => {
     return () => {
       if (timerRef.current) window.clearTimeout(timerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (isMermaid && !prevIsMermaidRef.current) {
+      setMermaidMode(codeText.trim().length > 0 || !isEditable ? "preview" : "code");
+    } else if (!isMermaid && prevIsMermaidRef.current) {
+      setZoomOpen(false);
+      setSvg("");
+      setRenderError(null);
+    }
+    prevIsMermaidRef.current = isMermaid;
+  }, [isMermaid, codeText, isEditable]);
+
+  useEffect(() => {
+    if (!isMermaid) return;
+    setThemeSig(getDocumentThemeSignature());
+    return subscribeDocumentThemeChange(setThemeSig);
+  }, [isMermaid]);
+
+  useEffect(() => {
+    if (!isMermaid || mermaidMode !== "preview") return;
+    const trimmed = codeText.trim();
+    if (!trimmed) {
+      setSvg("");
+      setRenderError(null);
+      setRendering(false);
+      return;
+    }
+
+    let cancelled = false;
+    setRendering(true);
+    const delay = svg ? 140 : 0;
+    const handle = window.setTimeout(() => {
+      renderMermaidDiagram(trimmed)
+        .then((res) => {
+          if (cancelled) return;
+          setSvg(res.svg);
+          setRenderError(null);
+          setRendering(false);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setSvg("");
+          setRenderError(formatMermaidError(err));
+          setRendering(false);
+        });
+    }, delay);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(handle);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isMermaid, mermaidMode, codeText, themeSig]);
+
+  useEffect(() => {
+    if (!zoomOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setZoomOpen(false);
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        setZoomScale((s) => Math.min(3, Math.round((s + 0.25) * 100) / 100));
+      } else if (e.key === "-") {
+        e.preventDefault();
+        setZoomScale((s) => Math.max(0.5, Math.round((s - 0.25) * 100) / 100));
+      } else if (e.key === "0") {
+        e.preventDefault();
+        setZoomScale(1);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [zoomOpen]);
 
   const handleCopy = async () => {
     const ok = await copyTextToClipboard(node.textContent);
@@ -201,41 +465,219 @@ function CodeBlockNodeView({ editor, node, updateAttributes }: NodeViewProps) {
     }
   };
 
-  const hasPreset = CODE_LANGUAGES.some((item) => item.value === language);
+  const switchToCode = () => {
+    setMermaidMode("code");
+    if (isEditable && typeof getPos === "function") {
+      window.requestAnimationFrame(() => {
+        const pos = getPos();
+        if (typeof pos === "number") {
+          editor.chain().focus().setTextSelection(pos + 1 + node.content.size).run();
+        }
+      });
+    }
+  };
+
+  const hasPreset = CODE_LANGUAGE_OPTIONS.some((item) => item.value === normalizedLang);
+  const selectValue = hasPreset ? normalizedLang : rawLanguage.trim();
+  const displayLabel =
+    CODE_LANGUAGE_OPTIONS.find((item) => item.value === normalizedLang)?.label ?? (rawLanguage.trim() || "纯文本");
+  const hideCode = isMermaid && mermaidMode === "preview";
+  const portalTarget = blockRef.current?.closest("dialog, [data-modal-popup-root]") ?? document.body;
 
   return (
-    <NodeViewWrapper className="dw-rt-codeblock">
+    <NodeViewWrapper
+      ref={blockRef}
+      className={`dw-rt-codeblock${isMermaid ? " is-mermaid" : ""}`}
+      data-language={selectValue || "plain"}
+    >
       <div className="dw-rt-codeblock-head" contentEditable={false}>
         {isEditable ? (
           <select
             className="dw-rt-code-lang"
             aria-label="代码块语言"
-            value={language}
+            value={selectValue}
             onChange={(e) => updateAttributes({ language: e.target.value })}
           >
-            {CODE_LANGUAGES.map((item) => (
+            {CODE_LANGUAGE_OPTIONS.map((item) => (
               <option key={item.value || "plain"} value={item.value}>
                 {item.label}
               </option>
             ))}
-            {!hasPreset && language && <option value={language}>{language}</option>}
+            {!hasPreset && selectValue && <option value={selectValue}>{selectValue}</option>}
           </select>
         ) : (
-          <span className="dw-rt-code-lang-readonly">
-            {CODE_LANGUAGES.find((item) => item.value === language)?.label ?? (language || "纯文本")}
-          </span>
+          <span className="dw-rt-code-lang-readonly">{displayLabel}</span>
         )}
-        <button
-          type="button"
-          className={`dw-md-code-copy${copied ? " is-copied" : ""}`}
-          onClick={() => void handleCopy()}
-        >
-          {copied ? "已复制" : "复制"}
-        </button>
+        <div className="dw-rt-codeblock-actions">
+          {isMermaid && (
+            <>
+              <div className="dw-rt-mermaid-seg" role="group" aria-label="Mermaid 显示模式">
+                <button
+                  type="button"
+                  className={`dw-rt-mermaid-seg-btn${mermaidMode === "preview" ? " is-active" : ""}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setMermaidMode("preview")}
+                >
+                  预览
+                </button>
+                <button
+                  type="button"
+                  className={`dw-rt-mermaid-seg-btn${mermaidMode === "code" ? " is-active" : ""}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={switchToCode}
+                >
+                  代码
+                </button>
+              </div>
+              {mermaidMode === "preview" && svg && (
+                <button
+                  type="button"
+                  className="dw-md-code-copy"
+                  title="放大查看 Mermaid 全图"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setZoomScale(1);
+                    setZoomOpen(true);
+                  }}
+                >
+                  放大
+                </button>
+              )}
+            </>
+          )}
+          <button
+            type="button"
+            className={`dw-md-code-copy${copied ? " is-copied" : ""}`}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => void handleCopy()}
+          >
+            {copied ? "已复制" : "复制"}
+          </button>
+        </div>
       </div>
-      <pre>
+
+      {isMermaid && mermaidMode === "preview" && (
+        <div className="dw-rt-mermaid-stage" contentEditable={false}>
+          {!codeText.trim() ? (
+            <div className="dw-rt-mermaid-empty">
+              <span>暂无 Mermaid 内容</span>
+              {isEditable && (
+                <button type="button" className="dw-rt-mermaid-inline-btn" onClick={switchToCode}>
+                  编写代码
+                </button>
+              )}
+            </div>
+          ) : renderError ? (
+            <div className="dw-rt-mermaid-error" role="alert">
+              <div className="dw-rt-mermaid-error-head">
+                <strong>Mermaid 语法有误</strong>
+                {isEditable && (
+                  <button type="button" className="dw-rt-mermaid-inline-btn" onClick={switchToCode}>
+                    返回编辑代码
+                  </button>
+                )}
+              </div>
+              <div className="dw-rt-mermaid-error-msg">{renderError}</div>
+            </div>
+          ) : rendering && !svg ? (
+            <div className="dw-rt-mermaid-loading">正在渲染 Mermaid 图表…</div>
+          ) : (
+            <div
+              className="dw-rt-mermaid-svg win-scroll"
+              title="双击放大查看全图"
+              onDoubleClick={() => {
+                if (!svg) return;
+                setZoomScale(1);
+                setZoomOpen(true);
+              }}
+              dangerouslySetInnerHTML={{ __html: svg }}
+            />
+          )}
+        </div>
+      )}
+
+      <pre className={hideCode ? "dw-rt-mermaid-code-hidden" : undefined}>
         <NodeViewContent as={"code" as unknown as "div"} />
       </pre>
+
+      {zoomOpen &&
+        svg &&
+        createPortal(
+          <div
+            className="dw-rt-mermaid-zoom-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Mermaid 图表放大预览"
+            onPointerDown={(e) => {
+              if (e.target === e.currentTarget) {
+                e.stopPropagation();
+                setZoomOpen(false);
+              }
+            }}
+          >
+            <div className="dw-rt-mermaid-zoom-modal">
+              <div className="dw-rt-mermaid-zoom-head">
+                <span className="dw-rt-mermaid-zoom-title">Mermaid 图表预览</span>
+                <div className="dw-rt-mermaid-zoom-controls">
+                  <button
+                    type="button"
+                    className="dw-md-code-copy"
+                    aria-label="缩小"
+                    onClick={() => setZoomScale((s) => Math.max(0.5, Math.round((s - 0.25) * 100) / 100))}
+                  >
+                    −
+                  </button>
+                  <button
+                    type="button"
+                    className="dw-md-code-copy dw-rt-mermaid-zoom-pct"
+                    title="重置为 100%"
+                    onClick={() => setZoomScale(1)}
+                  >
+                    {Math.round(zoomScale * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    className="dw-md-code-copy"
+                    aria-label="放大"
+                    onClick={() => setZoomScale((s) => Math.min(3, Math.round((s + 0.25) * 100) / 100))}
+                  >
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    className={`dw-md-code-copy${copied ? " is-copied" : ""}`}
+                    onClick={() => void handleCopy()}
+                  >
+                    {copied ? "已复制" : "复制代码"}
+                  </button>
+                  <button
+                    type="button"
+                    className="dw-md-code-copy"
+                    onClick={() => setZoomOpen(false)}
+                  >
+                    关闭
+                  </button>
+                </div>
+              </div>
+              <div
+                className="dw-rt-mermaid-zoom-body win-scroll"
+                onWheel={(e) => {
+                  if (!e.ctrlKey) return;
+                  e.preventDefault();
+                  const delta = e.deltaY < 0 ? 0.15 : -0.15;
+                  setZoomScale((s) => Math.max(0.5, Math.min(3, Math.round((s + delta) * 100) / 100)));
+                }}
+              >
+                <div
+                  className="dw-rt-mermaid-zoom-canvas"
+                  style={{ zoom: zoomScale }}
+                  dangerouslySetInnerHTML={{ __html: svg }}
+                />
+              </div>
+            </div>
+          </div>,
+          portalTarget,
+        )}
     </NodeViewWrapper>
   );
 }
@@ -257,6 +699,14 @@ const EnhancedCodeBlock = CodeBlock.extend({
 });
 
 interface SlashState {
+  from: number;
+  to: number;
+  query: string;
+  top: number;
+  left: number;
+}
+
+interface FenceState {
   from: number;
   to: number;
   query: string;
@@ -311,16 +761,28 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
     const [, setSelectionTick] = useState(0);
     const [slash, setSlash] = useState<SlashState | null>(null);
     const [slashIdx, setSlashIdx] = useState(0);
+    const [fence, setFence] = useState<FenceState | null>(null);
+    const [fenceIdx, setFenceIdx] = useState(0);
     const [bubble, setBubble] = useState<BubbleState | null>(null);
     const [bubbleLinkEditing, setBubbleLinkEditing] = useState(false);
     const [bubbleLinkUrl, setBubbleLinkUrl] = useState("");
     const [linkPopover, setLinkPopover] = useState<LinkPopoverState | null>(null);
     const [linkDraftUrl, setLinkDraftUrl] = useState("");
 
+    const slashMenuRef = useRef<HTMLDivElement>(null);
+    const slashScrollByKeyRef = useRef(false);
+    const fenceMenuRef = useRef<HTMLDivElement>(null);
+    const fenceScrollByKeyRef = useRef(false);
+    const dismissedFenceRef = useRef<string | null>(null);
+
     const slashRef = useRef<SlashState | null>(null);
     slashRef.current = slash;
     const slashIdxRef = useRef(slashIdx);
     slashIdxRef.current = slashIdx;
+    const fenceRef = useRef<FenceState | null>(null);
+    fenceRef.current = fence;
+    const fenceIdxRef = useRef(fenceIdx);
+    fenceIdxRef.current = fenceIdx;
 
     const filteredSlash = useMemo(() => {
       if (!slash) return [];
@@ -337,6 +799,36 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
     const filteredSlashRef = useRef(filteredSlash);
     filteredSlashRef.current = filteredSlash;
 
+    const filteredFenceLangs = useMemo<CodeLanguageOption[]>(() => {
+      if (!fence) return [];
+      const matched = filterCodeLanguages(fence.query);
+      if (matched.length > 0) return matched;
+      const custom = fence.query.trim();
+      if (!custom) return [];
+      return [
+        {
+          value: normalizeCodeLanguage(custom),
+          label: custom,
+          aliases: [custom.toLowerCase()],
+          desc: "使用自定义语言创建代码块",
+          icon: "</>",
+        },
+      ];
+    }, [fence]);
+
+    const filteredFenceLangsRef = useRef(filteredFenceLangs);
+    filteredFenceLangsRef.current = filteredFenceLangs;
+
+    useEffect(() => {
+      if (!slash || !slashScrollByKeyRef.current) return;
+      scrollMenuOptionIntoView(slashMenuRef.current, slashIdx);
+    }, [slash, slashIdx]);
+
+    useEffect(() => {
+      if (!fence || !fenceScrollByKeyRef.current) return;
+      scrollMenuOptionIntoView(fenceMenuRef.current, fenceIdx);
+    }, [fence, fenceIdx]);
+
     const executeSlashCommand = useCallback((editorInstance: Editor, item: SlashCommandItem) => {
       const currentSlash = slashRef.current;
       if (!currentSlash) return;
@@ -346,18 +838,67 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
       setSlashIdx(0);
     }, []);
 
+    const executeFenceLanguage = useCallback((editorInstance: Editor, item: CodeLanguageOption) => {
+      const currentFence = fenceRef.current;
+      if (!currentFence) return;
+      dismissedFenceRef.current = null;
+      editorInstance
+        .chain()
+        .focus()
+        .deleteRange({ from: currentFence.from, to: currentFence.to })
+        .setCodeBlock({ language: item.value })
+        .run();
+      setFence(null);
+      setFenceIdx(0);
+    }, []);
+
     const detectSlashState = useCallback((editorInstance: Editor) => {
       if (readOnlyRef.current || !editorInstance.isEditable) {
         setSlash(null);
+        setFence(null);
         return;
       }
       const { selection } = editorInstance.state;
       if (!selection.empty || editorInstance.isActive("codeBlock")) {
         setSlash(null);
+        setFence(null);
         return;
       }
       const { $from } = selection;
       const parentText = $from.parent.textBetween(0, $from.parentOffset, "\n", "\0");
+
+      const fenceMatch = matchCodeFenceTrigger(parentText);
+      if (fenceMatch) {
+        const to = selection.from;
+        const from = to - fenceMatch.token.length;
+        const dismissKey = `${from}:${fenceMatch.query}`;
+        setSlash(null);
+        if (dismissedFenceRef.current === dismissKey) {
+          setFence(null);
+          return;
+        }
+        dismissedFenceRef.current = null;
+        try {
+          const coords = editorInstance.view.coordsAtPos(to);
+          const menuW = 256;
+          const menuH = 310;
+          const pad = 12;
+          const left = Math.max(pad, Math.min(coords.left, window.innerWidth - menuW - pad));
+          const spaceBelow = window.innerHeight - coords.bottom - pad;
+          const top =
+            spaceBelow >= 200 ? coords.bottom + 6 : Math.max(pad, coords.top - Math.min(menuH, 280) - 6);
+          fenceScrollByKeyRef.current = true;
+          setFence({ from, to, query: fenceMatch.query, top: Math.round(top), left: Math.round(left) });
+          setFenceIdx(0);
+        } catch {
+          setFence(null);
+        }
+        return;
+      }
+
+      dismissedFenceRef.current = null;
+      setFence(null);
+
       const match = parentText.match(/(?:^|\s)(\/([^\s/]*))$/);
       if (!match) {
         setSlash(null);
@@ -376,6 +917,7 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
         const spaceBelow = window.innerHeight - coords.bottom - pad;
         const top =
           spaceBelow >= 200 ? coords.bottom + 6 : Math.max(pad, coords.top - Math.min(menuH, 280) - 6);
+        slashScrollByKeyRef.current = true;
         setSlash({ from, to, query, top: Math.round(top), left: Math.round(left) });
         setSlashIdx(0);
       } catch {
@@ -390,20 +932,66 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
         return;
       }
       const { selection } = editorInstance.state;
-      if (selection.empty || editorInstance.isActive("codeBlock") || !editorInstance.isFocused) {
+      if (
+        selection.empty ||
+        selection instanceof NodeSelection ||
+        isFullDocumentSelection(editorInstance.state) ||
+        editorInstance.isActive("codeBlock") ||
+        !editorInstance.isFocused
+      ) {
         setBubble(null);
         setBubbleLinkEditing(false);
         return;
       }
       try {
-        const fromCoords = editorInstance.view.coordsAtPos(selection.from);
-        const toCoords = editorInstance.view.coordsAtPos(selection.to);
-        const midX = (fromCoords.left + toCoords.left) / 2;
-        const topY = Math.min(fromCoords.top, toCoords.top) - 44;
+        const view = editorInstance.view;
+        const fromCoords = view.coordsAtPos(selection.from);
+        const toCoords = view.coordsAtPos(selection.to);
+
+        let selLeft = Math.min(fromCoords.left, toCoords.left);
+        let selRight = Math.max(fromCoords.right, toCoords.right);
+        let selTop = Math.min(fromCoords.top, toCoords.top);
+        let selBottom = Math.max(fromCoords.bottom, toCoords.bottom);
+
+        const domSel = window.getSelection();
+        if (domSel && domSel.rangeCount > 0 && domSel.anchorNode && view.dom.contains(domSel.anchorNode)) {
+          const rangeRect = domSel.getRangeAt(0).getBoundingClientRect();
+          if (rangeRect.width > 0 || rangeRect.height > 0) {
+            selLeft = rangeRect.left;
+            selRight = rangeRect.right;
+            selTop = rangeRect.top;
+            selBottom = rangeRect.bottom;
+          }
+        }
+
         const barW = 316;
+        const barH = 38;
         const pad = 12;
-        const left = Math.max(pad, Math.min(midX - barW / 2, window.innerWidth - barW - pad));
-        const top = topY < pad ? Math.max(fromCoords.bottom, toCoords.bottom) + 8 : topY;
+        const shellRect = wrapperRef.current?.getBoundingClientRect();
+        const toolbarRect = wrapperRef.current?.querySelector(".dw-rt-toolbar")?.getBoundingClientRect();
+        const minTop = Math.max(pad, toolbarRect ? toolbarRect.bottom + 6 : shellRect ? shellRect.top + 4 : pad);
+
+        if (selBottom < minTop - 4 || selTop > window.innerHeight - pad) {
+          setBubble(null);
+          return;
+        }
+
+        const minLeft = shellRect ? Math.max(pad, shellRect.left) : pad;
+        const maxRight = shellRect
+          ? Math.min(window.innerWidth - pad, shellRect.right)
+          : window.innerWidth - pad;
+        const midX = (selLeft + selRight) / 2;
+        let left = midX - barW / 2;
+        if (maxRight - minLeft >= barW) {
+          left = Math.max(minLeft, Math.min(left, maxRight - barW));
+        } else {
+          left = Math.max(pad, Math.min(left, window.innerWidth - barW - pad));
+        }
+
+        const preferredTop = selTop - barH - 8;
+        const fallbackBottom = Math.min(selBottom + 8, window.innerHeight - barH - pad);
+        const top = preferredTop >= minTop ? preferredTop : Math.max(minTop, fallbackBottom);
+
         setBubble({ top: Math.round(top), left: Math.round(left) });
       } catch {
         setBubble(null);
@@ -427,6 +1015,7 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
             openOnClick: false,
             autolink: true,
             linkOnPaste: true,
+            markdownLinks: true,
             HTMLAttributes: {
               class: "dw-rt-link",
               rel: "noopener noreferrer",
@@ -434,6 +1023,7 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
           },
         }),
         EnhancedCodeBlock,
+        SelectionVisualExtension,
         TaskList,
         TaskItem.configure({ nested: true }),
         TableKit.configure({
@@ -441,7 +1031,14 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
         }),
         Highlight.configure({ multicolor: false }),
         Placeholder.configure({
-          placeholder,
+          placeholder: ({ editor: ed, node }) => {
+            if (node.type.name !== "paragraph") return "";
+            const doc = ed.state.doc;
+            if (doc.childCount === 1 && doc.firstChild === node && ed.isEmpty) {
+              return placeholder;
+            }
+            return "";
+          },
           showOnlyWhenEditable: true,
           showOnlyCurrent: true,
         }),
@@ -465,17 +1062,59 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
         },
         handleKeyDown: (view, event) => {
           if (readOnlyRef.current) return false;
+          const currentFence = fenceRef.current;
+          if (currentFence) {
+            const list = filteredFenceLangsRef.current;
+            if (event.key === "ArrowDown") {
+              event.preventDefault();
+              if (list.length > 0) {
+                fenceScrollByKeyRef.current = true;
+                setFenceIdx((i) => (i + 1) % list.length);
+              }
+              return true;
+            }
+            if (event.key === "ArrowUp") {
+              event.preventDefault();
+              if (list.length > 0) {
+                fenceScrollByKeyRef.current = true;
+                setFenceIdx((i) => (i - 1 + list.length) % list.length);
+              }
+              return true;
+            }
+            if ((event.key === "Enter" || event.key === "Tab") && list.length > 0) {
+              event.preventDefault();
+              const chosen = list[Math.min(fenceIdxRef.current, list.length - 1)];
+              if (chosen && editor) {
+                executeFenceLanguage(editor, chosen);
+              }
+              return true;
+            }
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              dismissedFenceRef.current = `${currentFence.from}:${currentFence.query}`;
+              setFence(null);
+              return true;
+            }
+          }
+
           const currentSlash = slashRef.current;
           if (currentSlash) {
             const list = filteredSlashRef.current;
             if (event.key === "ArrowDown") {
               event.preventDefault();
-              if (list.length > 0) setSlashIdx((i) => (i + 1) % list.length);
+              if (list.length > 0) {
+                slashScrollByKeyRef.current = true;
+                setSlashIdx((i) => (i + 1) % list.length);
+              }
               return true;
             }
             if (event.key === "ArrowUp") {
               event.preventDefault();
-              if (list.length > 0) setSlashIdx((i) => (i - 1 + list.length) % list.length);
+              if (list.length > 0) {
+                slashScrollByKeyRef.current = true;
+                setSlashIdx((i) => (i - 1 + list.length) % list.length);
+              }
               return true;
             }
             if (event.key === "Enter" && list.length > 0) {
@@ -499,7 +1138,7 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
             event.preventDefault();
             if (editor) {
               const currentHref = (editor.getAttributes("link").href as string | undefined) ?? "";
-              if (!editor.state.selection.empty) {
+              if (!editor.state.selection.empty && !isFullDocumentSelection(editor.state)) {
                 updateBubblePosition(editor);
                 setBubbleLinkUrl(currentHref);
                 setBubbleLinkEditing(true);
@@ -548,16 +1187,27 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
         handlePaste: (_view, event) => {
           if (!editor) return false;
           if (editor.isActive("codeBlock")) return false;
-          const html = event.clipboardData?.getData("text/html");
+          const html = event.clipboardData?.getData("text/html") ?? "";
           const plain = event.clipboardData?.getData("text/plain") ?? "";
-          if (html && html.trim()) return false;
-          if (!plain || !looksLikeMarkdownPaste(plain)) return false;
+          if (!plain) return false;
           // If pasting a bare URL onto a text selection, let Link's linkOnPaste handle it
           if (!editor.state.selection.empty && /^https?:\/\/\S+$/i.test(plain.trim())) {
             return false;
           }
+          if (!shouldTreatPasteAsMarkdown(plain, html)) return false;
           event.preventDefault();
-          editor.commands.insertContent(plain, { contentType: "markdown" });
+          const parsed = editor.markdown?.parse(plain);
+          const insertPayload =
+            parsed?.type === "doc" && Array.isArray(parsed.content)
+              ? parsed.content.length === 1 && parsed.content[0]?.type === "paragraph"
+                ? (parsed.content[0].content ?? [])
+                : parsed.content
+              : null;
+          if (insertPayload && insertPayload.length > 0) {
+            editor.chain().insertContent(insertPayload).unsetMark("link").setMeta("preventAutolink", true).run();
+          } else {
+            editor.chain().insertContent(plain, { contentType: "markdown" }).unsetMark("link").setMeta("preventAutolink", true).run();
+          }
           return true;
         },
       },
@@ -575,7 +1225,16 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
         detectSlashState(ed);
         updateBubblePosition(ed);
       },
-      onBlur: () => {
+      onFocus: ({ editor: ed }) => {
+        setSelectionTick((t) => t + 1);
+        updateBubblePosition(ed);
+      },
+      onBlur: ({ event }) => {
+        const nextFocused = (event as FocusEvent | undefined)?.relatedTarget as HTMLElement | null;
+        if (!nextFocused?.closest(".dw-rt-bubble")) {
+          setBubble(null);
+          setBubbleLinkEditing(false);
+        }
         onBlurRef.current?.();
       },
     });
@@ -589,6 +1248,7 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
       }
       if (readOnly) {
         setSlash(null);
+        setFence(null);
         setBubble(null);
         setBubbleLinkEditing(false);
         setLinkPopover(null);
@@ -607,13 +1267,14 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
         syncingRef.current = false;
       }
       setSlash(null);
+      setFence(null);
       setBubble(null);
       setLinkPopover(null);
     }, [editor, noteId, value]);
 
     // Dismiss floating popovers when clicking outside
     useEffect(() => {
-      if (!slash && !linkPopover && !bubbleLinkEditing) return;
+      if (!slash && !fence && !linkPopover && !bubbleLinkEditing) return;
       function onPointerDown(e: PointerEvent) {
         const target = e.target as HTMLElement | null;
         if (!target) return;
@@ -625,12 +1286,25 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
           return;
         }
         setSlash(null);
+        setFence(null);
         setLinkPopover(null);
         setBubbleLinkEditing(false);
       }
       document.addEventListener("pointerdown", onPointerDown, true);
       return () => document.removeEventListener("pointerdown", onPointerDown, true);
-    }, [slash, linkPopover, bubbleLinkEditing]);
+    }, [slash, fence, linkPopover, bubbleLinkEditing]);
+
+    // Keep floating selection bubble aligned or hidden during scroll / resize
+    useEffect(() => {
+      if (!bubble || !editor) return;
+      const syncBubble = () => updateBubblePosition(editor);
+      window.addEventListener("scroll", syncBubble, true);
+      window.addEventListener("resize", syncBubble);
+      return () => {
+        window.removeEventListener("scroll", syncBubble, true);
+        window.removeEventListener("resize", syncBubble);
+      };
+    }, [bubble, editor, updateBubblePosition]);
 
     useImperativeHandle(
       ref,
@@ -710,6 +1384,8 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
 
     const isDocument = variant === "document";
     const toolbarVisible = editor && !readOnly && showToolbar;
+    const uniformBlockKind = editor ? getUniformBlockKind(editor) : "paragraph";
+    const paragraphCaption = getParagraphStyleCaption(uniformBlockKind);
     const historyButtons = toolbarVisible && (
       <div className="dw-rt-toolbar-group">
         <button
@@ -805,17 +1481,20 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
         {toolbarVisible && (
           <div className={`dw-rt-toolbar${compact || variant === "field" ? " is-compact" : ""}`} role="toolbar" aria-label="Markdown 格式工具栏">
             {isDocument ? (
-              <FormatPicker label="段落样式" caption={["正文", "标题 1", "标题 2", "标题 3"][editor.getAttributes("heading").level || 0]}>
-                {([0, 1, 2, 3] as const).map((level) => (
-                  <button
-                    type="button"
-                    key={level}
-                    className="dw-rt-tbtn"
-                    onClick={() => level ? editor.chain().focus().setHeading({ level }).run() : editor.chain().focus().setParagraph().run()}
-                  >
-                    {level ? "标题 " + level : "正文"}
-                  </button>
-                ))}
+              <FormatPicker label="段落样式" caption={paragraphCaption}>
+                {([0, 1, 2, 3] as const).map((level) => {
+                  const active = level === 0 ? uniformBlockKind === "paragraph" : uniformBlockKind === `heading:${level}`;
+                  return (
+                    <button
+                      type="button"
+                      key={level}
+                      className={`dw-rt-tbtn${active ? " is-active" : ""}`}
+                      onClick={() => level ? editor.chain().focus().setHeading({ level }).run() : editor.chain().focus().setParagraph().run()}
+                    >
+                      {level ? "标题 " + level : "正文"}
+                    </button>
+                  );
+                })}
               </FormatPicker>
             ) : (
               <>
@@ -826,7 +1505,7 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
                     <button
                       key={level}
                       type="button"
-                      className={`dw-rt-tbtn is-text${editor.isActive("heading", { level }) ? " is-active" : ""}`}
+                      className={`dw-rt-tbtn is-text${uniformBlockKind === `heading:${level}` ? " is-active" : ""}`}
                       title={`标题 ${level} (${"#".repeat(level)} 空格)`}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => editor.chain().focus().toggleHeading({ level }).run()}
@@ -1026,6 +1705,7 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
           !readOnly &&
           bubble &&
           !slash &&
+          !fence &&
           createPortal(
             <div
               className="dw-rt-bubble"
@@ -1134,6 +1814,7 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
           slash &&
           createPortal(
             <div
+              ref={slashMenuRef}
               className="dw-rt-slash-menu win-scroll"
               role="listbox"
               aria-label="插入 Markdown 块"
@@ -1154,7 +1835,10 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
                     role="option"
                     aria-selected={idx === slashIdx}
                     className={`dw-rt-slash-item${idx === slashIdx ? " is-active" : ""}`}
-                    onMouseEnter={() => setSlashIdx(idx)}
+                    onMouseEnter={() => {
+                      slashScrollByKeyRef.current = false;
+                      setSlashIdx(idx);
+                    }}
                     onClick={() => executeSlashCommand(editor, item)}
                   >
                     <span className="dw-rt-slash-icon">{item.icon}</span>
@@ -1163,6 +1847,52 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
                       <span className="dw-rt-slash-desc">{item.desc}</span>
                     </span>
                     <span className="dw-rt-slash-kbd">{item.shortcut.trim()}</span>
+                  </button>
+                ))
+              )}
+            </div>,
+            portalTarget,
+          )}
+
+        {/* Code Fence Language Autocomplete Menu (```lang) */}
+        {editor &&
+          !readOnly &&
+          fence &&
+          createPortal(
+            <div
+              ref={fenceMenuRef}
+              className="dw-rt-slash-menu dw-rt-fence-menu win-scroll"
+              role="listbox"
+              aria-label="选择代码块语言"
+              style={{ top: `${fence.top}px`, left: `${fence.left}px` }}
+              onMouseDown={(e) => e.preventDefault()}
+            >
+              <div className="dw-rt-slash-head">
+                <span>代码块语言</span>
+                <span className="dw-rt-slash-query">```{fence.query}</span>
+              </div>
+              {filteredFenceLangs.length === 0 ? (
+                <div className="dw-rt-slash-empty">没有匹配的语言</div>
+              ) : (
+                filteredFenceLangs.map((item, idx) => (
+                  <button
+                    key={item.value || "plain"}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === fenceIdx}
+                    className={`dw-rt-slash-item${idx === fenceIdx ? " is-active" : ""}`}
+                    onMouseEnter={() => {
+                      fenceScrollByKeyRef.current = false;
+                      setFenceIdx(idx);
+                    }}
+                    onClick={() => executeFenceLanguage(editor, item)}
+                  >
+                    <span className="dw-rt-slash-icon">{item.icon}</span>
+                    <span className="dw-rt-slash-meta">
+                      <span className="dw-rt-slash-label">{item.label}</span>
+                      <span className="dw-rt-slash-desc">{item.desc}</span>
+                    </span>
+                    <span className="dw-rt-slash-kbd">{item.value || "plain"}</span>
                   </button>
                 ))
               )}

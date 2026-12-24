@@ -7,7 +7,7 @@ use super::McpBackend;
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 
-const SERVER_INSTRUCTIONS: &str = "Dayweave（今序）本地任务管理 MCP 服务。默认时区为 Asia/Shanghai (+08:00)。任务排程形态包含 pool（待办池）、flex（全天或跨日，使用 dateStart/dateEnd）和 timeline（时间轴具体时段，使用 date + startTime/startMin + duration）。建议先调用 get_workspace_context 获取当前日期与可用标签；删除操作默认移入回收站（30 天可恢复）。";
+const SERVER_INSTRUCTIONS: &str = "Dayweave（今序）本地任务与笔记管理 MCP 服务。默认时区为 Asia/Shanghai (+08:00)。支持任务（pool 待办池 / flex 全天或跨日 / timeline 时间轴具体时段）、子任务排期、任务取消与重启、逾期任务与可用空档查询、重复事项规则与单次实例管理，以及 Markdown 笔记/便签与分组。建议先调用 get_workspace_context 获取当前日期、可用标签与笔记分组；任务与笔记删除均默认移入回收站（30 天可恢复）。";
 
 pub enum RpcHttpOutcome {
     Accepted,

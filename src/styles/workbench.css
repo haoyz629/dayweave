@@ -314,18 +314,25 @@
   padding: 0 10px;
   border-radius: var(--w-radius-md);
   border: none;
-  background: var(--w-accent);
-  color: var(--w-accent-on);
+  background: var(--w-btn-primary-bg);
+  color: var(--w-btn-primary-on);
+  box-shadow: var(--w-btn-primary-shadow);
   font-size: 12px;
   font-weight: 500;
+  line-height: 1;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
+  white-space: nowrap;
   cursor: pointer;
-  transition: background-color var(--w-dur-fast) var(--w-ease);
+  transition: background-color var(--w-dur-fast) var(--w-ease), transform var(--w-dur-fast) var(--w-ease);
 }
 .dw-enter-day-btn:hover {
-  background: var(--w-accent-hover);
+  background: var(--w-btn-primary-hover);
+}
+.dw-enter-day-btn:active {
+  transform: translateY(1px);
 }
 
 .dw-woven-header {
@@ -1229,10 +1236,12 @@
 }
 .dw-canvas-title {
   margin: 0;
-  font-size: 18px;
-  font-weight: 700;
+  font-family: var(--w-module-title-font);
+  font-size: var(--w-module-title-size);
+  font-weight: var(--w-module-title-weight);
+  line-height: var(--w-module-title-line-height);
+  letter-spacing: var(--w-module-title-tracking);
   color: var(--w-text);
-  letter-spacing: -0.015em;
 }
 .dw-canvas-sub {
   font-size: 12px;
@@ -1312,19 +1321,23 @@
   width: 30px;
   height: 30px;
   border-radius: var(--w-radius-md);
-  border: 1px solid var(--w-border-strong);
+  border: var(--w-card-border-w) solid var(--w-border-strong);
   background: var(--w-btn-ghost-bg);
   color: var(--w-text-2);
+  box-shadow: var(--w-btn-ghost-shadow);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: color var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease), background var(--w-dur-fast) var(--w-ease);
+  transition: color var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease), background-color var(--w-dur-fast) var(--w-ease), transform var(--w-dur-fast) var(--w-ease);
 }
 .dw-step-icon-btn:hover {
   color: var(--w-accent-ink);
   border-color: var(--w-accent-border);
   background: var(--w-btn-ghost-hover);
+}
+.dw-step-icon-btn:active {
+  transform: translateY(1px);
 }
 
 /* ---- Day Timeline (60px / hour, 00:00-24:00) ---- */
@@ -3514,11 +3527,17 @@
   align-items: center;
   gap: 3px;
 }
+.dw-week-allday-bar-title > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .dw-week-allday-days {
   font-family: var(--w-font-mono);
   font-size: 10px;
   color: var(--w-text-2);
   flex-shrink: 0;
+  white-space: nowrap;
 }
 .dw-week-allday-more-btn {
   pointer-events: auto;

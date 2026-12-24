@@ -15,13 +15,13 @@ use crate::domain::{
 };
 use crate::error::AppError;
 
-use super::McpBackend;
+use super::{tools_notes, tools_recurring, tools_schedule, McpBackend};
 
 pub const MAX_BATCH_SIZE: usize = 50;
 pub const DEFAULT_LIST_LIMIT: usize = 50;
 pub const MAX_LIST_LIMIT: usize = 200;
 
-const KNOWN_TOOLS: &[&str] = &[
+const CORE_TOOLS: &[&str] = &[
     "get_workspace_context",
     "list_tasks",
     "get_task",
@@ -65,10 +65,15 @@ impl From<AppError> for ToolCallError {
 }
 
 pub fn is_known_tool(name: &str) -> bool {
-    KNOWN_TOOLS.contains(&name)
+    CORE_TOOLS.contains(&name)
+        || tools_notes::KNOWN_TOOLS.contains(&name)
+        || tools_recurring::KNOWN_TOOLS.contains(&name)
+        || tools_schedule::KNOWN_TOOLS.contains(&name)
 }
 
-fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+pub(super) fn deserialize_double_option<'de, T, D>(
+    deserializer: D,
+) -> Result<Option<Option<T>>, D::Error>
 where
     T: Deserialize<'de>,
     D: Deserializer<'de>,
@@ -104,7 +109,7 @@ pub fn parse_time_str(raw: &str, allow_24_00: bool) -> Result<i64, String> {
     Ok(hours * 60 + mins)
 }
 
-fn resolve_start_min(
+pub(super) fn resolve_start_min(
     start_time: Option<&str>,
     start_min: Option<i64>,
 ) -> Result<Option<i64>, String> {
@@ -131,7 +136,7 @@ fn resolve_start_min(
     Ok(resolved)
 }
 
-fn validate_duration_value(duration: i64) -> Result<i64, String> {
+pub(super) fn validate_duration_value(duration: i64) -> Result<i64, String> {
     if !(MIN_DURATION_MINUTES..=MAX_DURATION_MINUTES).contains(&duration) {
         return Err(format!(
             "持续时长必须在 {MIN_DURATION_MINUTES} 至 {MAX_DURATION_MINUTES} 分钟之间"
@@ -140,7 +145,7 @@ fn validate_duration_value(duration: i64) -> Result<i64, String> {
     Ok(duration)
 }
 
-fn validate_timeline_bounds(start_min: i64, duration: i64) -> Result<(), String> {
+pub(super) fn validate_timeline_bounds(start_min: i64, duration: i64) -> Result<(), String> {
     validate_duration_value(duration)?;
     if !(0..=24 * 60 - MIN_DURATION_MINUTES).contains(&start_min) {
         return Err("时间轴任务开始时间必须在 00:00 至 23:45 之间".into());
@@ -155,7 +160,7 @@ fn validate_timeline_bounds(start_min: i64, duration: i64) -> Result<(), String>
     Ok(())
 }
 
-fn resolve_tag_id(tags: &[TagDto], raw: &str) -> Result<String, String> {
+pub(super) fn resolve_tag_id(tags: &[TagDto], raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(String::new());
@@ -171,15 +176,54 @@ fn resolve_tag_id(tags: &[TagDto], raw: &str) -> Result<String, String> {
     if let Some(found) = tags.iter().find(|t| t.name.to_lowercase() == lowered) {
         return Ok(found.id.clone());
     }
+    if let Some((parent_part, child_part)) = cleaned
+        .split_once('/')
+        .or_else(|| cleaned.split_once('／'))
+    {
+        let p_low = parent_part.trim().to_lowercase();
+        let c_low = child_part.trim().to_lowercase();
+        if !p_low.is_empty() && !c_low.is_empty() {
+            if let Some(parent) = tags
+                .iter()
+                .find(|t| t.parent_id.is_empty() && t.name.to_lowercase() == p_low)
+            {
+                if let Some(child) = tags
+                    .iter()
+                    .find(|t| t.parent_id == parent.id && t.name.to_lowercase() == c_low)
+                {
+                    return Ok(child.id.clone());
+                }
+            }
+        }
+    }
     let available = tags
         .iter()
-        .map(|t| format!("{} (id: {})", t.name, t.id))
+        .map(|t| {
+            if t.parent_id.is_empty() {
+                format!("{} (id: {})", t.name, t.id)
+            } else if let Some(parent) = tags.iter().find(|p| p.id == t.parent_id) {
+                format!("{}/{} (id: {})", parent.name, t.name, t.id)
+            } else {
+                format!("{} (id: {})", t.name, t.id)
+            }
+        })
         .collect::<Vec<_>>()
         .join("、");
     Err(format!("找不到标签「{raw}」。当前可用标签：{available}"))
 }
 
-fn default_timed_duration(db: &Database) -> i64 {
+pub(super) fn tag_matches_filter(tags: &[TagDto], item_tag_id: &str, filter_tag_id: &str) -> bool {
+    if filter_tag_id.is_empty() {
+        return item_tag_id.is_empty();
+    }
+    if item_tag_id == filter_tag_id {
+        return true;
+    }
+    tags.iter()
+        .any(|t| t.id == item_tag_id && t.parent_id == filter_tag_id)
+}
+
+pub(super) fn default_timed_duration(db: &Database) -> i64 {
     db.get_ui_setting("ui.default_duration")
         .ok()
         .flatten()
@@ -188,7 +232,7 @@ fn default_timed_duration(db: &Database) -> i64 {
         .unwrap_or(60)
 }
 
-fn build_tag_name_map(tags: &[TagDto]) -> HashMap<String, String> {
+pub(super) fn build_tag_name_map(tags: &[TagDto]) -> HashMap<String, String> {
     tags.iter()
         .map(|t| (t.id.clone(), t.name.clone()))
         .collect()
@@ -213,7 +257,7 @@ fn format_subtask(sub: &SubtaskDto) -> Value {
     })
 }
 
-fn format_task(task: &TaskDto, tag_names: &HashMap<String, String>) -> Value {
+pub(super) fn format_task(task: &TaskDto, tag_names: &HashMap<String, String>) -> Value {
     let is_timeline = task.mode == "timeline";
     let start_time = is_timeline.then(|| format_minutes(task.start_min));
     let end_time = is_timeline.then(|| format_minutes((task.start_min + task.duration).min(24 * 60)));
@@ -246,7 +290,10 @@ fn format_task(task: &TaskDto, tag_names: &HashMap<String, String>) -> Value {
     })
 }
 
-fn format_recurring_rule(rule: &RecurringRuleDto, tag_names: &HashMap<String, String>) -> Value {
+pub(super) fn format_recurring_rule(
+    rule: &RecurringRuleDto,
+    tag_names: &HashMap<String, String>,
+) -> Value {
     let start_time = rule.start_min.map(format_minutes);
     let end_time = rule
         .start_min
@@ -281,7 +328,10 @@ fn format_recurring_rule(rule: &RecurringRuleDto, tag_names: &HashMap<String, St
     })
 }
 
-fn format_occurrence(occ: &RecurringOccurrenceDto, tag_names: &HashMap<String, String>) -> Value {
+pub(super) fn format_occurrence(
+    occ: &RecurringOccurrenceDto,
+    tag_names: &HashMap<String, String>,
+) -> Value {
     let start_time = occ.start_min.map(format_minutes);
     let end_time = occ
         .start_min
@@ -311,7 +361,7 @@ fn format_occurrence(occ: &RecurringOccurrenceDto, tag_names: &HashMap<String, S
     })
 }
 
-fn ok_json(structured: Value) -> ToolSuccess {
+pub(super) fn ok_json(structured: Value) -> ToolSuccess {
     let text = serde_json::to_string_pretty(&structured).unwrap_or_else(|_| structured.to_string());
     ToolSuccess { text, structured }
 }
@@ -568,13 +618,19 @@ struct CreateTagArgs {
     name: String,
     #[serde(default)]
     color: Option<String>,
+    #[serde(default, alias = "parent_id", alias = "parentId")]
+    parent: Option<String>,
 }
 
 fn default_true() -> bool {
     true
 }
 
-fn parse_time_bound_value(val: &Value, field: &str, allow_24_00: bool) -> Result<i64, String> {
+pub(super) fn parse_time_bound_value(
+    val: &Value,
+    field: &str,
+    allow_24_00: bool,
+) -> Result<i64, String> {
     if let Some(s) = val.as_str() {
         return parse_time_str(s, allow_24_00);
     }
@@ -851,7 +907,7 @@ fn build_patch_task_input(
     })
 }
 
-fn weekday_cn(weekday_mon1: u32) -> &'static str {
+pub(super) fn weekday_cn(weekday_mon1: u32) -> &'static str {
     match weekday_mon1 {
         1 => "周一",
         2 => "周二",
@@ -946,7 +1002,18 @@ pub fn call_tool(
                 .map_err(|e| ToolCallError::InvalidInput(format!("参数错误：{e}")))?;
             tool_create_tag(backend, args)
         }
-        _ => Err(ToolCallError::InvalidInput(format!("未知工具：{name}"))),
+        _ => {
+            if let Some(res) = tools_notes::call_tool(backend, name, arguments.clone()) {
+                return res;
+            }
+            if let Some(res) = tools_recurring::call_tool(backend, name, arguments.clone()) {
+                return res;
+            }
+            if let Some(res) = tools_schedule::call_tool(backend, name, arguments) {
+                return res;
+            }
+            Err(ToolCallError::InvalidInput(format!("未知工具：{name}")))
+        }
     }
 }
 
@@ -955,21 +1022,49 @@ fn tool_get_workspace_context(backend: &McpBackend) -> Result<ToolSuccess, ToolC
     let today = now.format("%Y-%m-%d").to_string();
     let weekday_num = now.weekday().number_from_monday();
 
-    let (tags, tasks, trash, rules, default_duration) = backend.with_db(|db| {
+    let (
+        tags,
+        tasks,
+        trash,
+        rules,
+        archived_rules,
+        note_groups,
+        active_notes,
+        trashed_notes,
+        default_duration,
+    ) = backend.with_db(|db| {
         let tags = db.list_tags()?;
         let tasks = db.list_tasks(false)?;
         let trash = db.list_tasks(true)?;
         let rules = db.list_recurring_rules()?;
+        let archived_rules = db.list_archived_recurring_rules()?;
+        let note_groups = db.list_note_groups()?;
+        let active_notes = db.list_notes(false)?;
+        let trashed_notes = db.list_notes(true)?;
         let default_duration = db
             .get_ui_setting("ui.default_duration")?
             .and_then(|v| v.parse::<i64>().ok())
             .unwrap_or(0);
-        Ok((tags, tasks, trash, rules, default_duration))
+        Ok((
+            tags,
+            tasks,
+            trash,
+            rules,
+            archived_rules,
+            note_groups,
+            active_notes,
+            trashed_notes,
+            default_duration,
+        ))
     })?;
 
     let active_tasks: Vec<_> = tasks.iter().filter(|t| t.cancelled_at.is_none()).collect();
     let cancelled_tasks = tasks.len().saturating_sub(active_tasks.len());
     let incomplete_pool = active_tasks.iter().filter(|t| t.mode == "pool" && !t.done).count();
+    let overdue_tasks = active_tasks
+        .iter()
+        .filter(|t| tools_schedule::is_task_overdue_on(t, &today))
+        .count();
     let today_timeline = active_tasks
         .iter()
         .filter(|t| t.mode == "timeline" && t.date == today)
@@ -988,14 +1083,20 @@ fn tool_get_workspace_context(backend: &McpBackend) -> Result<ToolSuccess, ToolC
         "timezone": "Asia/Shanghai (+08:00)",
         "defaultDuration": default_duration,
         "tags": tags,
+        "noteGroups": note_groups,
         "summary": {
             "activeTasks": active_tasks.len(),
             "cancelledTasks": cancelled_tasks,
+            "overdueTasks": overdue_tasks,
             "incompletePoolTasks": incomplete_pool,
             "todayTimelineTasks": today_timeline,
             "todayFlexTasks": today_flex,
             "activeRecurringRules": active_rules,
+            "archivedRecurringRules": archived_rules.len(),
             "trashCount": trash.len(),
+            "activeNotes": active_notes.len(),
+            "trashedNotes": trashed_notes.len(),
+            "noteGroups": note_groups.len(),
         }
     })))
 }
@@ -1146,7 +1247,7 @@ fn tool_list_tasks(backend: &McpBackend, args: ListTasksArgs) -> Result<ToolSucc
             }
         }
         if let Some(ref tid) = tag_filter_id {
-            if &task.tag_id != tid {
+            if !tag_matches_filter(&tags, &task.tag_id, tid) {
                 return false;
             }
         }
@@ -1242,7 +1343,7 @@ fn tool_list_tasks(backend: &McpBackend, args: ListTasksArgs) -> Result<ToolSucc
                 }
             }
             if let Some(ref tid) = tag_filter_id {
-                if &occ.tag_id != tid {
+                if !tag_matches_filter(&tags, &occ.tag_id, tid) {
                     return false;
                 }
             }
@@ -1835,7 +1936,16 @@ fn tool_create_tag(
     args: CreateTagArgs,
 ) -> Result<ToolSuccess, ToolCallError> {
     let color = args.color.unwrap_or_else(|| "blue".to_string());
-    let created = backend.with_db_mut(|db| Ok(db.create_tag(&args.name, &color)?))?;
+    let created = backend.with_db_mut(|db| {
+        let parent_id = match args.parent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw_parent) => {
+                let tags = db.list_tags()?;
+                Some(resolve_tag_id(&tags, raw_parent).map_err(ToolCallError::InvalidInput)?)
+            }
+            None => None,
+        };
+        Ok(db.create_tag(&args.name, &color, parent_id.as_deref())?)
+    })?;
     backend.emit_workspace_updated();
     Ok(ok_json(json!({
         "tag": created
@@ -1908,10 +2018,10 @@ fn update_task_schema() -> Value {
 }
 
 pub fn list_tools() -> Value {
-    json!([
-        {
+    let mut tools = vec![
+        json!({
             "name": "get_workspace_context",
-            "description": "获取今序当前上海时区日期时间、全部可用标签和基础待办摘要。建议每次会话先调用以校准日期和标签。",
+            "description": "获取今序当前上海时区日期时间、全部可用标签、笔记分组和基础待办/笔记摘要。建议每次会话先调用以校准日期、标签和笔记分组。",
             "inputSchema": {
                 "type": "object",
                 "properties": {}
@@ -1921,8 +2031,8 @@ pub fn list_tools() -> Value {
                 "destructiveHint": false,
                 "idempotentHint": true
             }
-        },
-        {
+        }),
+        json!({
             "name": "list_tasks",
             "description": "按日期/日期范围、时段、排程形态、完成状态、标签、优先级或关键词读取任务；按日期查询时默认一并返回重复事项发生实例。",
             "inputSchema": {
@@ -1936,9 +2046,10 @@ pub fn list_tools() -> Value {
                     "modes": { "type": "array", "items": { "type": "string", "enum": ["pool", "flex", "timeline"] }, "description": "按排程形态筛选" },
                     "includePool": { "type": "boolean", "description": "按日期查询且未指定 modes 时，是否同时包含待办池 pool 任务（默认 false）" },
                     "done": { "type": "boolean", "description": "按完成状态筛选，省略表示全部" },
-                    "tag": { "type": "string", "description": "按标签名或 tagId 筛选，空字符串表示无标签" },
+                    "tag": { "type": "string", "description": "按标签名（或 父标签/子标签、tagId）筛选；传一级标签时自动包含其下二级标签，空字符串表示无标签" },
                     "priority": { "type": "string", "enum": ["", "P1", "P2"] },
                     "query": { "type": "string", "description": "关键词（匹配标题、备注与子任务）" },
+                    "includeCancelled": { "type": "boolean", "description": "是否包含已取消的任务（默认 false）" },
                     "includeDeleted": { "type": "boolean", "description": "是否包含回收站任务（默认 false）" },
                     "includeRecurring": { "type": "boolean", "description": "按日期查询时是否附带重复事项实例（默认按日期查询时为 true）" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "最多返回任务条数（默认 50，最大 200）" }
@@ -1949,8 +2060,8 @@ pub fn list_tools() -> Value {
                 "destructiveHint": false,
                 "idempotentHint": true
             }
-        },
-        {
+        }),
+        json!({
             "name": "get_task",
             "description": "按 taskId 获取单条任务的完整详情（含完整备注、所有子任务及子任务排期）。",
             "inputSchema": {
@@ -1965,8 +2076,8 @@ pub fn list_tools() -> Value {
                 "destructiveHint": false,
                 "idempotentHint": true
             }
-        },
-        {
+        }),
+        json!({
             "name": "create_task",
             "description": "创建单条任务。支持自动推断 pool/flex/timeline 形态，支持传标签名和 \"HH:MM\" 时间。",
             "inputSchema": create_task_schema(),
@@ -1975,8 +2086,8 @@ pub fn list_tools() -> Value {
                 "destructiveHint": false,
                 "idempotentHint": false
             }
-        },
-        {
+        }),
+        json!({
             "name": "batch_create_tasks",
             "description": "一次批量创建多条任务（最多 50 条），适合将一句话拆分的多项安排一次落入今序。默认单事务原子执行。",
             "inputSchema": {
@@ -1997,8 +2108,8 @@ pub fn list_tools() -> Value {
                 "destructiveHint": false,
                 "idempotentHint": false
             }
-        },
-        {
+        }),
+        json!({
             "name": "update_task",
             "description": "局部 Patch 更新单条任务（调整时间、日期、排程形态、内容、标签、优先级或标记完成）。未传入的字段严格保留原值。",
             "inputSchema": update_task_schema(),
@@ -2007,8 +2118,8 @@ pub fn list_tools() -> Value {
                 "destructiveHint": false,
                 "idempotentHint": true
             }
-        },
-        {
+        }),
+        json!({
             "name": "batch_update_tasks",
             "description": "一次批量局部更新多条任务（最多 50 条，例如批量勾选完成或顺延日程）。默认单事务原子执行。",
             "inputSchema": {
@@ -2029,8 +2140,8 @@ pub fn list_tools() -> Value {
                 "destructiveHint": false,
                 "idempotentHint": true
             }
-        },
-        {
+        }),
+        json!({
             "name": "delete_task",
             "description": "软删除单条任务（移入今序回收站，30 天内可恢复，不会直接永久清空）。",
             "inputSchema": {
@@ -2045,8 +2156,8 @@ pub fn list_tools() -> Value {
                 "destructiveHint": true,
                 "idempotentHint": false
             }
-        },
-        {
+        }),
+        json!({
             "name": "batch_delete_tasks",
             "description": "批量软删除多条任务（最多 50 条，移入回收站可恢复）。默认单事务原子执行。",
             "inputSchema": {
@@ -2067,8 +2178,8 @@ pub fn list_tools() -> Value {
                 "destructiveHint": true,
                 "idempotentHint": false
             }
-        },
-        {
+        }),
+        json!({
             "name": "restore_task",
             "description": "将回收站中的任务恢复为正常任务。",
             "inputSchema": {
@@ -2083,8 +2194,8 @@ pub fn list_tools() -> Value {
                 "destructiveHint": false,
                 "idempotentHint": false
             }
-        },
-        {
+        }),
+        json!({
             "name": "set_subtask_done",
             "description": "独立勾选或取消勾选某条子任务的完成状态，准确记录完成时间并保留子任务排期。",
             "inputSchema": {
@@ -2101,8 +2212,8 @@ pub fn list_tools() -> Value {
                 "destructiveHint": false,
                 "idempotentHint": true
             }
-        },
-        {
+        }),
+        json!({
             "name": "set_subtask_schedule",
             "description": "为全天/跨日（flex）任务的未完成子任务安排或取消具体时间轴时段（对齐 5 分钟刻度，不可跨午夜）。",
             "inputSchema": {
@@ -2129,8 +2240,8 @@ pub fn list_tools() -> Value {
                 "destructiveHint": false,
                 "idempotentHint": true
             }
-        },
-        {
+        }),
+        json!({
             "name": "list_recurring_rules",
             "description": "读取今序中的重复事项规则列表。",
             "inputSchema": {
@@ -2144,8 +2255,8 @@ pub fn list_tools() -> Value {
                 "destructiveHint": false,
                 "idempotentHint": true
             }
-        },
-        {
+        }),
+        json!({
             "name": "set_recurring_occurrence_state",
             "description": "标记某一天重复事项发生实例的完成状态、跳过状态，或覆盖当次时段。",
             "inputSchema": {
@@ -2166,8 +2277,8 @@ pub fn list_tools() -> Value {
                 "destructiveHint": false,
                 "idempotentHint": true
             }
-        },
-        {
+        }),
+        json!({
             "name": "postpone_recurring_occurrence",
             "description": "将某一天未完成的重复事项推迟一天（次日）：当日标记为跳过，并在次日生成一条保留原时段/全天模式的一次性任务；若次日已有同一重复规则实例则轻量拦截不写入。",
             "inputSchema": {
@@ -2183,15 +2294,16 @@ pub fn list_tools() -> Value {
                 "destructiveHint": false,
                 "idempotentHint": false
             }
-        },
-        {
+        }),
+        json!({
             "name": "create_tag",
-            "description": "新建任务标签。",
+            "description": "新建任务标签。传入 parent 时创建为二级标签并自动沿用父标签颜色。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "name": { "type": "string", "minLength": 1, "maxLength": 24, "description": "标签名称（不含 #，1–24 字符）" },
-                    "color": { "type": "string", "enum": ["blue", "indigo", "emerald", "amber", "rose"], "default": "blue", "description": "标签语义颜色" }
+                    "name": { "type": "string", "minLength": 1, "maxLength": 24, "description": "标签名称（全局唯一，不含 #，1–24 字符）" },
+                    "color": { "type": "string", "enum": ["blue", "indigo", "emerald", "amber", "rose"], "default": "blue", "description": "一级标签语义颜色（创建二级标签时自动采用父标签颜色）" },
+                    "parent": { "type": "string", "description": "可选父标签名称或 tagId；传入时创建为该一级标签下的二级标签" }
                 },
                 "required": ["name"]
             },
@@ -2200,8 +2312,12 @@ pub fn list_tools() -> Value {
                 "destructiveHint": false,
                 "idempotentHint": false
             }
-        }
-    ])
+        }),
+    ];
+    tools.extend(tools_schedule::tool_schemas());
+    tools.extend(tools_recurring::tool_schemas());
+    tools.extend(tools_notes::tool_schemas());
+    Value::Array(tools)
 }
 
 #[allow(dead_code)]

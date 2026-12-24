@@ -32,11 +32,29 @@ pub const KEY_LAUNCH_ON_START: &str = "ui.floating.launch_on_start";
 pub const KEY_POS_X: &str = "ui.floating.pos_x";
 pub const KEY_POS_Y: &str = "ui.floating.pos_y";
 pub const KEY_HEIGHT_TODAY: &str = "ui.floating.height_today";
+pub const KEY_HEIGHT_WEEK_COMPACT: &str = "ui.floating.height_week_compact";
+pub const KEY_HEIGHT_WEEK_BOARD: &str = "ui.floating.height_week_board";
+pub const KEY_WIDTH_WEEK_BOARD: &str = "ui.floating.width_week_board";
 pub const KEY_HEIGHT_MONTH_COMPACT: &str = "ui.floating.height_month_compact";
 pub const KEY_HEIGHT_MONTH_BOARD: &str = "ui.floating.height_month_board";
 pub const KEY_WIDTH_MONTH_BOARD: &str = "ui.floating.width_month_board";
+pub const KEY_SHARED_COMPACT_HEIGHT: &str = "ui.floating.shared_compact_height";
+pub const KEY_SHARED_BOARD_HEIGHT: &str = "ui.floating.shared_board_height";
+pub const KEY_SHARED_BOARD_WIDTH: &str = "ui.floating.shared_board_width";
 
 const COMPACT_WIDTH: f64 = 364.0;
+const SHARED_DEFAULT_COMPACT_HEIGHT: f64 = 540.0;
+const SHARED_DEFAULT_BOARD_HEIGHT: f64 = 540.0;
+const SHARED_MAX_HEIGHT: f64 = 900.0;
+const SHARED_DEFAULT_BOARD_WIDTH: f64 = 760.0;
+const SHARED_MAX_BOARD_WIDTH: f64 = 1280.0;
+const LEGACY_COMPACT_HEIGHT_KEYS: [&str; 3] = [
+    KEY_HEIGHT_TODAY,
+    KEY_HEIGHT_WEEK_COMPACT,
+    KEY_HEIGHT_MONTH_COMPACT,
+];
+const LEGACY_BOARD_HEIGHT_KEYS: [&str; 2] = [KEY_HEIGHT_WEEK_BOARD, KEY_HEIGHT_MONTH_BOARD];
+const LEGACY_BOARD_WIDTH_KEYS: [&str; 2] = [KEY_WIDTH_WEEK_BOARD, KEY_WIDTH_MONTH_BOARD];
 const DOCK_SNAP_THRESHOLD_LOGICAL: f64 = 24.0;
 const DOCK_UNDOCK_OFFSET_LOGICAL: f64 = 32.0;
 const DOCK_TAB_THICKNESS_LOGICAL: f64 = 10.0;
@@ -1315,10 +1333,16 @@ pub fn normalize_view(raw: &str) -> &'static str {
 
 pub fn normalize_expanded_view(raw: &str) -> &'static str {
     match raw {
+        "week-compact" => "week-compact",
+        "week-board" => "week-board",
         "month-compact" => "month-compact",
         "month-board" => "month-board",
         _ => "today",
     }
+}
+
+pub fn is_wide_board_view(view: &str) -> bool {
+    matches!(normalize_view(view), "week-board" | "month-board")
 }
 
 pub fn normalize_layer(raw: &str) -> &'static str {
@@ -1397,15 +1421,18 @@ pub fn height_bounds_for_view(view: &str) -> (f64, f64, f64) {
         return (h, h, h);
     }
     match normalize_view(view) {
-        "month-compact" => (440.0, 540.0, 860.0),
-        "month-board" => (380.0, 496.0, 900.0),
-        _ => (340.0, 480.0, 860.0),
+        "week-compact" => (400.0, SHARED_DEFAULT_COMPACT_HEIGHT, SHARED_MAX_HEIGHT),
+        "week-board" => (380.0, SHARED_DEFAULT_BOARD_HEIGHT, SHARED_MAX_HEIGHT),
+        "month-compact" => (440.0, SHARED_DEFAULT_COMPACT_HEIGHT, SHARED_MAX_HEIGHT),
+        "month-board" => (380.0, SHARED_DEFAULT_BOARD_HEIGHT, SHARED_MAX_HEIGHT),
+        _ => (340.0, SHARED_DEFAULT_COMPACT_HEIGHT, SHARED_MAX_HEIGHT),
     }
 }
 
 pub fn width_bounds_for_view(view: &str) -> (f64, f64, f64) {
     match normalize_view(view) {
-        "month-board" => (500.0, 668.0, 1280.0),
+        "week-board" => (560.0, SHARED_DEFAULT_BOARD_WIDTH, SHARED_MAX_BOARD_WIDTH),
+        "month-board" => (500.0, SHARED_DEFAULT_BOARD_WIDTH, SHARED_MAX_BOARD_WIDTH),
         _ => (COMPACT_WIDTH, COMPACT_WIDTH, COMPACT_WIDTH),
     }
 }
@@ -1423,38 +1450,188 @@ pub fn clamp_width_for_view(view: &str, w: f64) -> f64 {
 fn height_key_for_view(view: &str) -> Option<&'static str> {
     match normalize_view(view) {
         "today" => Some(KEY_HEIGHT_TODAY),
+        "week-compact" => Some(KEY_HEIGHT_WEEK_COMPACT),
+        "week-board" => Some(KEY_HEIGHT_WEEK_BOARD),
         "month-compact" => Some(KEY_HEIGHT_MONTH_COMPACT),
         "month-board" => Some(KEY_HEIGHT_MONTH_BOARD),
         _ => None,
     }
 }
 
-fn read_saved_height(app: &AppHandle, view: &str) -> f64 {
+fn shared_height_key_for_view(view: &str) -> Option<&'static str> {
+    match normalize_view(view) {
+        "today" | "week-compact" | "month-compact" => Some(KEY_SHARED_COMPACT_HEIGHT),
+        "week-board" | "month-board" => Some(KEY_SHARED_BOARD_HEIGHT),
+        _ => None,
+    }
+}
+
+fn legacy_height_keys_for_view(view: &str) -> &'static [&'static str] {
+    match normalize_view(view) {
+        "today" | "week-compact" | "month-compact" => &LEGACY_COMPACT_HEIGHT_KEYS,
+        "week-board" | "month-board" => &LEGACY_BOARD_HEIGHT_KEYS,
+        _ => &[],
+    }
+}
+
+fn width_key_for_view(view: &str) -> Option<&'static str> {
+    match normalize_view(view) {
+        "week-board" => Some(KEY_WIDTH_WEEK_BOARD),
+        "month-board" => Some(KEY_WIDTH_MONTH_BOARD),
+        _ => None,
+    }
+}
+
+fn read_setting_f64(db: &crate::database::Database, key: &str) -> Option<f64> {
+    db.get_ui_setting(key)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+}
+
+fn resolve_height_for_view(
+    view: &str,
+    shared_height: Option<f64>,
+    legacy_view_height: Option<f64>,
+    fallback_legacy_height: Option<f64>,
+) -> f64 {
     let (_, default_h, _) = height_bounds_for_view(view);
-    let Some(key) = height_key_for_view(view) else {
+    if height_key_for_view(view).is_none() {
+        return default_h;
+    }
+    let raw = shared_height
+        .or(legacy_view_height)
+        .or(fallback_legacy_height)
+        .unwrap_or(default_h);
+    clamp_height_for_view(view, raw)
+}
+
+fn resolve_width_for_view(
+    view: &str,
+    shared_board_width: Option<f64>,
+    legacy_view_width: Option<f64>,
+    fallback_legacy_width: Option<f64>,
+) -> f64 {
+    let (_, default_w, _) = width_bounds_for_view(view);
+    if width_key_for_view(view).is_none() {
+        return default_w;
+    }
+    let raw = shared_board_width
+        .or(legacy_view_width)
+        .or(fallback_legacy_width)
+        .unwrap_or(default_w);
+    clamp_width_for_view(view, raw)
+}
+
+fn read_saved_height_from_db(db: &crate::database::Database, view: &str) -> f64 {
+    let (_, default_h, _) = height_bounds_for_view(view);
+    let (Some(shared_key), Some(view_key)) = (shared_height_key_for_view(view), height_key_for_view(view))
+    else {
         return default_h;
     };
+    let shared = read_setting_f64(db, shared_key);
+    let legacy_view = read_setting_f64(db, view_key);
+    let fallback = if shared.is_none() && legacy_view.is_none() {
+        legacy_height_keys_for_view(view)
+            .iter()
+            .find_map(|k| read_setting_f64(db, k))
+    } else {
+        None
+    };
+    resolve_height_for_view(view, shared, legacy_view, fallback)
+}
+
+fn read_saved_width_from_db(db: &crate::database::Database, view: &str) -> f64 {
+    let (_, default_w, _) = width_bounds_for_view(view);
+    let Some(view_key) = width_key_for_view(view) else {
+        return default_w;
+    };
+    let shared = read_setting_f64(db, KEY_SHARED_BOARD_WIDTH);
+    let legacy_view = read_setting_f64(db, view_key);
+    let fallback = if shared.is_none() && legacy_view.is_none() {
+        LEGACY_BOARD_WIDTH_KEYS
+            .iter()
+            .find_map(|k| read_setting_f64(db, k))
+    } else {
+        None
+    };
+    resolve_width_for_view(view, shared, legacy_view, fallback)
+}
+
+fn seed_shared_size_from_view_in_db(db: &mut crate::database::Database, prev_view: &str) {
+    if let Some(shared_hkey) = shared_height_key_for_view(prev_view) {
+        let group_legacy_keys = legacy_height_keys_for_view(prev_view);
+        if read_setting_f64(db, shared_hkey).is_none()
+            && group_legacy_keys.iter().any(|k| read_setting_f64(db, k).is_some())
+        {
+            let resolved = read_saved_height_from_db(db, prev_view) as i32;
+            let _ = db.set_ui_setting(shared_hkey, &resolved.to_string());
+        }
+    }
+    if read_setting_f64(db, KEY_SHARED_BOARD_WIDTH).is_none()
+        && width_key_for_view(prev_view).is_some()
+        && LEGACY_BOARD_WIDTH_KEYS.iter().any(|k| read_setting_f64(db, k).is_some())
+    {
+        let resolved = read_saved_width_from_db(db, prev_view) as i32;
+        let _ = db.set_ui_setting(KEY_SHARED_BOARD_WIDTH, &resolved.to_string());
+    }
+}
+
+fn persist_resized_size_in_db(
+    db: &mut crate::database::Database,
+    view: &str,
+    edges: ResizeEdges,
+    logical_w: f64,
+    logical_h: f64,
+) {
+    if edges.top || edges.bottom {
+        if let (Some(shared_hkey), Some(key)) = (shared_height_key_for_view(view), height_key_for_view(view)) {
+            let clamped_h = clamp_height_for_view(view, logical_h) as i32;
+            let h_str = clamped_h.to_string();
+            let _ = db.set_ui_setting(shared_hkey, &h_str);
+            let _ = db.set_ui_setting(key, &h_str);
+        }
+    }
+    if edges.left || edges.right {
+        if let Some(wkey) = width_key_for_view(view) {
+            let clamped_w = clamp_width_for_view(view, logical_w) as i32;
+            let w_str = clamped_w.to_string();
+            let _ = db.set_ui_setting(KEY_SHARED_BOARD_WIDTH, &w_str);
+            let _ = db.set_ui_setting(wkey, &w_str);
+        }
+    }
+}
+
+fn seed_shared_size_from_view(app: &AppHandle, prev_view: &str) {
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut db) = state.database.lock() {
+            seed_shared_size_from_view_in_db(&mut db, prev_view);
+        }
+    }
+}
+
+fn read_saved_height(app: &AppHandle, view: &str) -> f64 {
+    let (_, default_h, _) = height_bounds_for_view(view);
+    if height_key_for_view(view).is_none() {
+        return default_h;
+    }
     if let Some(state) = app.try_state::<AppState>() {
         if let Ok(db) = state.database.lock() {
-            if let Ok(Some(v)) = db.get_ui_setting(key) {
-                if let Ok(parsed) = v.parse::<f64>() {
-                    return clamp_height_for_view(view, parsed);
-                }
-            }
+            return read_saved_height_from_db(&db, view);
         }
     }
     default_h
 }
 
-fn read_saved_board_width(app: &AppHandle) -> f64 {
-    let (_, default_w, _) = width_bounds_for_view("month-board");
+fn read_saved_width_for_view(app: &AppHandle, view: &str) -> f64 {
+    let (_, default_w, _) = width_bounds_for_view(view);
+    if width_key_for_view(view).is_none() {
+        return default_w;
+    }
     if let Some(state) = app.try_state::<AppState>() {
         if let Ok(db) = state.database.lock() {
-            if let Ok(Some(v)) = db.get_ui_setting(KEY_WIDTH_MONTH_BOARD) {
-                if let Ok(parsed) = v.parse::<f64>() {
-                    return clamp_width_for_view("month-board", parsed);
-                }
-            }
+            return read_saved_width_from_db(&db, view);
         }
     }
     default_w
@@ -1469,8 +1646,8 @@ pub fn logical_size_for_view(app: &AppHandle, view: &str, panel_open: bool) -> (
     if let Some(size) = fixed_view_size(view, panel_open) {
         return size;
     }
-    let width = if view == "month-board" {
-        read_saved_board_width(app)
+    let width = if is_wide_board_view(view) {
+        read_saved_width_for_view(app, view)
     } else {
         COMPACT_WIDTH
     };
@@ -2626,6 +2803,7 @@ pub fn toggle_visible(app: &AppHandle) -> Result<FloatingStateDto, String> {
 pub fn set_view(app: &AppHandle, view: &str) -> Result<FloatingStateDto, String> {
     let normalized = normalize_view(view);
     let prev = read_state(app);
+    seed_shared_size_from_view(app, &prev.view);
     if normalized == "capsule" {
         if prev.view != "capsule" {
             let _ = write_setting(app, KEY_LAST_EXPANDED_VIEW, normalize_expanded_view(&prev.view));
@@ -2981,7 +3159,8 @@ fn open_from_shortcut(app: &AppHandle, state: &FloatingStateDto) {
     if state.view == "capsule" {
         runtime.capsule_quick_open.store(true, Ordering::SeqCst);
         resize_preserving_anchor(app, &win, &state.view, true);
-    } else if state.view == "month-board" {
+    } else if is_wide_board_view(&state.view) {
+        seed_shared_size_from_view(app, &state.view);
         let _ = write_setting(app, KEY_VIEW, "today");
         sync_active_view(app, "today");
         resize_preserving_anchor(app, &win, "today", false);
@@ -3239,8 +3418,8 @@ pub fn begin_resize(app: &AppHandle, edge: &str) -> Result<(), String> {
         return Ok(());
     }
     let mut edges = ResizeEdges::parse(edge);
-    // Only Desktop Month Board supports horizontal resizing; Today & Compact Month stay vertical-only
-    if state.view != "month-board" {
+    // Only wide board views (Week Board & Month Board) support horizontal resizing; compact views stay vertical-only
+    if !is_wide_board_view(&state.view) {
         edges.left = false;
         edges.right = false;
         if !edges.top {
@@ -3349,13 +3528,17 @@ pub fn end_resize(app: &AppHandle) -> Result<(), String> {
     let state = read_state(app);
     if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
         if let Ok(size) = win.outer_size() {
-            if let Some(key) = height_key_for_view(&state.view) {
-                let logical_h = clamp_height_for_view(&state.view, size.height as f64 / session.scale);
-                let _ = write_setting(app, key, &(logical_h as i32).to_string());
-            }
-            if state.view == "month-board" {
-                let logical_w = clamp_width_for_view("month-board", size.width as f64 / session.scale);
-                let _ = write_setting(app, KEY_WIDTH_MONTH_BOARD, &(logical_w as i32).to_string());
+            if let Some(db_state) = app.try_state::<AppState>() {
+                if let Ok(mut db) = db_state.database.lock() {
+                    seed_shared_size_from_view_in_db(&mut db, &state.view);
+                    persist_resized_size_in_db(
+                        &mut db,
+                        &state.view,
+                        session.edges,
+                        size.width as f64 / session.scale,
+                        size.height as f64 / session.scale,
+                    );
+                }
             }
             if let Ok(pos) = win.outer_position() {
                 let w = size.width as i32;
@@ -3565,7 +3748,7 @@ fn position_window_safely(
     let (w_phys, h_phys) = explicit_size
         .map(|(w, h, _, _)| (w, h))
         .or_else(|| win.outer_size().ok().map(|s| (s.width as i32, s.height as i32)))
-        .unwrap_or(((COMPACT_WIDTH * scale) as i32, (480.0 * scale) as i32));
+        .unwrap_or(((COMPACT_WIDTH * scale) as i32, (SHARED_DEFAULT_COMPACT_HEIGHT * scale) as i32));
 
     let (x, y) = if let Some((sx, sy)) = saved {
         if is_point_on_any_monitor(sx + w_phys / 2, sy + 24) {
@@ -5722,12 +5905,20 @@ mod tests {
 
     #[test]
     fn normalizes_views_layers_and_opacity() {
+        assert_eq!(normalize_view("week-compact"), "week-compact");
+        assert_eq!(normalize_view("week-board"), "week-board");
         assert_eq!(normalize_view("month-board"), "month-board");
         assert_eq!(normalize_view("focus"), "today");
         assert_eq!(normalize_view("capsule"), "capsule");
         assert_eq!(normalize_view("unknown"), "today");
+        assert_eq!(normalize_expanded_view("week-compact"), "week-compact");
+        assert_eq!(normalize_expanded_view("week-board"), "week-board");
         assert_eq!(normalize_expanded_view("month-board"), "month-board");
         assert_eq!(normalize_expanded_view("month-compact"), "month-compact");
+        assert!(is_wide_board_view("week-board"));
+        assert!(is_wide_board_view("month-board"));
+        assert!(!is_wide_board_view("week-compact"));
+        assert!(!is_wide_board_view("today"));
         assert_eq!(normalize_expanded_view("focus"), "today");
         assert_eq!(normalize_expanded_view("capsule"), "today");
         assert_eq!(normalize_layer("desktop"), "desktop");
@@ -5749,7 +5940,12 @@ mod tests {
         assert_eq!(clamp_opacity(100), 75);
         assert_eq!(clamp_height_for_view("today", 200.0), 340.0);
         assert_eq!(clamp_height_for_view("today", 620.0), 620.0);
-        assert_eq!(clamp_height_for_view("today", 1200.0), 860.0);
+        assert_eq!(clamp_height_for_view("today", 1200.0), 900.0);
+        assert_eq!(clamp_height_for_view("week-compact", 300.0), 400.0);
+        assert_eq!(clamp_height_for_view("week-board", 300.0), 380.0);
+        assert_eq!(clamp_width_for_view("week-board", 400.0), 560.0);
+        assert_eq!(clamp_width_for_view("week-board", 840.0), 840.0);
+        assert_eq!(clamp_width_for_view("week-board", 2000.0), 1280.0);
         assert_eq!(clamp_height_for_view("month-compact", 350.0), 440.0);
         assert_eq!(clamp_width_for_view("month-board", 300.0), 500.0);
         assert_eq!(clamp_width_for_view("month-board", 880.0), 880.0);
@@ -5757,11 +5953,96 @@ mod tests {
     }
 
     #[test]
+    fn resizing_views_links_compact_and_expanded_groups_independently() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut db = crate::database::Database::open(dir.path().join("shared.sqlite3")).expect("test db");
+
+        // Unified defaults keep all compact views identical and all expanded boards identical.
+        for view in ["today", "week-compact", "month-compact"] {
+            assert_eq!(read_saved_width_from_db(&db, view), COMPACT_WIDTH);
+            assert_eq!(read_saved_height_from_db(&db, view), SHARED_DEFAULT_COMPACT_HEIGHT);
+        }
+        for view in ["week-board", "month-board"] {
+            assert_eq!(read_saved_width_from_db(&db, view), SHARED_DEFAULT_BOARD_WIDTH);
+            assert_eq!(read_saved_height_from_db(&db, view), SHARED_DEFAULT_BOARD_HEIGHT);
+        }
+
+        // Resizing Today vertically maps height across compact views only; expanded boards stay independent.
+        persist_resized_size_in_db(&mut db, "today", ResizeEdges::parse("bottom"), COMPACT_WIDTH, 680.0);
+        for view in ["today", "week-compact", "month-compact"] {
+            assert_eq!(read_saved_height_from_db(&db, view), 680.0, "compact height must map to {view}");
+        }
+        for view in ["week-board", "month-board"] {
+            assert_eq!(
+                read_saved_height_from_db(&db, view),
+                SHARED_DEFAULT_BOARD_HEIGHT,
+                "compact resize must not alter expanded {view}"
+            );
+        }
+
+        // Resizing Week Board (corner) maps both width and height to Month Board only; compact views stay untouched.
+        persist_resized_size_in_db(&mut db, "week-board", ResizeEdges::parse("bottom-right"), 920.0, 740.0);
+        for view in ["week-board", "month-board"] {
+            assert_eq!(read_saved_width_from_db(&db, view), 920.0, "board width must map to {view}");
+            assert_eq!(read_saved_height_from_db(&db, view), 740.0, "board height must map to {view}");
+        }
+        for view in ["today", "week-compact", "month-compact"] {
+            assert_eq!(read_saved_height_from_db(&db, view), 680.0, "board resize must not alter compact {view}");
+        }
+
+        // Resizing Today below month-compact minimum clamps target compact views safely without losing raw height,
+        // and horizontal-only board resize preserves both board height and compact height untouched.
+        persist_resized_size_in_db(&mut db, "today", ResizeEdges::parse("bottom"), COMPACT_WIDTH, 360.0);
+        assert_eq!(read_saved_height_from_db(&db, "today"), 360.0);
+        assert_eq!(read_saved_height_from_db(&db, "week-compact"), 400.0);
+        assert_eq!(read_saved_height_from_db(&db, "month-compact"), 440.0);
+        assert_eq!(read_saved_height_from_db(&db, "week-board"), 740.0);
+        assert_eq!(read_saved_height_from_db(&db, "month-board"), 740.0);
+
+        persist_resized_size_in_db(&mut db, "month-board", ResizeEdges::parse("right"), 840.0, 740.0);
+        assert_eq!(read_saved_width_from_db(&db, "week-board"), 840.0);
+        assert_eq!(read_saved_height_from_db(&db, "week-board"), 740.0);
+        assert_eq!(read_saved_height_from_db(&db, "today"), 360.0);
+
+        // Legacy per-view settings seed each group independently on first view switch.
+        let mut legacy_db =
+            crate::database::Database::open(dir.path().join("legacy.sqlite3")).expect("legacy test db");
+        legacy_db.set_ui_setting(KEY_HEIGHT_TODAY, "640").unwrap();
+        legacy_db.set_ui_setting(KEY_HEIGHT_WEEK_COMPACT, "520").unwrap();
+        legacy_db.set_ui_setting(KEY_HEIGHT_WEEK_BOARD, "700").unwrap();
+        legacy_db.set_ui_setting(KEY_HEIGHT_MONTH_BOARD, "500").unwrap();
+        legacy_db.set_ui_setting(KEY_WIDTH_WEEK_BOARD, "880").unwrap();
+        legacy_db.set_ui_setting(KEY_WIDTH_MONTH_BOARD, "668").unwrap();
+        seed_shared_size_from_view_in_db(&mut legacy_db, "today");
+        assert_eq!(read_saved_height_from_db(&legacy_db, "week-compact"), 640.0);
+        assert_eq!(read_saved_height_from_db(&legacy_db, "month-compact"), 640.0);
+        assert_eq!(read_saved_height_from_db(&legacy_db, "week-board"), 700.0);
+        seed_shared_size_from_view_in_db(&mut legacy_db, "week-board");
+        assert_eq!(read_saved_width_from_db(&legacy_db, "month-board"), 880.0);
+        assert_eq!(read_saved_height_from_db(&legacy_db, "month-board"), 700.0);
+        assert_eq!(read_saved_height_from_db(&legacy_db, "today"), 640.0);
+
+        // Fallback legacy seeding stays strictly inside its own group (compact vs expanded).
+        let mut fallback_db =
+            crate::database::Database::open(dir.path().join("legacy-fallback.sqlite3")).expect("fallback test db");
+        fallback_db.set_ui_setting(KEY_HEIGHT_WEEK_COMPACT, "620").unwrap();
+        fallback_db.set_ui_setting(KEY_HEIGHT_MONTH_COMPACT, "700").unwrap();
+        assert_eq!(read_saved_height_from_db(&fallback_db, "today"), 620.0);
+        assert_eq!(read_saved_height_from_db(&fallback_db, "week-board"), SHARED_DEFAULT_BOARD_HEIGHT);
+        seed_shared_size_from_view_in_db(&mut fallback_db, "today");
+        assert_eq!(read_saved_height_from_db(&fallback_db, "month-compact"), 620.0);
+        assert_eq!(read_saved_height_from_db(&fallback_db, "month-board"), SHARED_DEFAULT_BOARD_HEIGHT);
+    }
+
+    #[test]
     fn fixed_panel_sizes_are_temporary_and_independent_of_saved_heights() {
         let runtime = FloatingRuntime::new();
-        for view in ["today", "month-compact", "capsule"] {
+        for view in ["today", "week-compact", "month-compact", "capsule"] {
             assert_eq!(width_bounds_for_view(view), (364.0, 364.0, 364.0));
+            assert_eq!(width_key_for_view(view), None);
         }
+        assert_eq!(width_key_for_view("week-board"), Some(KEY_WIDTH_WEEK_BOARD));
+        assert_eq!(width_key_for_view("month-board"), Some(KEY_WIDTH_MONTH_BOARD));
         let view = "capsule";
         let closed = (364.0, 46.0);
         let open = (364.0, 152.0);
@@ -5772,7 +6053,7 @@ mod tests {
         assert!(runtime.close_panel(view));
         assert!(!runtime.close_panel(view));
         assert_eq!(fixed_view_size(view, runtime.panel_open(view)), Some(closed));
-        for view in ["today", "month-compact", "month-board"] {
+        for view in ["today", "week-compact", "week-board", "month-compact", "month-board"] {
             assert!(runtime.panel_flag(view).is_none());
             assert!(fixed_view_size(view, true).is_none());
             assert!(height_key_for_view(view).is_some());

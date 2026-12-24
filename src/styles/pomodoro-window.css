@@ -227,6 +227,19 @@
   justify-content: flex-start;
 }
 
+.dw-pw-root[data-edge="top"] {
+  padding-top: 0;
+  align-items: flex-start;
+  justify-content: center;
+}
+
+.dw-pw-root.is-dock-fin,
+.dw-pw-root.is-dock-fin[data-edge] {
+  padding: 0;
+  align-items: stretch;
+  justify-content: stretch;
+}
+
 .dw-pw-root.is-mini {
   align-items: center;
   justify-content: center;
@@ -264,7 +277,9 @@
 }
 
 .dw-pw-frame > .dw-pw-mini::after,
-.dw-pw-frame > .dw-pw-mini::before {
+.dw-pw-frame > .dw-pw-mini::before,
+.dw-pw-frame > .dw-pw-top-bar::after,
+.dw-pw-frame > .dw-pw-top-bar::before {
   border-width: 2px;
 }
 
@@ -314,6 +329,10 @@
 
 .dw-pw-root[data-edge="left"][data-dodging="false"] :is(.dw-pw-win, .dw-pw-edge-tab) {
   border-radius: 0 var(--pw-radius) var(--pw-radius) 0;
+}
+
+.dw-pw-root[data-edge="top"] :is(.dw-pw-win, .dw-pw-top-bar) {
+  border-radius: 0 0 var(--pw-radius) var(--pw-radius);
 }
 
 /* =========================================================================
@@ -394,6 +413,12 @@
 }
 
 .dw-pw-edge-gauge {
+  height: 5px;
+}
+
+.dw-pw-top-gauge {
+  flex: 1 1 48px;
+  min-width: 40px;
   height: 6px;
 }
 
@@ -433,26 +458,34 @@
 }
 
 /* =========================================================================
-   FORM 3: EDGE-DOCKED TAB (120x88px = 22px Move-Icon Bar + 66px Expand Body)
+   FORM 3: EDGE-DOCKED STATES
+   - Side running/flow tab: 118x52px (18px outer-side vertical 6-dot grip + 100px body)
+   - Top running/flow slim bar: 214x36px (single row + 20px right vertical 6-dot grip)
+   - Paused / idle full-collapse edge fin: 10x84px (Left/Right) or 108x10px (Top)
    ========================================================================= */
 
 .dw-pw-edge-tab {
-  width: 120px;
-  height: 88px;
+  width: 118px;
+  height: 52px;
   padding: 0;
   gap: 0;
+  flex-direction: row;
   align-items: stretch;
   justify-content: stretch;
   user-select: none;
 }
 
+.dw-pw-root[data-edge="left"] .dw-pw-edge-tab {
+  flex-direction: row-reverse;
+}
+
 .dw-pw-edge-drag {
-  flex: 0 0 22px;
-  height: 22px;
-  width: 100%;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 100%;
   padding: 0;
   border: none;
-  border-bottom: 1px solid var(--pw-hairline);
+  border-right: 1px solid var(--pw-hairline);
   background: var(--pw-surface-sub);
   color: var(--w-text-3);
   display: flex;
@@ -462,6 +495,11 @@
   user-select: none;
   touch-action: none;
   transition: background-color var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-pw-root[data-edge="left"] .dw-pw-edge-drag {
+  border-right: none;
+  border-left: 1px solid var(--pw-hairline);
 }
 
 .dw-pw-edge-drag:hover {
@@ -477,20 +515,28 @@
 }
 
 .dw-pw-edge-drag:focus-visible,
-.dw-pw-edge-expand:focus-visible {
+.dw-pw-edge-expand:focus-visible,
+.dw-pw-top-drag:focus-visible,
+.dw-pw-top-expand:focus-visible {
   outline: 2px solid var(--w-focus-outline);
   outline-offset: -2px;
 }
 
 :root[data-style="terrazzo"] .dw-pw-edge-drag {
-  border-bottom: 1.5px solid var(--w-card-border);
+  border-right: 1.5px solid var(--w-card-border);
+}
+
+:root[data-style="terrazzo"] .dw-pw-root[data-edge="left"] .dw-pw-edge-drag {
+  border-right: none;
+  border-left: 1.5px solid var(--w-card-border);
 }
 
 .dw-pw-edge-expand {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
-  width: 100%;
-  padding: 7px var(--pw-sp-3);
+  height: 100%;
+  padding: 6px 9px;
   border: none;
   background: transparent;
   color: inherit;
@@ -498,7 +544,7 @@
   flex-direction: column;
   align-items: stretch;
   justify-content: center;
-  gap: 7px;
+  gap: 5px;
   cursor: pointer;
   user-select: none;
   text-align: left;
@@ -511,7 +557,7 @@
 
 .dw-pw-edge-top {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: var(--pw-sp-1);
 }
@@ -520,7 +566,8 @@
   display: inline-flex;
   gap: var(--pw-sp-1);
   align-items: center;
-  font: 700 15px/1.1 var(--w-font-mono);
+  min-width: 0;
+  font: 700 13.5px/1.05 var(--w-font-mono);
   letter-spacing: -0.02em;
 }
 
@@ -530,11 +577,335 @@
   font-weight: 700;
   color: var(--p-ink);
   line-height: 1;
+  flex-shrink: 0;
 }
 
 .dw-pw-root[data-complete="true"] .dw-pw-edge-time,
-.dw-pw-root[data-flow="true"] .dw-pw-edge-time {
+.dw-pw-root[data-flow="true"] .dw-pw-edge-time,
+.dw-pw-root[data-complete="true"] .dw-pw-top-time,
+.dw-pw-root[data-flow="true"] .dw-pw-top-time {
   color: var(--p-ink);
+}
+
+/* Top-Docked Running Single-Row Slim Bar (214x36px, 6-dot drag grip on right) */
+.dw-pw-top-bar {
+  width: 214px;
+  height: 36px;
+  border-radius: 0 0 var(--pw-radius) var(--pw-radius);
+  background: var(--pw-surface-float);
+  box-shadow: var(--pw-shadow-mini);
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  overflow: hidden;
+  position: relative;
+  z-index: 1;
+  user-select: none;
+}
+
+.dw-pw-top-expand {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0 10px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-pw-top-expand:hover {
+  background: color-mix(in oklab, var(--p-color) 5%, transparent);
+}
+
+.dw-pw-top-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: 700 13.5px/1 var(--w-font-mono);
+  letter-spacing: -0.02em;
+  color: var(--w-text);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dw-pw-top-pct {
+  font-family: var(--w-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--p-ink);
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dw-pw-top-drag {
+  flex: 0 0 20px;
+  width: 20px;
+  height: 100%;
+  padding: 0;
+  border: none;
+  border-left: 1px solid var(--pw-hairline);
+  background: var(--pw-surface-sub);
+  color: var(--w-text-3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  transition: background-color var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-pw-top-drag:hover {
+  background: color-mix(in oklab, var(--p-color) 11%, var(--pw-surface-sub));
+  color: var(--w-text);
+}
+
+.dw-pw-top-drag:active,
+.dw-pw-top-bar.is-dragging .dw-pw-top-drag {
+  cursor: grabbing;
+  background: color-mix(in oklab, var(--p-color) 16%, var(--pw-surface-sub));
+  color: var(--p-ink);
+}
+
+:root[data-style="terrazzo"] .dw-pw-top-drag {
+  border-left: 1.5px solid var(--w-card-border);
+}
+
+/* 10px Full-Collapse Edge Fin (Paused / Idle, aligned with FloatingApp dock fin) */
+.dw-pw-root {
+  --pw-fin-fill: color-mix(in oklab, var(--w-card) 92%, var(--w-bg-base));
+  --pw-fin-fill-hover: var(--w-card-hover);
+  --pw-fin-edge: color-mix(in oklab, var(--w-border-strong) 88%, var(--w-text) 12%);
+  --pw-fin-rim: color-mix(in oklab, var(--w-surface) 88%, transparent);
+  --pw-fin-spine: color-mix(in oklab, var(--w-text-2) 48%, transparent);
+  --pw-fin-spine-track: color-mix(in oklab, var(--w-text-2) 18%, transparent);
+}
+
+.dw-pw-root[data-theme="dark"] {
+  --pw-fin-fill: color-mix(in oklab, var(--w-card) 95%, var(--w-bg-base));
+  --pw-fin-edge: color-mix(in oklab, var(--w-border-strong) 84%, var(--w-text) 16%);
+  --pw-fin-rim: color-mix(in oklab, var(--w-text) 14%, transparent);
+  --pw-fin-spine: color-mix(in oklab, var(--w-text-2) 56%, transparent);
+  --pw-fin-spine-track: color-mix(in oklab, var(--w-text-2) 22%, transparent);
+}
+
+:root[data-style="coral"] .dw-pw-root {
+  --pw-fin-fill: color-mix(in oklab, var(--w-card) 94%, var(--w-bg-base));
+  --pw-fin-edge: color-mix(in oklab, var(--w-card-border) 86%, var(--w-text) 14%);
+  --pw-fin-rim: color-mix(in oklab, var(--w-card) 92%, transparent);
+}
+
+:root[data-style="terrazzo"] .dw-pw-root {
+  --pw-fin-fill: var(--w-card);
+  --pw-fin-fill-hover: var(--w-card-hover);
+  --pw-fin-edge: var(--w-card-border);
+  --pw-fin-rim: transparent;
+  --pw-fin-spine: color-mix(in oklab, var(--w-text-2) 60%, transparent);
+  --pw-fin-spine-track: color-mix(in oklab, var(--w-text-2) 22%, transparent);
+}
+
+.dw-pw-dock-fin-btn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  display: block;
+  cursor: pointer;
+  user-select: none;
+  position: relative;
+}
+
+.dw-pw-dock-fin-btn.is-vertical {
+  width: 10px;
+  height: 84px;
+}
+
+.dw-pw-dock-fin-btn.is-horizontal {
+  width: 108px;
+  height: 10px;
+}
+
+.dw-pw-dock-fin-btn:focus {
+  outline: none;
+}
+
+.dw-pw-dock-fin-body {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform: translate3d(0, 0, 0);
+  transition: transform 140ms var(--w-ease);
+}
+
+.dw-pw-dock-fin-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.dw-pw-fin-chamfer {
+  display: none;
+}
+
+:root[data-style="terrazzo"] .dw-pw-fin-organic {
+  display: none;
+}
+
+:root[data-style="terrazzo"] .dw-pw-fin-chamfer {
+  display: block;
+}
+
+.dw-pw-fin-fill {
+  fill: var(--pw-fin-fill);
+  transition: fill 140ms var(--w-ease);
+}
+
+.dw-pw-fin-rim {
+  fill: none;
+  stroke: var(--pw-fin-rim);
+  stroke-width: 1;
+  stroke-linecap: round;
+  opacity: 0.9;
+}
+
+.dw-pw-fin-edge {
+  fill: none;
+  stroke: var(--pw-fin-edge);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  transition: stroke 140ms var(--w-ease);
+}
+
+:root[data-style="terrazzo"] .dw-pw-fin-edge {
+  stroke-width: 1.5;
+}
+
+.dw-pw-dock-fin-btn[data-fin-state="paused"] .dw-pw-fin-edge {
+  stroke: color-mix(in oklab, var(--p-color) 48%, var(--pw-fin-edge));
+}
+
+.dw-pw-fin-spine {
+  position: absolute;
+  display: block;
+  border-radius: var(--pw-radius-pill);
+  background: var(--pw-fin-spine);
+  overflow: hidden;
+  pointer-events: none;
+  transform-origin: center center;
+  transition: background-color 140ms var(--w-ease), transform 140ms var(--w-ease), opacity 140ms var(--w-ease);
+}
+
+:root[data-style="terrazzo"] .dw-pw-fin-spine {
+  border-radius: 0px;
+}
+
+.dw-pw-dock-fin-btn.is-edge-right .dw-pw-fin-spine {
+  left: 6px;
+  top: 50%;
+  width: 2px;
+  height: 32px;
+  transform: translate(-50%, -50%) scaleY(1);
+}
+
+.dw-pw-dock-fin-btn.is-edge-left .dw-pw-fin-spine {
+  left: 4px;
+  top: 50%;
+  width: 2px;
+  height: 32px;
+  transform: translate(-50%, -50%) scaleY(1);
+}
+
+.dw-pw-dock-fin-btn.is-edge-top .dw-pw-fin-spine {
+  left: 50%;
+  top: 4px;
+  width: 36px;
+  height: 2px;
+  transform: translate(-50%, -50%) scaleX(1);
+}
+
+.dw-pw-dock-fin-btn[data-fin-state="idle"] .dw-pw-fin-spine {
+  opacity: 0.62;
+}
+
+.dw-pw-dock-fin-btn[data-fin-state="paused"] .dw-pw-fin-spine {
+  background: var(--pw-fin-spine-track);
+}
+
+.dw-pw-dock-fin-btn.is-vertical[data-fin-state="paused"] .dw-pw-fin-spine {
+  width: 2.5px;
+  height: 40px;
+}
+
+.dw-pw-dock-fin-btn.is-horizontal[data-fin-state="paused"] .dw-pw-fin-spine {
+  width: 44px;
+  height: 2.5px;
+}
+
+.dw-pw-fin-progress {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: color-mix(in oklab, var(--p-color) 76%, var(--w-text-3));
+  transition: transform 240ms var(--w-ease), background-color 140ms var(--w-ease);
+}
+
+.dw-pw-dock-fin-btn.is-vertical .dw-pw-fin-progress {
+  transform-origin: top center;
+}
+
+.dw-pw-dock-fin-btn.is-horizontal .dw-pw-fin-progress {
+  transform-origin: left center;
+}
+
+@media (hover: hover) {
+  .dw-pw-dock-fin-btn.is-edge-right:hover .dw-pw-dock-fin-body {
+    transform: translate3d(-1px, 0, 0);
+  }
+  .dw-pw-dock-fin-btn.is-edge-left:hover .dw-pw-dock-fin-body {
+    transform: translate3d(1px, 0, 0);
+  }
+  .dw-pw-dock-fin-btn.is-edge-top:hover .dw-pw-dock-fin-body {
+    transform: translate3d(0, 1px, 0);
+  }
+  .dw-pw-dock-fin-btn:hover .dw-pw-fin-fill {
+    fill: var(--pw-fin-fill-hover);
+  }
+  .dw-pw-dock-fin-btn:hover .dw-pw-fin-edge {
+    stroke: var(--p-color);
+  }
+  .dw-pw-dock-fin-btn[data-fin-state="idle"]:hover .dw-pw-fin-spine {
+    opacity: 1;
+    background: var(--p-color);
+  }
+  .dw-pw-dock-fin-btn[data-fin-state="paused"]:hover .dw-pw-fin-progress {
+    background: var(--p-color);
+  }
+  .dw-pw-dock-fin-btn.is-vertical:hover .dw-pw-fin-spine {
+    transform: translate(-50%, -50%) scaleY(1.16);
+  }
+  .dw-pw-dock-fin-btn.is-horizontal:hover .dw-pw-fin-spine {
+    transform: translate(-50%, -50%) scaleX(1.14);
+  }
+}
+
+.dw-pw-dock-fin-btn:focus-visible .dw-pw-fin-edge {
+  stroke: var(--w-focus-outline);
+  stroke-width: 2;
+  transition: none;
+}
+
+.dw-pw-dock-fin-btn:focus-visible .dw-pw-fin-spine {
+  opacity: 1;
+  transition: none;
 }
 
 .dw-pw-dots {
@@ -567,9 +938,13 @@
   height: 4px;
 }
 
+.dw-pw-edge-tab .dw-pw-dots {
+  gap: 3px;
+}
+
 .dw-pw-edge-tab .dw-pw-dots i {
-  width: 10px;
-  height: 4px;
+  width: 9px;
+  height: 3px;
 }
 
 .dw-pw-edge-tab .dw-pw-dots[data-dense="true"] {
@@ -577,8 +952,8 @@
 }
 
 .dw-pw-edge-tab .dw-pw-dots[data-dense="true"] i {
-  width: 5px;
-  height: 4px;
+  width: 4.5px;
+  height: 3px;
 }
 
 .dw-pw-live-dot {
@@ -600,6 +975,7 @@
   }
   .dw-pw-root[data-edge="left"] .dw-pw-win { transform-origin: left center; }
   .dw-pw-root[data-edge="right"] .dw-pw-win { transform-origin: right center; }
+  .dw-pw-root[data-edge="top"] .dw-pw-win { transform-origin: center top; }
 }
 
 /* =========================================================================

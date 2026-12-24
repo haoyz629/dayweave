@@ -2203,7 +2203,7 @@ async function run() {
       log('CAPSULE_QUICK_DISMISSAL',{autoFocus:true,hotkeyDismiss:true,dockCollapseBlur:true,windowBlur:true,outsideClick:true,focusRace:true,draft:true,tab:true,escape:true,noHideAction:true,clickSubmit:true,enterSubmit:true});
       // The timer lives in its own webview. Sidebar entry points must leave the clock alone.
       for (const theme of ['light','dark']) {
-        for (const [view,width,height] of [['today',364,480],['month-compact',364,540],['month-board',668,496],['capsule',364,46]]) {
+        for (const [view,width,height] of [['today',364,480],['week-compact',364,520],['week-board',760,520],['month-compact',364,540],['month-board',668,496],['capsule',364,46]]) {
           await rpc('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
           await js((theme,view) => audit.emit('floating-state-updated',{...audit.floating,visible:true,dockCollapsed:false,theme,view}),theme,view);
           await wait(`document.documentElement.dataset.theme==='${theme}' && document.querySelector('.dw-fl-root[data-view="${view}"]')`);
@@ -2223,16 +2223,32 @@ async function run() {
           const toggled = await writes('toggle_pomodoro_window');
           await click(entry);
           assert.equal(await writes('toggle_pomodoro_window'),toggled+1);
-          if (view !== 'month-board') assert.ok(await count('.dw-fl-row-hover .dw-pomo-entry'));
+          if (view !== 'month-board' && view !== 'week-board') assert.ok(await count('.dw-fl-row-hover .dw-pomo-entry'));
+          if (view === 'week-compact') assert.equal(await count('.dw-fl-week-cell'), 7);
+          if (view === 'week-board') assert.equal(await count('.dw-fl-wb-col'), 7);
+          if (['week-compact', 'week-board', 'month-compact', 'month-board'].includes(view)) {
+            assert.ok(await js(() => {
+              const btn = document.querySelector('.dw-fl-nav-pill.is-icon');
+              if (!btn) return false;
+              const rect = btn.getBoundingClientRect();
+              return btn.textContent.trim() === ''
+                && Boolean(btn.getAttribute('aria-label'))
+                && Boolean(btn.querySelector('svg'))
+                && Math.abs(rect.width - rect.height) <= 1;
+            }), `${theme} ${view}: expand/collapse toggle must be icon-only`);
+          }
           assert.ok(await js(() => {
             const header = document.querySelector('.dw-fl-head');
+            const headRect = header.getBoundingClientRect();
+            const swRect = header.querySelector('.dw-fl-view-switch').getBoundingClientRect();
+            const centered = Math.abs((swRect.left + swRect.width / 2) - (headRect.left + headRect.width / 2)) <= 1.5;
             const controls = [...header.querySelectorAll('button')];
             const title = header.querySelector('.dw-fl-title');
-            return controls.length===6 && controls[4].ariaLabel==='浮窗设置' && controls[5].ariaLabel==='收起为精简悬浮条' && title.scrollWidth<=title.clientWidth && controls.every((el,i)=>{
+            return centered && controls.length===7 && controls[5].ariaLabel==='浮窗设置' && controls[6].ariaLabel==='收起为精简悬浮条' && title.scrollWidth<=title.clientWidth && controls.every((el,i)=>{
               const rect = el.getBoundingClientRect();
               return rect.right<=innerWidth && el.scrollWidth<=el.clientWidth && (!i || controls[i-1].getBoundingClientRect().right<rect.left);
             });
-          }), `${theme} ${view}: overlapping or truncated header`);
+          }), `${theme} ${view}: overlapping, off-center, or truncated header`);
         }
       }
       await rpc('Emulation.setDeviceMetricsOverride',{width:368,height:312,deviceScaleFactor:1,mobile:false});
@@ -2534,7 +2550,7 @@ async function run() {
           leftLockBadge: Boolean(document.querySelector('.dw-fl-head-meta .dw-fl-lock-badge')),
         };
       });
-      assert.deepEqual(headerMetrics.tabs, ['今日', '月历']);
+      assert.deepEqual(headerMetrics.tabs, ['日', '周', '月']);
       assert.equal(headerMetrics.truncated, false, 'floating header date must not be truncated at 364px');
       assert.ok(headerMetrics.gapTitleToSwitch >= 4 && headerMetrics.gapSwitchToTools >= 4, 'floating header columns must not overlap');
       assert.equal(headerMetrics.toolsInsideHead, true, 'floating header tools must stay inside 364px header');

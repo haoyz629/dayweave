@@ -1,4 +1,5 @@
-import type { NoteGroup, Priority, ScheduleMode, Tag } from "../types/dayweave";
+import type { NoteGroup, Priority, ScheduleMode, Tag } from "../types/dayweave.ts";
+import { getParentTag, orderTagsHierarchically } from "./tags.ts";
 
 export type QuickCaptureMode = "task" | "note";
 
@@ -33,6 +34,8 @@ export interface ParsedQuickNoteCapture {
   groupId: string;
   groupName: string;
   matchedGroupToken: string | null;
+  datePrefix: string | null;
+  linkedDate: string | null;
 }
 
 export type QuickAutocompleteCategory = "priority" | "mode" | "tag" | "group";
@@ -142,7 +145,9 @@ function normalizeWhitespace(text: string): string {
 function stripTrailingTrigger(rawText: string, stripHash: boolean): string {
   const trimmedEnd = rawText.trimEnd();
   if (trimmedEnd.endsWith("/") || trimmedEnd.endsWith("、")) return trimmedEnd.slice(0, -1).trimEnd();
-  if (stripHash && /(?:^|\s)[#＃]$/.test(trimmedEnd)) return trimmedEnd.slice(0, -1).trimEnd();
+  if (stripHash && /(?:^|\s|[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])[#＃]$/.test(trimmedEnd)) {
+    return trimmedEnd.slice(0, -1).trimEnd();
+  }
   return trimmedEnd;
 }
 
@@ -625,16 +630,25 @@ export function toggleQuickDirective(
     return withoutTimeAndDur ? `${withoutTimeAndDur} ${cleanToken} ` : `${cleanToken} `;
   }
 
-  // tag: mutually exclusive single tag
+  // tag: mutually exclusive single tag (matches #子标签 or #父标签/子标签)
   const existing = extractTagFromText(base, tags);
   const existingTag = existing.tagId ? tags.find((tg) => tg.id === existing.tagId) : null;
   const stripped = existing.cleaned;
   const targetName = cleanToken.replace(/^[#＃]/, "");
-  if (existingTag && existingTag.name === targetName) {
+  const existingParent = existingTag ? getParentTag(tags, existingTag) : null;
+  if (
+    existingTag &&
+    (existingTag.name === targetName ||
+      (existingParent &&
+        (`${existingParent.name}/${existingTag.name}` === targetName ||
+          `${existingParent.name}／${existingTag.name}` === targetName)))
+  ) {
     return stripped;
   }
   return stripped ? `${stripped} ${cleanToken} ` : `${cleanToken} `;
 }
+
+const HASH_BOUNDARY_RE_PREFIX = "(^|\\s|[\\u4e00-\\u9fff\\u3000-\\u303f\\uff00-\\uffef])";
 
 function extractNamedHashEntity<T extends { id: string; name: string }>(
   text: string,
@@ -643,7 +657,7 @@ function extractNamedHashEntity<T extends { id: string; name: string }>(
   let match: { index: number; token: string; id: string; name: string } | undefined;
   for (const item of items) {
     const escapedName = item.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const found = new RegExp(`(^|\\s)([#＃]${escapedName})(?=\\s|$)`).exec(text);
+    const found = new RegExp(`${HASH_BOUNDARY_RE_PREFIX}([#＃]${escapedName})(?=\\s|$)`).exec(text);
     if (!found) continue;
     const index = found.index + found[1].length;
     const token = found[2];
@@ -663,7 +677,16 @@ function extractNamedHashEntity<T extends { id: string; name: string }>(
 }
 
 export function extractTagFromText(text: string, tags: Tag[]): { tagId: string; cleaned: string } {
-  const res = extractNamedHashEntity(text, tags);
+  const candidates: { id: string; name: string }[] = [];
+  for (const tg of tags) {
+    candidates.push({ id: tg.id, name: tg.name });
+    const parent = getParentTag(tags, tg);
+    if (parent) {
+      candidates.push({ id: tg.id, name: `${parent.name}/${tg.name}` });
+      candidates.push({ id: tg.id, name: `${parent.name}／${tg.name}` });
+    }
+  }
+  const res = extractNamedHashEntity(text, candidates);
   return { tagId: res.id, cleaned: res.matchedToken ? res.cleaned.replace(/\s{2,}/g, " ").trim() : text };
 }
 
@@ -781,14 +804,68 @@ function extractFirstLineTitle(content: string): string {
   return firstLine || "未命名便签";
 }
 
+const NOTE_LEADING_RELATIVE_DATE_RE =
+  /^(?:(?:[#>*\-]+\s+|\d+\.\s+))?(大后天|今天|今日|明天|明日|后天|今早|今晚|明早|明晚)/;
+const NOTE_RELATIVE_OFFSETS: Record<string, number> = {
+  今天: 0,
+  今日: 0,
+  今早: 0,
+  今晚: 0,
+  明天: 1,
+  明日: 1,
+  明早: 1,
+  明晚: 1,
+  后天: 2,
+  大后天: 3,
+};
+
+function extractNoteDateFromText(
+  text: string,
+  options?: QuickCaptureOptions,
+): { datePrefix: string | null; linkedDate: string | null } {
+  const firstLine = text
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => line.trim())
+    .find(Boolean);
+  if (!firstLine) return { datePrefix: null, linkedDate: null };
+
+  const tokenized = extractDateFromText(firstLine, options);
+  if (tokenized.datePrefix) {
+    return { datePrefix: tokenized.datePrefix, linkedDate: tokenized.targetDate };
+  }
+
+  const leading = NOTE_LEADING_RELATIVE_DATE_RE.exec(firstLine);
+  if (leading) {
+    const token = leading[1];
+    const offset = NOTE_RELATIVE_OFFSETS[token];
+    const normalizedPrefix =
+      token === "今早" || token === "今晚"
+        ? "今天"
+        : token === "明早" || token === "明晚"
+          ? "明天"
+          : token;
+    return {
+      datePrefix: normalizedPrefix,
+      linkedDate: options?.todayDate ? shiftYmd(options.todayDate, offset) : null,
+    };
+  }
+
+  return { datePrefix: null, linkedDate: null };
+}
+
 export function parseQuickNoteCapture(
   rawInput: string,
   noteGroups: NoteGroup[],
+  options?: QuickCaptureOptions,
 ): ParsedQuickNoteCapture {
   const raw = rawInput.trim();
   const { id, name, matchedToken, cleaned } = extractNamedHashEntity(raw, noteGroups);
   const content = cleaned.trim();
   const hasContent = content.length > 0;
+  const { datePrefix, linkedDate } = hasContent
+    ? extractNoteDateFromText(content, options)
+    : { datePrefix: null, linkedDate: null };
   return {
     content,
     displayTitle: hasContent ? extractFirstLineTitle(content) : "未命名便签",
@@ -796,7 +873,14 @@ export function parseQuickNoteCapture(
     groupId: id,
     groupName: name,
     matchedGroupToken: matchedToken,
+    datePrefix,
+    linkedDate,
   };
+}
+
+export interface QuickAutocompleteOptions {
+  /** Whether a note group is already selected outside the raw text (e.g. TopQuickCapture picker). */
+  hasGroup?: boolean;
 }
 
 export function getQuickCaptureAutocomplete(
@@ -805,68 +889,115 @@ export function getQuickCaptureAutocomplete(
   mode: QuickCaptureMode,
   tags: Tag[],
   noteGroups: NoteGroup[],
+  options?: QuickAutocompleteOptions,
 ): QuickAutocompleteMatch | null {
   const safeCaret = Math.max(0, Math.min(caret, text.length));
   const before = text.slice(0, safeCaret);
-  const match = /(?:^|\s)([#＃])([^\s#＃]*)$/.exec(before);
+  const match = /(?:^|\s|[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])([#＃])([^\s#＃]*)$/.exec(before);
   if (!match) return null;
 
   const triggerStart = safeCaret - match[1].length - match[2].length;
   const query = match[2].trim().toLowerCase();
+  const outsideText = `${text.slice(0, triggerStart)} ${text.slice(safeCaret)}`;
 
-  const candidates: QuickAutocompleteItem[] =
-    mode === "task"
-      ? [
-          {
-            id: "prio-p1",
-            category: "priority",
-            label: "P1 · 高优",
-            hint: "高优 / 紧急",
-            token: "#P1",
-            badge: "P1",
-            badgeTone: "p1",
-            keywords: ["p1", "高优", "紧急", "重要", "高", "优先级", "prio"],
-          },
-          {
-            id: "prio-p2",
-            category: "priority",
-            label: "P2 · 中优",
-            hint: "中优",
-            token: "#P2",
-            badge: "P2",
-            badgeTone: "p2",
-            keywords: ["p2", "中优", "中", "优先级", "prio"],
-          },
-          {
-            id: "mode-flex",
-            category: "mode",
-            label: "全天 · 不限时",
-            hint: "不占时间轴",
-            token: "#全天",
-            badge: "全天",
-            badgeTone: "accent",
-            keywords: ["全天", "不限时", "flex", "allday"],
-          },
-          ...tags.map<QuickAutocompleteItem>((tg) => ({
+  let candidates: QuickAutocompleteItem[] = [];
+  if (mode === "task") {
+    const outsideDate = extractDateFromText(outsideText);
+    const outsideTag = extractTagFromText(outsideDate.cleaned, tags);
+    const outsideTokens = splitTokens(outsideTag.cleaned);
+
+    const hasTag = Boolean(outsideTag.tagId);
+    const hasPriority = outsideTokens.some((tok) => parseSinglePriorityToken(tok).matched);
+    const hasScheduleMode =
+      Boolean(outsideDate.datePrefix) ||
+      outsideTokens.some(
+        (tok) =>
+          FLEX_SINGLE_RE.test(tok) ||
+          parseSingleTimeToken(tok) !== null ||
+          parseSingleDurationMinutes(tok) !== null,
+      );
+
+    if (!hasPriority) {
+      candidates.push(
+        {
+          id: "prio-p1",
+          category: "priority",
+          label: "P1 · 高优",
+          hint: "高优 / 紧急",
+          token: "#P1",
+          badge: "P1",
+          badgeTone: "p1",
+          keywords: ["p1", "高优", "紧急", "重要", "高", "优先级", "prio"],
+        },
+        {
+          id: "prio-p2",
+          category: "priority",
+          label: "P2 · 中优",
+          hint: "中优",
+          token: "#P2",
+          badge: "P2",
+          badgeTone: "p2",
+          keywords: ["p2", "中优", "中", "优先级", "prio"],
+        },
+      );
+    }
+    if (!hasScheduleMode) {
+      candidates.push({
+        id: "mode-flex",
+        category: "mode",
+        label: "全天 · 不限时",
+        hint: "不占时间轴",
+        token: "#全天",
+        badge: "全天",
+        badgeTone: "accent",
+        keywords: ["全天", "不限时", "flex", "allday"],
+      });
+    }
+    if (!hasTag) {
+      const orderedTags = orderTagsHierarchically(tags);
+      candidates.push(
+        ...orderedTags.map<QuickAutocompleteItem>((tg) => {
+          const parent = getParentTag(tags, tg);
+          const effectiveColor = parent ? parent.color : tg.color;
+          return {
             id: `tag:${tg.id}`,
             category: "tag",
-            label: tg.name,
-            hint: "标签",
+            label: parent ? `${parent.name} / ${tg.name}` : tg.name,
+            hint: parent ? "二级标签" : "标签",
             token: `#${tg.name}`,
-            dotColor: TAG_COLOR_CSS_MAP[tg.color] ?? TAG_COLOR_CSS_MAP.blue,
-            keywords: [tg.name.toLowerCase(), "标签", "tag"],
-          })),
-        ]
-      : noteGroups.map<QuickAutocompleteItem>((g) => ({
-          id: `group:${g.id}`,
-          category: "group",
-          label: g.name,
-          hint: "便签分组",
-          token: `#${g.name}`,
-          badge: "分组",
-          badgeTone: "neutral",
-          keywords: [g.name.toLowerCase(), "分组", "便签", "笔记本", "group"],
-        }));
+            dotColor: TAG_COLOR_CSS_MAP[effectiveColor] ?? TAG_COLOR_CSS_MAP.blue,
+            keywords: parent
+              ? [
+                  tg.name.toLowerCase(),
+                  parent.name.toLowerCase(),
+                  `${parent.name}/${tg.name}`.toLowerCase(),
+                  "标签",
+                  "二级标签",
+                  "tag",
+                ]
+              : [tg.name.toLowerCase(), "标签", "tag"],
+          };
+        }),
+      );
+    }
+  } else {
+    const outsideGroup = parseQuickNoteCapture(outsideText, noteGroups);
+    const hasGroup = Boolean(options?.hasGroup || outsideGroup.groupId);
+    if (!hasGroup) {
+      candidates = noteGroups.map<QuickAutocompleteItem>((g) => ({
+        id: `group:${g.id}`,
+        category: "group",
+        label: g.name,
+        hint: "便签分组",
+        token: `#${g.name}`,
+        badge: "分组",
+        badgeTone: "neutral",
+        keywords: [g.name.toLowerCase(), "分组", "便签", "笔记本", "group"],
+      }));
+    }
+  }
+
+  if (candidates.length === 0) return null;
 
   const items = query
     ? candidates.filter(
@@ -907,8 +1038,9 @@ export function applyQuickAutocomplete(
 ): { value: string; nextCaret: number } {
   const before = text.slice(0, triggerStart);
   const after = text.slice(triggerEnd);
+  const needsLeadingSpace = before.length > 0 && !/\s$/.test(before);
   const needsSpace = after.length === 0 || !/^\s/.test(after);
-  const insertion = needsSpace ? `${item.token} ` : item.token;
+  const insertion = `${needsLeadingSpace ? " " : ""}${item.token}${needsSpace ? " " : ""}`;
   return {
     value: `${before}${insertion}${after}`,
     nextCaret: before.length + insertion.length,

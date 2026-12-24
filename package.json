@@ -1,13 +1,13 @@
 {
   "name": "dayweave",
   "private": true,
-  "version": "0.2.18",
+  "version": "0.2.19",
   "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test:frontend": "node --experimental-strip-types --test src/utils/workbench.test.mjs src/utils/weekAllDayLayout.test.mjs src/utils/weekOverlapLayout.test.mjs src/utils/insightsBoard.test.mjs src/utils/workspaceViewState.test.mjs src/utils/settingsScrollSpy.test.mjs src/utils/overdueRollover.test.mjs src/utils/recurring.test.mjs src/utils/markdownNote.test.mjs src/utils/subtaskSchedule.test.mjs src/calendar-data.test.mjs src/official-holiday-calendar.test.mjs src/logo-assets.test.mjs",
+    "test:frontend": "node --experimental-strip-types --test src/utils/workbench.test.mjs src/utils/tags.test.mjs src/utils/quickCapture.test.mjs src/utils/weekAllDayLayout.test.mjs src/utils/weekOverlapLayout.test.mjs src/utils/floatingWeek.test.mjs src/utils/insightsBoard.test.mjs src/utils/workspaceViewState.test.mjs src/utils/settingsScrollSpy.test.mjs src/utils/overdueRollover.test.mjs src/utils/recurring.test.mjs src/utils/markdownNote.test.mjs src/utils/subtaskSchedule.test.mjs src/calendar-data.test.mjs src/official-holiday-calendar.test.mjs src/logo-assets.test.mjs",
     "test:interactions": "node scripts/test-interactions.cjs core && node scripts/test-interactions.cjs calendar && node scripts/test-interactions.cjs trash && node scripts/test-interactions.cjs consistency && node scripts/test-interactions.cjs subtasks && node scripts/test-interactions.cjs updates && node scripts/test-interactions.cjs navigation && node scripts/test-interactions.cjs overdue && node scripts/test-interactions.cjs backup",
     "test:rust": "set \"PATH=%USERPROFILE%\\.cargo\\bin;%PATH%\" && cd src-tauri && cargo test",
     "tauri": "tauri",
@@ -24,6 +24,7 @@
     "@tiptap/pm": "^3.35.3",
     "@tiptap/react": "^3.35.3",
     "@tiptap/starter-kit": "^3.35.3",
+    "mermaid": "^13.0.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },

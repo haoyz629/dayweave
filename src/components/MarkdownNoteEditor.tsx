@@ -505,8 +505,7 @@ export function MarkdownNoteField({
             )}
             <button
               type="button"
-              className="dw-btn-primary"
-              style={{ height: 28, padding: "0 12px" }}
+              className="dw-btn-primary dw-btn-sm"
               onClick={() => setExpandOpen(false)}
             >
               完成

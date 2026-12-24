@@ -152,6 +152,23 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.dw-fselect-option.is-nested {
+  padding-left: 18px;
+}
+.dw-fselect-branch {
+  width: 8px;
+  height: 10px;
+  flex-shrink: 0;
+  border-left: 1.5px solid var(--w-border-strong);
+  border-bottom: 1.5px solid var(--w-border-strong);
+  border-bottom-left-radius: 3px;
+  margin-top: -4px;
+  opacity: 0.7;
+}
+.dw-fselect-option.is-nested .dw-fselect-dot {
+  width: 6px;
+  height: 6px;
+}
 .dw-fselect-opt-right {
   display: inline-flex;
   align-items: center;
@@ -653,15 +670,16 @@
 .dw-qc-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 19px;
-  padding: 0 6px;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px;
   border-radius: min(5px, var(--w-radius-sm));
   background: var(--w-card);
   border: 1px solid var(--w-border);
   color: var(--w-text-2);
   font-size: 11px;
   font-weight: 500;
+  line-height: normal;
   white-space: nowrap;
 }
 .dw-qc-chip.is-accent {

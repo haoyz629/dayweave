@@ -140,8 +140,11 @@ fn create_tag(
     state: State<'_, AppState>,
     name: String,
     color: String,
+    parent_id: Option<String>,
 ) -> Result<TagDto, String> {
-    with_database_emit(&app, &state, |db| db.create_tag(&name, &color))
+    with_database_emit(&app, &state, |db| {
+        db.create_tag(&name, &color, parent_id.as_deref())
+    })
 }
 
 #[tauri::command]
@@ -151,8 +154,11 @@ fn update_tag(
     tag_id: String,
     name: String,
     color: String,
+    parent_id: Option<String>,
 ) -> Result<TagDto, String> {
-    with_database_emit(&app, &state, |db| db.update_tag(&tag_id, &name, &color))
+    with_database_emit(&app, &state, |db| {
+        db.update_tag(&tag_id, &name, &color, parent_id.as_deref())
+    })
 }
 
 #[tauri::command]

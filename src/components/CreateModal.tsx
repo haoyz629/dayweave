@@ -1,8 +1,9 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { applyTimeWheelSelection } from "../time-range-control";
-import { DEFAULT_DURATION_ALL_DAY, resolveTimedDuration, TAG_COLOR_CSS, UNTAGGED_COLOR_CSS } from "../types/dayweave";
+import { DEFAULT_DURATION_ALL_DAY, resolveTimedDuration } from "../types/dayweave";
 import type { Draft, DraftInput, Priority, ScheduleMode, Tag, TaskInput } from "../types/dayweave";
 import { fmtDuration, fmtMinutes, parseTimeToMinutes } from "../utils/dateUtils";
+import { buildHierarchicalTagSelectOptions } from "../utils/tags";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
 import { FluentDatePicker } from "./FluentDatePicker";
 import { FluentSelect } from "./FluentSelect";
@@ -82,14 +83,12 @@ export function CreateModal({
   const otherDraftCount = isEditingDraft ? Math.max(0, drafts.length - 1) : drafts.length;
 
   const tagOptions = useMemo(
-    () => [
-      { value: "", label: "无标签（默认）", dotColor: UNTAGGED_COLOR_CSS },
-      ...tags.map((tg) => ({
-        value: tg.id,
-        label: tg.name,
-        dotColor: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue,
-      })),
-    ],
+    () =>
+      buildHierarchicalTagSelectOptions(tags, {
+        includeUntagged: true,
+        untaggedLabel: "无标签（默认）",
+        untaggedFirst: true,
+      }),
     [tags],
   );
 
@@ -599,8 +598,7 @@ export function CreateModal({
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <button
                   type="button"
-                  className="dw-btn-ghost"
-                  style={{ border: "none", background: "transparent" }}
+                  className="dw-btn-text-muted dw-btn-md"
                   onClick={() => handleDismiss(false)}
                 >
                   {isFromNote ? "取消" : "放弃"}

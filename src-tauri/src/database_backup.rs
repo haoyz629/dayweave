@@ -1,8 +1,8 @@
 use super::{
-    migrate_recurring_enhancements, migrate_task_cancellation, now_rfc3339, shanghai_now,
-    validate_date, AppError, AppResult, Connection, Database, Priority, RecurrenceFrequency,
-    RecurringOccurrenceRecord, RecurringSubtaskTemplateDto, ScheduleMode, TagColor, Uuid,
-    BASE_SCHEMA_SQL, OCCURRENCE_SCHEMA_SQL,
+    migrate_recurring_enhancements, migrate_tag_hierarchy, migrate_task_cancellation, now_rfc3339,
+    shanghai_now, validate_date, AppError, AppResult, Connection, Database, Priority,
+    RecurrenceFrequency, RecurringOccurrenceRecord, RecurringSubtaskTemplateDto, ScheduleMode,
+    TagColor, Uuid, BASE_SCHEMA_SQL, OCCURRENCE_SCHEMA_SQL,
 };
 use crate::{with_database, AppState};
 use rusqlite::{params_from_iter, types::Value, TransactionBehavior};
@@ -25,7 +25,7 @@ const MAX_BYTES: u64 = 64 * 1024 * 1024;
 // Version 1 is independent of SQLite column order and excludes all device state.
 // Parents come before children for inserts (the reverse order is used for deletes).
 const TABLES: &[(&str, &str)] = &[
-    ("tags", "id,name,color,sort_order,created_at"),
+    ("tags", "id,name,color,sort_order,created_at,parent_id"),
     ("tasks", "id,title,note,mode,tag_id,priority,done,date,start_min,duration,date_start,date_end,deleted_at,created_at,updated_at,cancelled_at"),
     ("task_subtasks", "id,task_id,text,done,sort_order,completed_at,scheduled_date,scheduled_start_min,scheduled_duration,auto_completed_by_parent"),
     ("drafts", "id,title,note,mode,tag_id,priority,duration,start_min,date_start,date_end,updated_at"),
@@ -36,7 +36,7 @@ const TABLES: &[(&str, &str)] = &[
     ("pomodoro_sessions", "id,date,phase,task_id,subtask_id,task_title_snapshot,planned_minutes,actual_seconds,started_at,ended_at,completed"),
 ];
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 enum Cell {
     Null,
@@ -234,6 +234,18 @@ fn insert_rows(connection: &Connection, backup: &Backup, validate: bool) -> AppR
                 }
                 normalized.push(Cell::Integer(0));
                 &normalized
+            } else if table == "tags" && raw_row.len() == names.len() - 1 {
+                // Earlier v1 backups predate parent_id column on tags.
+                normalized = Vec::with_capacity(names.len());
+                for cell in raw_row {
+                    normalized.push(match cell {
+                        Cell::Null => Cell::Null,
+                        Cell::Integer(n) => Cell::Integer(*n),
+                        Cell::Text(s) => Cell::Text(s.clone()),
+                    });
+                }
+                normalized.push(Cell::Text(String::new()));
+                &normalized
             } else if table == "notes" && raw_row.len() == names.len() - 1 {
                 // Earlier v1 backups predate group_id column on notes.
                 normalized = Vec::with_capacity(names.len());
@@ -313,8 +325,26 @@ fn validate_backup(backup: &Backup, file_name: String) -> AppResult<Preview> {
     super::database_notes::migrate_note_groups(&conn)?;
     migrate_recurring_enhancements(&conn)?;
     migrate_task_cancellation(&conn)?;
+    migrate_tag_hierarchy(&conn)?;
     let tx = conn.transaction()?;
     insert_rows(&tx, backup, true)?;
+    let invalid_hierarchy: bool = tx.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM tags c
+            WHERE c.parent_id != '' AND (
+                c.parent_id = c.id
+                OR NOT EXISTS(
+                    SELECT 1 FROM tags p
+                    WHERE p.id = c.parent_id AND p.parent_id = '' AND p.color = c.color
+                )
+            )
+        )",
+        [],
+        |r| r.get(0),
+    )?;
+    if invalid_hierarchy {
+        return Err(invalid("备份中的二级标签层级或颜色关联无效"));
+    }
     let tasks = tx.query_row("SELECT count(*) FROM tasks WHERE deleted_at IS NULL", [], |r| r.get(0))?;
     let trash_tasks: i64 = tx.query_row("SELECT count(*) FROM tasks WHERE deleted_at IS NOT NULL", [], |r| r.get(0))?;
     let trash_notes: i64 = tx.query_row("SELECT count(*) FROM notes WHERE deleted_at IS NOT NULL", [], |r| r.get(0))?;
@@ -417,8 +447,10 @@ mod tests {
 
     fn populate(db: &Database) {
         db.connection.execute_batch(r#"
+            INSERT INTO tags(id,name,color,sort_order,created_at,parent_id)
+            VALUES('work-sub','项目A','blue',10,'2026-08-01T08:00:00+08:00','work');
             INSERT INTO tasks(id,title,note,mode,tag_id,priority,done,date,date_start,date_end,created_at,updated_at)
-            VALUES('active','任务 ☀','多行\n备注','flex','work','P1',1,'2026-08-10','2026-08-10','2026-08-11',
+            VALUES('active','任务 ☀','多行\n备注','flex','work-sub','P1',1,'2026-08-10','2026-08-10','2026-08-11',
                    '2026-08-01T10:00:00+08:00','2026-08-10T10:00:00+08:00');
             INSERT INTO tasks(id,title,mode,date,date_start,date_end,created_at,updated_at,deleted_at)
             VALUES('trashed','回收站','pool','2026-08-10','2026-08-10','2026-08-10',
@@ -516,9 +548,12 @@ mod tests {
         assert!(restored.data["pomodoro_sessions"].is_empty());
         assert!(restored.data["tasks"].is_empty());
 
-        // Legacy 17-column recurring_rules rows, 9-column task_subtasks rows, and 9-column notes rows still restore cleanly.
+        // Legacy 5-column tags rows, 17-column recurring_rules rows, 9-column task_subtasks rows, and 9-column notes rows still restore cleanly.
         let mut legacy_rules = before;
         legacy_rules.data.remove("note_groups");
+        for row in legacy_rules.data.get_mut("tags").unwrap().iter_mut() {
+            row.truncate(5);
+        }
         legacy_rules.data.get_mut("notes").unwrap()[0].truncate(9);
         legacy_rules.data.get_mut("recurring_rules").unwrap()[0].truncate(17);
         for row in legacy_rules.data.get_mut("task_subtasks").unwrap().iter_mut() {
@@ -526,6 +561,7 @@ mod tests {
         }
         validate_backup(&legacy_rules, "legacy-rules".into()).unwrap();
         target.restore_backup(&legacy_rules, dir.path()).unwrap();
+        assert!(target.list_tags().unwrap().iter().all(|t| t.parent_id.is_empty()));
         assert_eq!(target.get_note("note-1").unwrap().group_id, "");
         let archived = target.list_archived_recurring_rules().unwrap();
         assert_eq!(archived.len(), 1);
@@ -562,6 +598,17 @@ mod tests {
         let saved = std::mem::replace(&mut tasks[0][8], Cell::Text("600".into()));
         assert!(validate_backup(&payload, "type".into()).is_err());
         payload.data.get_mut("tasks").unwrap()[0][8] = saved;
+        // Invalid tag hierarchy (color mismatch / orphan parent / 3rd level) is rejected
+        let mut bad_tag_color = payload.data["tags"].clone();
+        let sub_idx = bad_tag_color.iter().position(|r| r[0] == Cell::Text("work-sub".into())).unwrap();
+        bad_tag_color[sub_idx][2] = Cell::Text("rose".into());
+        let saved_tags = std::mem::replace(payload.data.get_mut("tags").unwrap(), bad_tag_color);
+        assert!(validate_backup(&payload, "bad-tag-color".into()).is_err());
+        let mut bad_tag_parent = saved_tags.clone();
+        bad_tag_parent[sub_idx][5] = Cell::Text("missing-parent".into());
+        *payload.data.get_mut("tags").unwrap() = bad_tag_parent;
+        assert!(validate_backup(&payload, "bad-tag-parent".into()).is_err());
+        *payload.data.get_mut("tags").unwrap() = saved_tags;
         payload.data.get_mut("tasks").unwrap().remove(0);
         assert!(validate_backup(&payload, "orphan".into()).is_err());
         let dir = tempfile::tempdir().unwrap();

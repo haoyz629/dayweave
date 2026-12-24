@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useLayoutEffect, useMemo, type KeyboardEvent } from "react";
-import type { AppModule, Draft, Note, NoteGroup, NoteInput, Tag } from "../types/dayweave";
+import { TAG_COLOR_CSS, type AppModule, type Draft, type Note, type NoteGroup, type NoteInput, type Tag } from "../types/dayweave";
+import { getTagFullPath, orderTagsHierarchically } from "../utils/tags";
 import { CaptureIcon, CaptureModes } from "./CaptureModes";
 import { tip } from "./TooltipHost";
 import { snapMinutes } from "../utils/timelineLayout";
@@ -69,8 +70,7 @@ export function TopQuickCapture({
   const [details, showDetails] = useState(false);
   const [body, setBody] = useState("");
   const [title, setTitle] = useState("");
-  const [linkedDate, setDate] = useState<string | null>(null);
-  const date = linkedDate ?? today;
+  const [dateOverride, setDateOverride] = useState<{ forParsed: string | null; value: string } | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
   const note = mode === "note";
   const [pinned, pin] = useState(false);
@@ -88,9 +88,17 @@ export function TopQuickCapture({
   const wide = open && note && large;
   const preferredGroup = folder ?? context?.groupFilter;
   const groupDefault = groups.find((g) => g.id === preferredGroup)?.id ?? "";
-  const parsed = parseQuickNoteCapture(body, groups);
+  const parsed = parseQuickNoteCapture(body, groups, { todayDate: today });
+  const parsedTitleDate =
+    !parsed.linkedDate && title.trim()
+      ? parseQuickNoteCapture(title, groups, { todayDate: today }).linkedDate
+      : null;
+  const parsedNoteDate = parsed.linkedDate ?? parsedTitleDate;
   const selected = parsed.groupId || groupDefault;
   const content = parsed.content;
+  const activeDateOverride =
+    dateOverride && dateOverride.forParsed === parsedNoteDate ? dateOverride.value : null;
+  const date = activeDateOverride !== null ? activeDateOverride : (parsedNoteDate ?? today);
   const preview = useMemo(
     () => parseQuickCapture(task, tags, defaultDuration, snapStep, { todayDate: today, defaultDate: selectedDate }),
     [task, tags, defaultDuration, snapStep, today, selectedDate],
@@ -107,11 +115,13 @@ export function TopQuickCapture({
       : (preview.targetDate && preview.targetDate !== today ? formatDateShortCn(preview.targetDate) : "今天") +
         " · " +
         time;
-  const label = tags.find((t) => t.id === preview.tagId)?.name;
+  const matchedTag = tags.find((t) => t.id === preview.tagId) ?? null;
   const ready = note ? !!(target ? dest && body.trim() : content || title.trim()) : !!(preview.hasTitle && task.trim());
   const ac =
     open && !dismissed && !picker && (!note || !target)
-      ? getQuickCaptureAutocomplete(value, pos, mode, tags, groups)
+      ? getQuickCaptureAutocomplete(value, pos, mode, tags, groups, {
+          hasGroup: note && Boolean(groupDefault),
+        })
       : null;
   const choice = ac ? Math.min(idx, ac.items.length - 1) : 0;
   const recent = useMemo(
@@ -253,7 +263,7 @@ export function TopQuickCapture({
     if (note) {
       setTitle("");
       setBody("");
-      setDate(null);
+      setDateOverride(null);
       setFolder(null);
       pin(false);
       setTarget("");
@@ -371,7 +381,7 @@ export function TopQuickCapture({
                   className="dw-quick-input write single"
                   aria-label={note ? "便签快录" : "任务快录"}
                   aria-keyshortcuts="Tab"
-                  placeholder={note ? (open ? "记下想法，# 选分组" : "随手记点什么…") : "明天 下午3点 评审 半小时"}
+                  placeholder={note ? (open ? "记下想法，支持 今天/明天 与 #分组" : "随手记点什么…") : "明天 下午3点 评审 半小时"}
                   onFocus={() => {
                     setContext(getNotesContext());
                     setOpen(true);
@@ -502,7 +512,26 @@ export function TopQuickCapture({
                   <span>属性</span>
                   {chip("priority", "高优", active.isP1)}
                   {chip("priority", "中优", active.isP2)}
-                  {tags.map((t) => chip("tag", "#" + t.name, active.tagId === t.id))}
+                  {orderTagsHierarchically(tags).map((t) => {
+                    const fullPath = getTagFullPath(tags, t);
+                    return (
+                      <button
+                        type="button"
+                        className="plain dw-hint-chip"
+                        key={t.id}
+                        title={fullPath}
+                        aria-pressed={active.tagId === t.id}
+                        onClick={() => directive("tag", "#" + t.name)}
+                      >
+                        <span
+                          className="dw-qc-ac-dot"
+                          style={{ background: TAG_COLOR_CSS[t.color] ?? TAG_COLOR_CSS.blue }}
+                          aria-hidden="true"
+                        />
+                        <span>{t.name}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -528,8 +557,9 @@ export function TopQuickCapture({
                       <NoteGroupPicker groups={groups} value={selected} onChange={assign} onCreateGroup={createGroup} />
                       <FluentDatePicker
                         showTodayLabel
+                        todayDate={today}
                         value={date}
-                        onChange={setDate}
+                        onChange={(nextDate) => setDateOverride({ forParsed: parsedNoteDate, value: nextDate })}
                         clearable
                         placeholder="关联日期"
                         ariaLabel="快录关联日期"
@@ -545,7 +575,19 @@ export function TopQuickCapture({
                         {preview.priority}
                       </strong>
                     )}
-                    {label && <span>#{label}</span>}
+                    {matchedTag && (
+                      <span
+                        className="dw-qc-chip is-tag dw-quick-preview-tag"
+                        title={`标签：${getTagFullPath(tags, matchedTag)}`}
+                      >
+                        <span
+                          className="dw-qc-ac-dot"
+                          style={{ background: TAG_COLOR_CSS[matchedTag.color] ?? TAG_COLOR_CSS.blue }}
+                          aria-hidden="true"
+                        />
+                        <span className="dw-quick-preview-tag-name">{matchedTag.name}</span>
+                      </span>
+                    )}
                     {preview.hasTitle && <b>{preview.title}</b>}
                   </div>
                 )}

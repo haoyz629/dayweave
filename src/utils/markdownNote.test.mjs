@@ -4,13 +4,21 @@ import {
   applyMarkdownSnippet,
   continueMarkdownListOnEnter,
   extractMarkdownHeadings,
+  filterCodeLanguages,
+  formatTaskNoteMultilinePreview,
+  formatTaskNotePreview,
   getNoteContentStats,
   getNoteDisplayTitle,
   getNoteExcerpt,
+  hasRichHtmlFormatting,
   indentMarkdownLines,
+  isMermaidLanguage,
   looksLikeMarkdownPaste,
+  matchCodeFenceTrigger,
+  normalizeCodeLanguage,
   parseInlineMarkdown,
   parseMarkdownBlocks,
+  shouldTreatPasteAsMarkdown,
   toggleMarkdownChecklistLine,
 } from "./markdownNote.ts";
 
@@ -77,6 +85,92 @@ test("getNoteDisplayTitle and getNoteExcerpt handle untitled notes and markdown 
   assert.equal(getNoteExcerpt(""), "暂无内容");
 });
 
+test("formatTaskNotePreview strips markdown source syntax while preserving readable text", () => {
+  const docNote = [
+    "[前端整理接口文档](https://doc.weixin.qq.com/doc/w3_AakAyg?scode=ANoAmwdSAA0EPJpvjIAakAygYCAEQ)",
+    "",
+    "[产品需求文档](https://doc.weixin.qq.com/doc/w3_def)",
+    "",
+    "修改事项：",
+    "- [ ] 核对 **字典映射** 与 `API` 字段",
+    "  - [x] 更新 ~~旧枚举~~ 为 ==新枚举==",
+  ].join("\n");
+  assert.equal(
+    formatTaskNotePreview(docNote),
+    "前端整理接口文档 产品需求文档 修改事项： 核对 字典映射 与 API 字段 更新 旧枚举 为 新枚举",
+  );
+  assert.equal(
+    formatTaskNoteMultilinePreview(docNote),
+    [
+      "前端整理接口文档",
+      "产品需求文档",
+      "修改事项：",
+      "核对 字典映射 与 API 字段",
+      "更新 旧枚举 为 新枚举",
+    ].join("\n"),
+  );
+
+  // Bare URLs, underscores in identifiers, generics, math, and non-link annotations stay intact
+  assert.equal(
+    formatTaskNotePreview("https://doc.weixin.qq.com/sheet/e3_AdIAyg_test?scode=a==b=="),
+    "https://doc.weixin.qq.com/sheet/e3_AdIAyg_test?scode=a==b==",
+  );
+  assert.equal(
+    formatTaskNotePreview("user_id 和 company_id 映射到 List<User>，2 * 3 = 6，a || b"),
+    "user_id 和 company_id 映射到 List<User>，2 * 3 = 6，a || b",
+  );
+  assert.equal(
+    formatTaskNotePreview("[前端](待联调) [日期](12/24) [进度](1/3)"),
+    "[前端](待联调) [日期](12/24) [进度](1/3)",
+  );
+
+  // Ordered lists remain numbered in task note previews
+  assert.equal(
+    formatTaskNotePreview("1. 江苏原定16号提供接口，现已延期\n2. 与董老师确认"),
+    "1. 江苏原定16号提供接口，现已延期 2. 与董老师确认",
+  );
+
+  // Complex links, images, autolinks, reference links, inline code, escapes
+  assert.equal(
+    formatTaskNotePreview(
+      "[维基](https://en.wikipedia.org/wiki/Foo_(bar))、[文档](https://example.com \"说明\")、[联系](mailto:hi@example.com)、[**加粗链接**](https://example.com)、<https://a.com/x_y>、<mailto:dev@example.com>",
+    ),
+    "维基、文档、联系、加粗链接、https://a.com/x_y、dev@example.com",
+  );
+  assert.equal(
+    formatTaskNotePreview("![架构图](https://example.com/a.png) ![](https://example.com/b.png) [![徽章](https://img.example.com/c.png)](https://example.com)"),
+    "架构图 [图片] 徽章",
+  );
+  assert.equal(
+    formatTaskNotePreview("[参考文档][ref]\n\n[ref]: https://example.com/spec"),
+    "参考文档",
+  );
+  assert.equal(
+    formatTaskNotePreview("命令 `[doc](https://example.com)` 与 ``a `b` c`` 及 1\\. 项 \\*星号\\*"),
+    "命令 [doc](https://example.com) 与 a `b` c 及 1. 项 *星号*",
+  );
+
+  // Tables, quotes, code fences, Mermaid diagrams, and empty/divider-only inputs
+  assert.equal(
+    formatTaskNotePreview("| 字段 | 说明 |\n| --- | --- |\n| user_id | 用户ID |"),
+    "字段 说明 user_id 用户ID",
+  );
+  assert.equal(
+    formatTaskNotePreview("> ## 结论\n> ```mermaid\n> flowchart LR\n> A-->B\n> ```\n```ts\nconst n = 1;\n```"),
+    "结论 [Mermaid 图表] [代码片段]",
+  );
+  assert.equal(formatTaskNotePreview("---\n   "), "");
+  assert.equal(formatTaskNoteMultilinePreview(""), "");
+
+  // Plain text with mixed CRLF/LF preserves line endings byte-for-byte in multiline preview
+  const mixedPlain = "会议记录：\r\n待确认事项\n完成：这行仍属于备注\n附件索引";
+  assert.equal(formatTaskNoteMultilinePreview(mixedPlain), mixedPlain);
+  assert.equal(
+    formatTaskNotePreview(mixedPlain),
+    "会议记录： 待确认事项 完成：这行仍属于备注 附件索引",
+  );
+});
+
 test("extractMarkdownHeadings extracts H1-H4 while ignoring fenced code blocks", () => {
   const md = [
     "# 一级章节",
@@ -138,5 +232,84 @@ test("indentMarkdownLines indents and outdents selected lines cleanly", () => {
 test("looksLikeMarkdownPaste detects markdown structures and ignores plain prose", () => {
   assert.equal(looksLikeMarkdownPaste("## 标题\n- [ ] 项"), true);
   assert.equal(looksLikeMarkdownPaste("含 **重点** 的句子"), true);
+  assert.equal(
+    looksLikeMarkdownPaste(
+      "[产品需求文档](https://doc.weixin.qq.com/doc/w3_AakAygYCAEQCNZNdZkTU6RImLbEiy?scode=ANoAmwdSAA0EPJpvjIAakAygYCAEQ)",
+    ),
+    true,
+  );
+  assert.equal(looksLikeMarkdownPaste("[维基](https://en.wikipedia.org/wiki/Foo_(bar))"), true);
+  assert.equal(looksLikeMarkdownPaste("[联系](mailto:hi@example.com)"), true);
   assert.equal(looksLikeMarkdownPaste("普通的一段文字，没有标记"), false);
+});
+
+test("shouldTreatPasteAsMarkdown distinguishes plain/auto-linked HTML wrappers from genuine rich HTML", () => {
+  const url =
+    "https://doc.weixin.qq.com/doc/w3_AakAygYCAEQCNZNdZkTU6RImLbEiy?scode=ANoAmwdSAA0EPJpvjIAakAygYCAEQ";
+  const mdLink = `[产品需求文档](${url})`;
+
+  // Pure plain text markdown
+  assert.equal(shouldTreatPasteAsMarkdown(mdLink, ""), true);
+
+  // Editor/IDE HTML wrapper without semantic formatting (e.g. VS Code)
+  const vscodeHtml = `<meta charset='utf-8'><div style="color:#d4d4d4"><div><span>${mdLink}</span></div></div>`;
+  assert.equal(hasRichHtmlFormatting(vscodeHtml), false);
+  assert.equal(shouldTreatPasteAsMarkdown(mdLink, vscodeHtml), true);
+
+  // Chat/browser HTML where the URL inside (...) was auto-linked (href === label)
+  const autoLinkedHtml = `<html><body><!--StartFragment--><p>[产品需求文档](<a href="${url}">${url}</a>)</p><!--EndFragment--></body></html>`;
+  assert.equal(hasRichHtmlFormatting(autoLinkedHtml), false);
+  assert.equal(shouldTreatPasteAsMarkdown(mdLink, autoLinkedHtml), true);
+
+  // Auto-linked anchor with HTML-escaped query ampersands
+  const queryUrl = "https://example.com/doc?a=1&b=2";
+  const queryHtml = `<span>[接口](<a href="https://example.com/doc?a=1&amp;b=2">https://example.com/doc?a=1&amp;b=2</a>)</span>`;
+  assert.equal(shouldTreatPasteAsMarkdown(`[接口](${queryUrl})`, queryHtml), true);
+
+  // Genuine rich HTML with a titled hyperlink must be preserved as HTML
+  const titledLinkHtml = `<p><a href="https://a.example.com">前端整理接口文档</a><br>[产品需求文档](<a href="${url}">${url}</a>)</p>`;
+  assert.equal(hasRichHtmlFormatting(titledLinkHtml), true);
+  assert.equal(shouldTreatPasteAsMarkdown(`前端整理接口文档\n${mdLink}`, titledLinkHtml), false);
+
+  // Genuine semantic formatting tags and ProseMirror slices must be preserved as HTML
+  assert.equal(shouldTreatPasteAsMarkdown(`**重要** ${mdLink}`, `<p><strong>重要</strong> ${mdLink}</p>`), false);
+  assert.equal(shouldTreatPasteAsMarkdown("- 列表项", "<ul><li>列表项</li></ul>"), false);
+  assert.equal(shouldTreatPasteAsMarkdown("# bash comment", "<pre><code># bash comment</code></pre>"), false);
+  assert.equal(
+    shouldTreatPasteAsMarkdown(mdLink, `<p data-pm-slice="1 1 []">${mdLink}</p>`),
+    false,
+  );
+});
+
+test("matchCodeFenceTrigger detects triple-backtick language queries at line start", () => {
+  assert.deepEqual(matchCodeFenceTrigger("```"), { token: "```", query: "" });
+  assert.deepEqual(matchCodeFenceTrigger("```j"), { token: "```j", query: "j" });
+  assert.deepEqual(matchCodeFenceTrigger("```mermaid"), { token: "```mermaid", query: "mermaid" });
+  assert.deepEqual(matchCodeFenceTrigger("```c++"), { token: "```c++", query: "c++" });
+  assert.equal(matchCodeFenceTrigger("``"), null);
+  assert.equal(matchCodeFenceTrigger("prefix ```js"), null);
+  assert.equal(matchCodeFenceTrigger("```js code"), null);
+  assert.equal(matchCodeFenceTrigger("````"), null);
+});
+
+test("filterCodeLanguages ranks prefix matches for ```j, ```js, and ```mer cleanly", () => {
+  const jMatches = filterCodeLanguages("j").map((item) => item.value);
+  assert.deepEqual(jMatches.slice(0, 3), ["js", "json", "java"]);
+
+  const jsMatches = filterCodeLanguages("js").map((item) => item.value);
+  assert.equal(jsMatches[0], "js");
+
+  const merMatches = filterCodeLanguages("mer").map((item) => item.value);
+  assert.equal(merMatches[0], "mermaid");
+
+  const zhMatches = filterCodeLanguages("流程图").map((item) => item.value);
+  assert.equal(zhMatches[0], "mermaid");
+
+  assert.equal(normalizeCodeLanguage("JavaScript"), "js");
+  assert.equal(normalizeCodeLanguage("mmd"), "mermaid");
+  assert.equal(normalizeCodeLanguage("py"), "python");
+  assert.equal(normalizeCodeLanguage("kotlin"), "kotlin");
+  assert.equal(isMermaidLanguage("mermaid"), true);
+  assert.equal(isMermaidLanguage("MMD"), true);
+  assert.equal(isMermaidLanguage("js"), false);
 });

@@ -2,6 +2,9 @@ pub mod config;
 pub mod http_server;
 pub mod protocol;
 pub mod tools;
+mod tools_notes;
+mod tools_recurring;
+mod tools_schedule;
 
 #[cfg(test)]
 mod tests;
@@ -24,6 +27,7 @@ use self::tools::ToolCallError;
 pub struct McpBackend {
     database: Arc<Mutex<Database>>,
     on_workspace_updated: Arc<dyn Fn() + Send + Sync>,
+    is_task_actively_bound: Arc<dyn Fn(&str) -> bool + Send + Sync>,
 }
 
 impl McpBackend {
@@ -31,7 +35,16 @@ impl McpBackend {
         Self {
             database,
             on_workspace_updated,
+            is_task_actively_bound: Arc::new(|_| false),
         }
+    }
+
+    pub fn with_pomodoro_guard(
+        mut self,
+        is_task_actively_bound: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    ) -> Self {
+        self.is_task_actively_bound = is_task_actively_bound;
+        self
     }
 
     pub fn from_app(app: &AppHandle) -> Result<Self, String> {
@@ -39,13 +52,19 @@ impl McpBackend {
             .try_state::<AppState>()
             .ok_or_else(|| "应用数据库状态尚未就绪".to_string())?;
         let database = state.database.clone();
-        let app_clone = app.clone();
+        let app_for_emit = app.clone();
+        let app_for_pomo = app.clone();
         Ok(Self::new(
             database,
             Arc::new(move || {
-                let _ = app_clone.emit("workspace-updated", ());
+                let _ = app_for_emit.emit("workspace-updated", ());
             }),
-        ))
+        )
+        .with_pomodoro_guard(Arc::new(move |task_id| {
+            app_for_pomo
+                .try_state::<crate::pomodoro::PomodoroRuntime>()
+                .is_some_and(|pomo| pomo.is_task_actively_bound(task_id))
+        })))
     }
 
     pub fn with_db<T>(
@@ -72,6 +91,10 @@ impl McpBackend {
 
     pub fn emit_workspace_updated(&self) {
         (self.on_workspace_updated)();
+    }
+
+    pub fn is_task_actively_bound(&self, task_id: &str) -> bool {
+        (self.is_task_actively_bound)(task_id)
     }
 }
 

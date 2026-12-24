@@ -137,15 +137,15 @@ html.dw-floating-doc .dw-tooltip-sub {
 }
 
 /* =========================================================================
-   Header (42px · 今日 / 月历 / 专注)
+   Header (42px · 日 / 周 / 月 · Symmetric 3-column grid keeps switcher centered)
    ========================================================================= */
 .dw-fl-head {
   height: 42px;
-  padding: 0 8px 0 11px;
-  display: flex;
-  justify-content: space-between;
+  padding: 0 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   background: var(--fl-chrome-bg);
   border-bottom: 1px solid var(--fl-hairline);
   cursor: grab;
@@ -170,10 +170,10 @@ html.dw-floating-doc .dw-tooltip-sub {
   display: inline-flex;
   align-items: center;
   min-width: 0;
-  max-width: calc(100% + 5px);
+  max-width: calc(100% + 3px);
   height: 24px;
   padding: 0 5px;
-  margin-left: -5px;
+  margin-left: -3px;
   border: none;
   border-radius: var(--fl-ctrl-radius);
   background: transparent;
@@ -260,6 +260,11 @@ html.dw-floating-doc .dw-tooltip-sub {
   box-shadow: var(--w-seg-track-shadow);
   flex-shrink: 0;
 }
+.dw-fl-head .dw-fl-view-switch {
+  justify-self: center;
+  display: inline-grid;
+  grid-template-columns: repeat(3, 1fr);
+}
 
 .dw-fl-view-btn {
   display: inline-flex;
@@ -295,6 +300,9 @@ html.dw-floating-doc .dw-tooltip-sub {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+.dw-fl-head .dw-fl-tools {
+  justify-self: end;
 }
 
 .dw-fl-ico {
@@ -496,6 +504,61 @@ html.dw-floating-doc .dw-tooltip-sub {
 .dw-fl-row.is-now:hover {
   background: var(--fl-card-surface-hover);
   border-color: var(--w-border-strong);
+}
+
+/* Restrained Time-Overlap Connector Rail & Micro-Cue */
+.dw-fl-row.is-overlap::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  width: 2px;
+  background: color-mix(in oklab, var(--w-amber) 76%, transparent);
+  pointer-events: none;
+}
+.dw-fl-row.is-overlap-start::after {
+  top: 7px;
+  bottom: -2px;
+  border-radius: 2px 2px 0 0;
+}
+.dw-fl-row.is-overlap-middle::after {
+  top: -2px;
+  bottom: -2px;
+  border-radius: 0;
+}
+.dw-fl-row.is-overlap-end::after {
+  top: -2px;
+  bottom: 7px;
+  border-radius: 0 0 2px 2px;
+}
+.dw-fl-row.is-now.is-overlap-start::after {
+  bottom: -5px;
+}
+.dw-fl-row.is-now.is-overlap-middle::after {
+  top: -5px;
+  bottom: -5px;
+}
+.dw-fl-row.is-now.is-overlap-end::after {
+  top: -5px;
+}
+
+.dw-fl-overlap-cue {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: var(--fl-badge-radius);
+  border: 1px solid var(--w-amber-border);
+  background: var(--w-amber-soft);
+  color: var(--w-amber-text);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+.dw-fl-overlap-cue svg {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
 }
 
 .dw-fl-row.is-done .dw-fl-row-title {
@@ -1231,6 +1294,11 @@ html.dw-floating-doc .dw-tooltip-sub {
   white-space: nowrap;
   transition: background 130ms var(--w-ease), color 130ms var(--w-ease), border-color 130ms var(--w-ease);
 }
+.dw-fl-nav-pill.is-icon {
+  width: 25px;
+  padding: 0;
+  justify-content: center;
+}
 .dw-fl-nav-pill:hover {
   background: var(--fl-glass-control-hover);
   color: var(--w-accent-ink);
@@ -1240,6 +1308,10 @@ html.dw-floating-doc .dw-tooltip-sub {
   width: 12px;
   height: 12px;
   flex-shrink: 0;
+}
+.dw-fl-nav-pill.is-icon svg {
+  width: 13px;
+  height: 13px;
 }
 
 .dw-fl-weekdays {
@@ -1413,6 +1485,640 @@ html.dw-floating-doc .dw-tooltip-sub {
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--fl-ink-muted);
+}
+
+/* =========================================================================
+   Desktop Week Calendar (Compact Strip & 7-Column Resizable Week Board)
+   ========================================================================= */
+.dw-fl-week-strip-wrap {
+  padding: 0 12px 8px;
+  flex-shrink: 0;
+}
+.dw-fl-week-strip {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 3px;
+}
+.dw-fl-week-cell {
+  position: relative;
+  min-height: 54px;
+  border-radius: var(--w-radius-md);
+  border: 1px solid transparent;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 3px 2px;
+  cursor: pointer;
+  min-width: 0;
+  transition: background 130ms var(--w-ease), border-color 130ms var(--w-ease), box-shadow 130ms var(--w-ease);
+}
+.dw-fl-week-cell:hover {
+  background: var(--fl-row-hover);
+}
+.dw-fl-week-dow {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.1;
+  color: var(--fl-ink-muted);
+}
+.dw-fl-week-cell.is-weekend .dw-fl-week-dow {
+  color: var(--fl-ink-secondary);
+}
+.dw-fl-week-cell.is-selected .dw-fl-week-dow {
+  color: var(--w-accent-ink);
+}
+.dw-fl-week-num {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--fl-pill-radius);
+  display: inline-grid;
+  place-items: center;
+  font-family: var(--w-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--fl-ink-primary);
+  transition: background 130ms var(--w-ease), color 130ms var(--w-ease);
+}
+.dw-fl-week-cell.is-today .dw-fl-week-num {
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+  box-shadow: inset 0 0 0 1px var(--w-accent-border);
+  font-weight: 700;
+}
+.dw-fl-week-cell.is-selected {
+  background: var(--fl-card-surface);
+  border-color: var(--fl-card-border);
+  box-shadow: var(--fl-card-shadow);
+}
+.dw-fl-week-cell.is-selected:hover {
+  background: var(--fl-card-surface-hover);
+}
+.dw-fl-week-cell.is-selected .dw-fl-week-num {
+  background: var(--w-accent);
+  color: var(--w-accent-on);
+  box-shadow: none;
+  font-weight: 600;
+}
+.dw-fl-week-meta-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 11px;
+  width: 100%;
+  min-width: 0;
+}
+.dw-fl-week-lunar {
+  font-size: 9px;
+  line-height: 1;
+  color: var(--fl-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.dw-fl-week-lunar.is-accent {
+  color: var(--fl-accent-glass);
+  font-weight: 600;
+}
+.dw-fl-week-load {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2.5px;
+  height: 5px;
+}
+.dw-fl-week-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: var(--fl-dot-radius);
+  background: var(--w-accent);
+}
+.dw-fl-week-dot.is-flex {
+  background: var(--w-amber);
+}
+.dw-fl-week-dot.is-done {
+  background: var(--w-success);
+  opacity: 0.78;
+}
+
+.dw-fl-wb-nav-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.dw-fl-nav-pill.is-toggle-on {
+  background: var(--w-accent-soft);
+  border-color: var(--w-accent-border);
+  color: var(--w-accent-ink);
+}
+.dw-fl-wb-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 12px 8px;
+  gap: 6px;
+  container-type: inline-size;
+}
+.dw-fl-wb-spans-box {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.dw-fl-wb-spans {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  column-gap: 5px;
+  row-gap: 3px;
+  padding: 2px 0;
+}
+.dw-fl-wb-span-bar {
+  position: relative;
+  height: 20px;
+  padding: 0 7px 0 10px;
+  border-radius: var(--fl-badge-radius);
+  border: 1px solid color-mix(in srgb, var(--fl-dot) var(--w-event-edge-tint), var(--w-canvas));
+  background: color-mix(in srgb, var(--fl-dot) var(--w-event-tint), var(--w-canvas));
+  color: var(--fl-ink-primary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  transition: border-color 130ms var(--w-ease), box-shadow 130ms var(--w-ease), filter 130ms var(--w-ease);
+}
+.dw-fl-wb-span-bar::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  bottom: 3px;
+  width: 2.5px;
+  border-radius: var(--fl-pill-radius);
+  background: var(--fl-dot, var(--w-accent));
+  pointer-events: none;
+}
+.dw-fl-wb-span-bar:hover,
+.dw-fl-wb-span-bar.is-hovered {
+  border-color: var(--fl-dot, var(--w-accent));
+  box-shadow: 0 0 0 1px var(--w-bar-hover-ring);
+  filter: var(--w-bar-hover-filter);
+}
+.dw-fl-wb-span-bar.is-done {
+  background: color-mix(in srgb, var(--w-text) 4%, var(--w-canvas));
+  border-color: transparent;
+  opacity: 0.78;
+}
+.dw-fl-wb-span-bar.is-done .dw-fl-wb-span-title {
+  text-decoration: line-through;
+  color: var(--fl-ink-secondary);
+}
+.dw-fl-wb-span-bar.is-cont-left {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 1px dashed var(--fl-dot, var(--w-accent));
+  padding-left: 7px;
+}
+.dw-fl-wb-span-bar.is-cont-left::before {
+  display: none;
+}
+.dw-fl-wb-span-bar.is-cont-right {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right: 1px dashed var(--fl-dot, var(--w-accent));
+}
+.dw-fl-wb-span-left {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+.dw-fl-wb-span-bar .dw-fl-check.is-sm {
+  width: 12px;
+  height: 12px;
+  margin-top: 0;
+  flex-shrink: 0;
+}
+.dw-fl-wb-span-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dw-fl-wb-span-title:hover {
+  color: var(--w-accent-ink);
+}
+.dw-fl-wb-span-days {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  color: var(--fl-ink-muted);
+}
+.dw-fl-wb-span-more {
+  align-self: flex-end;
+  border: none;
+  background: transparent;
+  color: var(--w-accent-ink);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 4px;
+  border-radius: var(--fl-badge-radius);
+  cursor: pointer;
+}
+.dw-fl-wb-span-more:hover {
+  background: var(--w-accent-soft);
+}
+
+.dw-fl-wb-cols {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+}
+.dw-fl-wb-col {
+  min-width: 0;
+  min-height: 0;
+  border-radius: var(--w-radius-md);
+  background: color-mix(in oklab, var(--w-card) 48%, transparent);
+  border: 1px solid var(--fl-hairline);
+  box-shadow: var(--w-rim-top);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: background 140ms var(--w-ease), border-color 140ms var(--w-ease);
+}
+.dw-fl-wb-col.is-weekend {
+  background: color-mix(in oklab, var(--w-panel) 36%, transparent);
+}
+.dw-fl-wb-col.is-today {
+  background: var(--fl-card-surface);
+  border-color: var(--w-accent-border);
+  box-shadow: var(--fl-card-shadow);
+}
+.dw-fl-wb-col.is-selected:not(.is-today) {
+  border-color: var(--w-border-strong);
+  background: var(--fl-card-surface);
+}
+.dw-fl-wb-col-head {
+  padding: 6px 6px 5px;
+  border-bottom: 1px solid var(--fl-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.dw-fl-wb-col-head-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  min-width: 0;
+}
+.dw-fl-wb-day-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.dw-fl-wb-dow {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fl-ink-secondary);
+  white-space: nowrap;
+}
+.dw-fl-wb-col.is-today .dw-fl-wb-dow {
+  color: var(--w-accent-ink);
+}
+.dw-fl-wb-date-num {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: var(--fl-pill-radius);
+  display: inline-grid;
+  place-items: center;
+  font-family: var(--w-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--fl-ink-primary);
+}
+.dw-fl-wb-col.is-today .dw-fl-wb-date-num {
+  background: var(--w-accent);
+  color: var(--w-accent-on);
+}
+.dw-fl-wb-col.is-selected:not(.is-today) .dw-fl-wb-date-num {
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+  box-shadow: inset 0 0 0 1px var(--w-accent-border);
+}
+.dw-fl-wb-add-btn {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--fl-badge-radius);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fl-ink-muted);
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.45;
+  transition: opacity 130ms var(--w-ease), background 130ms var(--w-ease), color 130ms var(--w-ease);
+}
+.dw-fl-wb-col:hover .dw-fl-wb-add-btn,
+.dw-fl-wb-col:focus-within .dw-fl-wb-add-btn,
+.dw-fl-wb-add-btn.is-active {
+  opacity: 1;
+}
+.dw-fl-wb-add-btn:hover,
+.dw-fl-wb-add-btn.is-active {
+  background: var(--w-accent-soft);
+  border-color: var(--w-accent-border);
+  color: var(--w-accent-ink);
+}
+.dw-fl-wb-col-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+  font-size: 10px;
+  color: var(--fl-ink-muted);
+}
+.dw-fl-wb-sub-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dw-fl-wb-count {
+  font-family: var(--w-font-mono);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.dw-fl-wb-inline-form {
+  display: flex;
+  align-items: center;
+  padding: 4px 5px;
+  border-bottom: 1px solid var(--fl-hairline);
+  background: var(--fl-well-bg-solid);
+  flex-shrink: 0;
+}
+.dw-fl-wb-inline-input {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  border: 1px solid var(--w-accent-border);
+  border-radius: var(--fl-badge-radius);
+  background: var(--w-input);
+  color: var(--fl-ink-primary);
+  font-size: 11px;
+  padding: 0 5px;
+  outline: none;
+}
+.dw-fl-wb-inline-input:focus {
+  border-color: var(--w-accent);
+}
+.dw-fl-wb-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 5px 4px 6px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.dw-fl-wb-list.win-scroll::-webkit-scrollbar {
+  width: 3px;
+}
+.dw-fl-wb-card {
+  position: relative;
+  --fl-card-bg: color-mix(in srgb, var(--fl-dot) var(--w-event-tint), var(--w-canvas));
+  --fl-card-bd: color-mix(in srgb, var(--fl-dot) var(--w-event-edge-tint), var(--w-canvas));
+  padding: 5px 5px 5.5px 8px;
+  border-radius: var(--fl-badge-radius);
+  background: var(--fl-card-bg);
+  border: 1px solid var(--fl-card-bd);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  transition: border-color 130ms var(--w-ease), background 130ms var(--w-ease);
+}
+.dw-fl-wb-card::before {
+  content: "";
+  position: absolute;
+  left: 2.5px;
+  top: 4px;
+  bottom: 4px;
+  width: 2.5px;
+  border-radius: var(--fl-pill-radius);
+  background: var(--fl-dot, var(--w-accent));
+  pointer-events: none;
+}
+/* Connected outer-left amber rail for overlapping unfinished tasks in the same day column */
+.dw-fl-wb-card.is-overlap::after {
+  content: "";
+  position: absolute;
+  left: -4.5px;
+  width: 2px;
+  background: color-mix(in oklab, var(--w-amber) 82%, transparent);
+  pointer-events: none;
+}
+.dw-fl-wb-card.is-overlap-start::after {
+  top: 5px;
+  bottom: -5px;
+  border-radius: 2px 2px 0 0;
+}
+.dw-fl-wb-card.is-overlap-middle::after {
+  top: -5px;
+  bottom: -5px;
+  border-radius: 0;
+}
+.dw-fl-wb-card.is-overlap-end::after {
+  top: -5px;
+  bottom: 5px;
+  border-radius: 0 0 2px 2px;
+}
+.dw-fl-wb-card:hover {
+  border-color: var(--fl-dot, var(--w-accent));
+}
+.dw-fl-wb-card.is-now {
+  border-color: var(--w-accent);
+  box-shadow: 0 0 0 1px var(--w-accent-ring);
+}
+.dw-fl-wb-card.is-done {
+  --fl-card-bg: color-mix(in srgb, var(--w-text) 4%, var(--w-canvas));
+  --fl-card-bd: transparent;
+  opacity: 0.72;
+}
+.dw-fl-wb-card .dw-fl-check.is-sm {
+  width: 12px;
+  height: 12px;
+  margin-top: 0;
+  flex-shrink: 0;
+}
+.dw-fl-wb-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  min-width: 0;
+}
+.dw-fl-wb-meta-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.dw-fl-wb-time {
+  font-family: var(--w-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--fl-ink-secondary);
+  white-space: nowrap;
+}
+.dw-fl-wb-card.is-now .dw-fl-wb-time {
+  color: var(--w-accent-ink);
+}
+.dw-fl-wb-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.dw-fl-wb-mini-tag {
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 1.5px 3px;
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.dw-fl-wb-mini-tag.is-p1 {
+  background: var(--w-prio-p1-bg);
+  color: var(--w-prio-p1-text);
+  border: 1px solid var(--w-prio-p1-border);
+}
+.dw-fl-wb-mini-tag.is-rec {
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+  padding: 2px;
+}
+.dw-fl-wb-mini-tag.is-overlap {
+  width: 6px;
+  height: 6px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--w-amber);
+  border: none;
+  flex-shrink: 0;
+}
+.dw-fl-wb-card:hover .dw-fl-board-pomo,
+.dw-fl-wb-card:focus-within .dw-fl-board-pomo {
+  display: inline-flex;
+}
+.dw-fl-wb-card:hover .dw-fl-wb-mini-tag.is-rec,
+.dw-fl-wb-card:focus-within .dw-fl-wb-mini-tag.is-rec {
+  display: none;
+}
+.dw-fl-wb-title {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.32;
+  color: var(--fl-ink-primary);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  cursor: pointer;
+}
+.dw-fl-wb-title:hover {
+  color: var(--w-accent-ink);
+}
+.dw-fl-wb-card.is-done .dw-fl-wb-title {
+  text-decoration: line-through;
+  color: var(--fl-ink-secondary);
+}
+.dw-fl-wb-empty {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  color: var(--fl-ink-faint);
+  padding: 16px 4px;
+  text-align: center;
+}
+
+@container (max-width: 620px) {
+  .dw-fl-wb-col-head {
+    padding: 5px 4px 4px;
+  }
+  .dw-fl-wb-day-id {
+    gap: 2px;
+  }
+  .dw-fl-wb-dow {
+    font-size: 10px;
+  }
+  .dw-fl-wb-date-num {
+    min-width: 18px;
+    height: 18px;
+    font-size: 10.5px;
+    padding: 0 3px;
+  }
+  .dw-fl-wb-add-btn {
+    width: 15px;
+    height: 15px;
+  }
+  .dw-fl-wb-card {
+    padding: 4px 4px 4.5px 7px;
+  }
+  .dw-fl-wb-card .dw-fl-check.is-sm {
+    width: 11px;
+    height: 11px;
+  }
+  .dw-fl-wb-meta-left {
+    gap: 2.5px;
+  }
+  .dw-fl-wb-time {
+    font-size: 9px;
+  }
+  .dw-fl-wb-mini-tag.is-rec,
+  .dw-fl-wb-mini-tag.is-overlap {
+    display: none;
+  }
+  .dw-fl-wb-mini-tag.is-p1 {
+    width: 5px;
+    height: 5px;
+    padding: 0;
+    border-radius: 50%;
+    border: none;
+    background: var(--w-prio-dot-p1);
+    color: transparent;
+    overflow: hidden;
+  }
 }
 
 /* =========================================================================
@@ -2619,6 +3325,15 @@ html.dw-floating-doc .dw-tooltip-sub {
 .dw-fl-root[data-theme="dark"] .dw-fl-board-cell.is-other {
   background: color-mix(in oklab, var(--w-bg-base) 56%, transparent);
 }
+.dw-fl-root[data-theme="dark"] .dw-fl-wb-col {
+  background: color-mix(in oklab, var(--w-card) 72%, transparent);
+}
+.dw-fl-root[data-theme="dark"] .dw-fl-wb-col.is-weekend {
+  background: color-mix(in oklab, var(--w-bg-base) 52%, transparent);
+}
+.dw-fl-root[data-theme="dark"] .dw-fl-wb-col.is-today {
+  background: var(--fl-card-surface);
+}
 .dw-fl-root[data-theme="dark"] .dw-fl-board-span-bar:hover,
 .dw-fl-root[data-theme="dark"] .dw-fl-board-span-bar.is-hovered {
   filter: var(--w-bar-hover-filter);
@@ -3093,6 +3808,15 @@ html.dw-floating-doc .dw-tooltip-sub {
 :root[data-style="terrazzo"] .dw-fl-pool-tab-count,
 :root[data-style="terrazzo"] .dw-fl-cal-cell,
 :root[data-style="terrazzo"] .dw-fl-cal-num,
+:root[data-style="terrazzo"] .dw-fl-week-cell,
+:root[data-style="terrazzo"] .dw-fl-week-num,
+:root[data-style="terrazzo"] .dw-fl-week-dot,
+:root[data-style="terrazzo"] .dw-fl-overlap-cue,
+:root[data-style="terrazzo"] .dw-fl-wb-col,
+:root[data-style="terrazzo"] .dw-fl-wb-date-num,
+:root[data-style="terrazzo"] .dw-fl-wb-card,
+:root[data-style="terrazzo"] .dw-fl-wb-span-bar,
+:root[data-style="terrazzo"] .dw-fl-wb-mini-tag,
 :root[data-style="terrazzo"] .dw-fl-board-cell,
 :root[data-style="terrazzo"] .dw-fl-board-num,
 :root[data-style="terrazzo"] .dw-fl-board-ev,

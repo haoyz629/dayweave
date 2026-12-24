@@ -321,49 +321,545 @@ export function applyMarkdownSnippet(
   };
 }
 
+interface PlainTextMarkdownOptions {
+  multiline?: boolean;
+  stripOrderedListMarkers?: boolean;
+}
+
+const REFERENCE_LINK_DEF_RE =
+  /^\s*\[([^\]\n]+)\]:\s*(?:<[^>\n]+>|\S+)(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?\s*$/;
+
+function isTableSeparatorLine(line: string): boolean {
+  const t = line.trim();
+  if (!t.includes("-") || !t.includes("|")) return false;
+  return (
+    /^\|(?:\s*:?-{1,}:?\s*\|)+$/.test(t) ||
+    /^\|?(?:\s*:?-{1,}:?\s*\|)+\s*:?-{1,}:?\s*\|?$/.test(t)
+  );
+}
+
+function isHorizontalRuleLine(line: string): boolean {
+  return /^\s*(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/.test(line);
+}
+
+function isLikelyMarkdownLinkDestination(dest: string, angleBracketed: boolean): boolean {
+  const trimmed = dest.trim();
+  if (!trimmed) return false;
+  if (angleBracketed) return true;
+  return (
+    /^(?:https?:\/\/|mailto:|tel:|ftp:\/\/|file:\/\/|\/\/|\/|\.\.?\/|#|www\.)/i.test(trimmed) ||
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed) ||
+    /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?:[/?#].*)?$/.test(trimmed) ||
+    /^(?:[^\s/]+\/)+[^\s/]+\.[a-zA-Z0-9]{1,8}(?:[?#].*)?$/.test(trimmed)
+  );
+}
+
+function parseMarkdownLinkLabel(
+  input: string,
+  openBracket: number,
+): { label: string; closeBracket: number } | null {
+  let depth = 0;
+  for (let i = openBracket; i < input.length; i += 1) {
+    const ch = input[i];
+    if (ch === "\\") {
+      i += 1;
+      continue;
+    }
+    if (ch === "\n") return null;
+    if (ch === "[") {
+      depth += 1;
+    } else if (ch === "]") {
+      depth -= 1;
+      if (depth === 0) {
+        return { label: input.slice(openBracket + 1, i), closeBracket: i };
+      }
+    }
+  }
+  return null;
+}
+
+function parseMarkdownLinkDestination(
+  input: string,
+  openParen: number,
+): { dest: string; angleBracketed: boolean; closeParen: number } | null {
+  let i = openParen + 1;
+  while (i < input.length && (input[i] === " " || input[i] === "\t")) i += 1;
+  if (i >= input.length) return null;
+
+  if (input[i] === ")") {
+    return { dest: "", angleBracketed: false, closeParen: i };
+  }
+
+  let dest = "";
+  let angleBracketed = false;
+
+  if (input[i] === "<") {
+    angleBracketed = true;
+    const start = i + 1;
+    i = start;
+    while (i < input.length) {
+      const ch = input[i];
+      if (ch === "\\") {
+        i += 2;
+        continue;
+      }
+      if (ch === "\n" || ch === "<") return null;
+      if (ch === ">") {
+        dest = input.slice(start, i);
+        i += 1;
+        break;
+      }
+      i += 1;
+    }
+    if (i > input.length || input[i - 1] !== ">") return null;
+  } else {
+    const start = i;
+    let parenDepth = 0;
+    while (i < input.length) {
+      const ch = input[i];
+      if (ch === "\\") {
+        i += 2;
+        continue;
+      }
+      if (ch === "\n" || ch === " " || ch === "\t") break;
+      if (ch === "(") {
+        parenDepth += 1;
+      } else if (ch === ")") {
+        if (parenDepth === 0) break;
+        parenDepth -= 1;
+      }
+      i += 1;
+    }
+    if (i === start || parenDepth !== 0) return null;
+    dest = input.slice(start, i);
+  }
+
+  const beforeWs = i;
+  while (i < input.length && (input[i] === " " || input[i] === "\t")) i += 1;
+  if (i < input.length && input[i] === ")") {
+    return { dest, angleBracketed, closeParen: i };
+  }
+
+  if (i > beforeWs && i < input.length && (input[i] === '"' || input[i] === "'" || input[i] === "(")) {
+    const closeQuote = input[i] === "(" ? ")" : input[i];
+    i += 1;
+    let closedTitle = false;
+    while (i < input.length) {
+      const ch = input[i];
+      if (ch === "\\") {
+        i += 2;
+        continue;
+      }
+      if (ch === "\n") return null;
+      if (ch === closeQuote) {
+        i += 1;
+        closedTitle = true;
+        break;
+      }
+      i += 1;
+    }
+    if (!closedTitle) return null;
+    while (i < input.length && (input[i] === " " || input[i] === "\t")) i += 1;
+    if (i < input.length && input[i] === ")") {
+      return { dest, angleBracketed, closeParen: i };
+    }
+  }
+
+  return null;
+}
+
+function extractInlineCodeSpans(line: string, store: (text: string) => string): string {
+  let out = "";
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] === "\\" && i + 1 < line.length) {
+      out += line.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (line[i] === "`") {
+      let tickLen = 1;
+      while (i + tickLen < line.length && line[i + tickLen] === "`") tickLen += 1;
+      const openTicks = "`".repeat(tickLen);
+      let searchFrom = i + tickLen;
+      let closeIdx = -1;
+      while (searchFrom < line.length) {
+        const found = line.indexOf(openTicks, searchFrom);
+        if (found === -1) break;
+        const beforeOk = found === 0 || line[found - 1] !== "`";
+        const afterOk = found + tickLen >= line.length || line[found + tickLen] !== "`";
+        if (beforeOk && afterOk) {
+          closeIdx = found;
+          break;
+        }
+        searchFrom = found + 1;
+      }
+      if (closeIdx !== -1) {
+        let inner = line.slice(i + tickLen, closeIdx);
+        if (inner.length >= 2 && inner.startsWith(" ") && inner.endsWith(" ") && inner.trim().length > 0) {
+          inner = inner.slice(1, -1);
+        }
+        out += store(inner);
+        i = closeIdx + tickLen;
+        continue;
+      }
+      out += openTicks;
+      i += tickLen;
+      continue;
+    }
+    out += line[i];
+    i += 1;
+  }
+  return out;
+}
+
+function stripMarkdownLinksAndImages(line: string, refDefs: Set<string>): string {
+  let out = "";
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] === "\\" && i + 1 < line.length) {
+      out += line.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    const isImage = line[i] === "!" && line[i + 1] === "[";
+    const openBracket = isImage ? i + 1 : line[i] === "[" ? i : -1;
+    if (openBracket !== -1) {
+      const parsedLabel = parseMarkdownLinkLabel(line, openBracket);
+      if (parsedLabel) {
+        const nextIdx = parsedLabel.closeBracket + 1;
+        if (line[nextIdx] === "(") {
+          const parsedDest = parseMarkdownLinkDestination(line, nextIdx);
+          if (
+            parsedDest &&
+            (isImage || isLikelyMarkdownLinkDestination(parsedDest.dest, parsedDest.angleBracketed))
+          ) {
+            const inner = stripMarkdownLinksAndImages(parsedLabel.label, refDefs);
+            out += isImage ? inner.trim() || "[图片]" : inner;
+            i = parsedDest.closeParen + 1;
+            continue;
+          }
+        } else if (line[nextIdx] === "[" && refDefs.size > 0) {
+          const parsedRef = parseMarkdownLinkLabel(line, nextIdx);
+          if (parsedRef) {
+            const refKey = (parsedRef.label.trim() || parsedLabel.label.trim()).toLowerCase();
+            if (refDefs.has(refKey)) {
+              const inner = stripMarkdownLinksAndImages(parsedLabel.label, refDefs);
+              out += isImage ? inner.trim() || "[图片]" : inner;
+              i = parsedRef.closeBracket + 1;
+              continue;
+            }
+          }
+        }
+      }
+    }
+    out += line[i];
+    i += 1;
+  }
+  return out;
+}
+
+function stripInlineMarkdown(
+  rawLine: string,
+  refDefs: Set<string>,
+  multiline: boolean,
+): string {
+  if (!rawLine) return "";
+
+  let sentinel = "\uE000";
+  while (rawLine.includes(sentinel)) sentinel += "\uE000";
+  const saved: string[] = [];
+  const store = (text: string): string => {
+    const idx = saved.length;
+    saved.push(text);
+    return `${sentinel}${idx}\uE001`;
+  };
+
+  let line = extractInlineCodeSpans(rawLine, store);
+  line = stripMarkdownLinksAndImages(line, refDefs);
+  line = line.replace(/<(https?:\/\/[^<>\s]+)>/gi, "$1");
+  line = line.replace(/<mailto:([^<>\s]+)>/gi, "$1");
+
+  // Protect bare URLs so underscores, tildes, asterisks, or query params (==) are never altered.
+  line = line.replace(
+    /https?:\/\/[^\s<>\u3000-\u303F\uFF00-\uFFEF\u4E00-\u9FFF]+/gi,
+    (match) => store(match),
+  );
+
+  // Protect CommonMark punctuation escapes before emphasis/formatting rules run (e.g. `1\.`, `\*`, `\_`, `\[`).
+  line = line.replace(/\\([\\`*_{}[\]()#+\-.!~|>])/g, (_, ch: string) => store(ch));
+
+  // Strip safe inline HTML tags that may appear in Markdown notes without touching generics like List<User>.
+  line = line
+    .replace(/<br\s*\/?>/gi, multiline ? "\n" : " ")
+    .replace(/<a\b[^>]*>([\s\S]*?)<\/a>/gi, "$1")
+    .replace(/<\/?(?:mark|strong|b|em|i|u|s|del|ins|sup|sub|span|small)\b[^>]*>/gi, "");
+
+  for (let pass = 0; pass < 2; pass += 1) {
+    const prev = line;
+    line = line
+      .replace(/\*\*\*([^\s*](?:[^*\n]*[^\s*])?)\*\*\*/g, "$1")
+      .replace(/\*\*([^\s*](?:[^*\n]*[^\s*])?)\*\*/g, "$1")
+      .replace(/~~([^\s~](?:[^~\n]*[^\s~])?)~~/g, "$1")
+      .replace(/==([^\s=](?:[^=\n]*[^\s=])?)==/g, "$1")
+      .replace(/(?<![A-Za-z0-9_])___([^\s_](?:[^_\n]*[^\s_])?)___(?![A-Za-z0-9_])/g, "$1")
+      .replace(/(?<![A-Za-z0-9_])__([^\s_](?:[^_\n]*[^\s_])?)__(?![A-Za-z0-9_])/g, "$1")
+      .replace(/\*([^\s*](?:[^*\n]*[^\s*])?)\*/g, "$1")
+      .replace(/(?<![A-Za-z0-9_])_([^\s_](?:[^_\n]*[^\s_])?)_(?![A-Za-z0-9_])/g, "$1");
+    if (line === prev) break;
+  }
+
+  if (saved.length > 0) {
+    const tokenRe = new RegExp(`${sentinel}(\\d+)\uE001`, "g");
+    line = line.replace(tokenRe, (_, rawIdx: string) => saved[Number(rawIdx)] ?? "");
+  }
+
+  return line;
+}
+
+function cleanTableRow(line: string): string {
+  const trimmed = line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "");
+  return trimmed.replace(/(?<!\\)\|/g, " ").replace(/[ \t]{2,}/g, " ").trim();
+}
+
+function splitLinesWithEol(raw: string): { text: string; eol: string }[] {
+  const result: { text: string; eol: string }[] = [];
+  const re = /\r\n|\n/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(raw)) !== null) {
+    result.push({ text: raw.slice(lastIndex, match.index), eol: match[0] });
+    lastIndex = re.lastIndex;
+  }
+  result.push({ text: raw.slice(lastIndex), eol: "" });
+  return result;
+}
+
+function markdownToPlainText(content: string, options: PlainTextMarkdownOptions = {}): string {
+  const raw = content ?? "";
+  if (!raw.trim()) return "";
+
+  const multiline = options.multiline ?? false;
+  const stripOrderedListMarkers = options.stripOrderedListMarkers ?? false;
+  const lines = splitLinesWithEol(raw);
+
+  // Pre-scan reference-style link definitions outside fenced code blocks.
+  const refDefs = new Set<string>();
+  const refDefLineIndices = new Set<number>();
+  {
+    let fenceChar = "";
+    let fenceLen = 0;
+    let fenceInQuote = false;
+    for (let i = 0; i < lines.length; i += 1) {
+      const rawLine = lines[i].text;
+      const quoteStripped = rawLine.replace(/^(?:\s*>\s?)+/, "");
+      const hasQuote = quoteStripped !== rawLine;
+      const trimmedForFence = (fenceChar ? (fenceInQuote ? quoteStripped : rawLine) : quoteStripped).trim();
+      const fenceMatch = trimmedForFence.match(/^(`{3,}|~{3,})(.*)$/);
+      if (fenceChar) {
+        if (
+          fenceMatch &&
+          fenceMatch[1][0] === fenceChar &&
+          fenceMatch[1].length >= fenceLen &&
+          !fenceMatch[2].trim()
+        ) {
+          fenceChar = "";
+          fenceLen = 0;
+          fenceInQuote = false;
+        }
+        continue;
+      }
+      if (fenceMatch) {
+        fenceChar = fenceMatch[1][0];
+        fenceLen = fenceMatch[1].length;
+        fenceInQuote = hasQuote;
+        continue;
+      }
+      const refMatch = rawLine.match(REFERENCE_LINK_DEF_RE);
+      if (refMatch) {
+        refDefs.add(refMatch[1].trim().toLowerCase());
+        refDefLineIndices.add(i);
+      }
+    }
+  }
+
+  const kept: { text: string; eol: string }[] = [];
+  let fenceChar = "";
+  let fenceLen = 0;
+  let fenceLang = "";
+  let fenceEol = "";
+  let fenceInQuote = false;
+  let inTable = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const { text: rawLine, eol } = lines[i];
+    const trimmed = rawLine.trim();
+    const quoteStripped = rawLine.replace(/^(?:\s*>\s?)+/, "");
+    const hasQuote = quoteStripped !== rawLine;
+    const trimmedForFence = (fenceChar ? (fenceInQuote ? quoteStripped : rawLine) : quoteStripped).trim();
+    const fenceMatch = trimmedForFence.match(/^(`{3,}|~{3,})(.*)$/);
+    if (fenceChar) {
+      if (
+        fenceMatch &&
+        fenceMatch[1][0] === fenceChar &&
+        fenceMatch[1].length >= fenceLen &&
+        !fenceMatch[2].trim()
+      ) {
+        kept.push({
+          text: isMermaidLanguage(fenceLang) ? "[Mermaid 图表]" : "[代码片段]",
+          eol: eol || fenceEol,
+        });
+        fenceChar = "";
+        fenceLen = 0;
+        fenceLang = "";
+        fenceEol = "";
+        fenceInQuote = false;
+      }
+      continue;
+    }
+
+    if (fenceMatch) {
+      inTable = false;
+      fenceChar = fenceMatch[1][0];
+      fenceLen = fenceMatch[1].length;
+      fenceLang = fenceMatch[2].trim().split(/\s+/)[0] ?? "";
+      fenceEol = eol;
+      fenceInQuote = hasQuote;
+      continue;
+    }
+
+    if (!trimmed) {
+      inTable = false;
+      continue;
+    }
+
+    if (refDefLineIndices.has(i)) {
+      inTable = false;
+      continue;
+    }
+
+    if (isTableSeparatorLine(rawLine)) {
+      inTable = true;
+      continue;
+    }
+
+    if (isHorizontalRuleLine(rawLine)) {
+      inTable = false;
+      continue;
+    }
+
+    if (/^\s*=+\s*$/.test(rawLine) && kept.length > 0) {
+      inTable = false;
+      continue;
+    }
+
+    const nextIsTableSep = i + 1 < lines.length && isTableSeparatorLine(lines[i + 1].text);
+    const isOuterPipedRow = trimmed.startsWith("|") && trimmed.endsWith("|") && trimmed.length > 1;
+    let line = rawLine;
+    if (nextIsTableSep || isOuterPipedRow || (inTable && trimmed.includes("|"))) {
+      line = cleanTableRow(line);
+      inTable = nextIsTableSep || inTable || isOuterPipedRow;
+    } else {
+      inTable = false;
+      // Strip block prefixes: blockquotes -> headings -> checklists -> bullet lists -> ordered lists.
+      line = line.replace(/^(?:\s*>\s?)+/, "");
+      const headingMatch = line.match(/^\s*#{1,6}\s+(.*?)\s*#*\s*$/);
+      if (headingMatch) {
+        line = headingMatch[1];
+      } else if (/^\s*#{1,6}\s*$/.test(line)) {
+        line = "";
+      } else {
+        line = line
+          .replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, "")
+          .replace(/^\s*[-*+]\s+\[[ xX]\]\s*$/, "")
+          .replace(/^\s*[-*+]\s+/, "");
+        if (stripOrderedListMarkers) {
+          line = line.replace(/^\s*\d+\.\s+/, "");
+        } else {
+          line = line.replace(/^\s*(\d+\.)\s+/, "$1 ");
+        }
+      }
+    }
+
+    const stripped = stripInlineMarkdown(line, refDefs, multiline);
+    if (multiline) {
+      const subLines = stripped.split("\n");
+      for (let s = 0; s < subLines.length; s += 1) {
+        const cleanedSub = subLines[s].trim();
+        if (!cleanedSub) continue;
+        kept.push({
+          text: cleanedSub,
+          eol: s < subLines.length - 1 ? "\n" : eol,
+        });
+      }
+    } else {
+      const cleaned = stripped.replace(/\s+/g, " ").trim();
+      if (cleaned) {
+        kept.push({ text: cleaned, eol: " " });
+      }
+    }
+  }
+
+  if (fenceChar) {
+    kept.push({
+      text: isMermaidLanguage(fenceLang) ? "[Mermaid 图表]" : "[代码片段]",
+      eol: "",
+    });
+  }
+
+  if (kept.length === 0) return "";
+  if (!multiline) {
+    return kept
+      .map((entry) => entry.text)
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  let out = "";
+  for (let i = 0; i < kept.length; i += 1) {
+    out += kept[i].text;
+    if (i < kept.length - 1) {
+      out += kept[i].eol || "\n";
+    }
+  }
+  return out;
+}
+
+export function formatTaskNotePreview(content: string | null | undefined): string {
+  return markdownToPlainText(content ?? "", {
+    multiline: false,
+    stripOrderedListMarkers: false,
+  });
+}
+
+export function formatTaskNoteMultilinePreview(content: string | null | undefined): string {
+  return markdownToPlainText(content ?? "", {
+    multiline: true,
+    stripOrderedListMarkers: false,
+  });
+}
+
 export function getNoteDisplayTitle(note: { title: string; content: string }): string {
   const title = note.title.trim();
   if (title) return title;
-  const firstLine = note.content
-    .replace(/\r\n/g, "\n")
-    .split("\n")
-    .map((line) =>
-      line
-        .replace(/^#+\s*/, "")
-        .replace(/^[-*]\s+\[[ xX]\]\s*/, "")
-        .replace(/^[-*]\s+/, "")
-        .replace(/^\d+\.\s+/, "")
-        .replace(/^>\s*/, "")
-        .replace(/^[-*_]{3,}$/, "")
-        .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, "$1")
-        .replace(/(\*\*|~~|==)([^*~=]+)\1/g, "$2")
-        .replace(/`([^`]+)`/g, "$1")
-        .trim(),
-    )
+  const firstLine = markdownToPlainText(note.content, {
+    multiline: true,
+    stripOrderedListMarkers: true,
+  })
+    .split(/\r?\n/)
+    .map((line) => line.trim())
     .find(Boolean);
   return firstLine || "未命名便签";
 }
 
 export function getNoteExcerpt(content: string): string {
-  const cleaned = (content ?? "")
-    .replace(/```[\s\S]*?```/g, "[代码片段]")
-    .replace(/^\s*\|?[-:\s|]+\|?\s*$/gm, " ")
-    .replace(/^#+\s*/gm, "")
-    .replace(/^[-*]\s+\[[ xX]\]\s+/gm, "")
-    .replace(/^[-*]\s+/gm, "")
-    .replace(/^\d+\.\s+/gm, "")
-    .replace(/^>\s?/gm, "")
-    .replace(/^[-*_]{3,}$/gm, " ")
-    .replace(/\|/g, " ")
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, "$1")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/~~([^~]+)~~/g, "$1")
-    .replace(/==([^=]+)==/g, "$1")
-    .replace(/\*([^*\n]+)\*/g, "$1")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/\s+/g, " ")
-    .trim();
-  return cleaned || "暂无内容";
+  return (
+    markdownToPlainText(content, {
+      multiline: false,
+      stripOrderedListMarkers: true,
+    }) || "暂无内容"
+  );
 }
 
 export function extractMarkdownHeadings(content: string): MarkdownHeadingItem[] {
@@ -597,7 +1093,309 @@ export function looksLikeMarkdownPaste(text: string): boolean {
     /^\s*>\s+\S/m.test(trimmed) ||
     /^```/m.test(trimmed) ||
     /^\|.+\|\s*\n\|[\s:|-]+\|/m.test(trimmed) ||
-    /\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)/.test(trimmed) ||
+    /\[[^\]\n]+\]\((?:https?:\/\/|mailto:)(?:[^\s()]|\([^\s()]*\))+(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)/.test(trimmed) ||
     /(\*\*[^*\n]+\*\*|~~[^~\n]+~~|==[^=\n]+==|`[^`\n]+`)/.test(trimmed)
   );
+}
+
+function decodeBasicHtmlEntities(raw: string): string {
+  return raw
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, " ");
+}
+
+function stripUrlSchemeAndTrailingSlash(url: string): string {
+  return url.replace(/^(?:https?:\/\/|mailto:)/i, "").replace(/\/+$/, "");
+}
+
+function isAutoLinkedAnchor(href: string, innerHtml: string): boolean {
+  const cleanHref = decodeBasicHtmlEntities(href).trim();
+  const cleanLabel = decodeBasicHtmlEntities(innerHtml.replace(/<[^>]*>/g, ""))
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleanHref || !cleanLabel) return true;
+  if (
+    cleanHref === cleanLabel ||
+    stripUrlSchemeAndTrailingSlash(cleanHref) === stripUrlSchemeAndTrailingSlash(cleanLabel)
+  ) {
+    return true;
+  }
+  try {
+    if (
+      stripUrlSchemeAndTrailingSlash(decodeURI(cleanHref)) ===
+      stripUrlSchemeAndTrailingSlash(decodeURI(cleanLabel))
+    ) {
+      return true;
+    }
+  } catch {
+    // Ignore malformed percent-encoding
+  }
+  return false;
+}
+
+const RICH_HTML_SEMANTIC_TAG_RE =
+  /<(?:h[1-6]|ul|ol|li|table|thead|tbody|tfoot|tr|td|th|blockquote|pre|code|hr|img|strong|b|em|i|s|del|strike|mark|u|sub|sup)\b/i;
+
+export function hasRichHtmlFormatting(html: string): boolean {
+  const trimmed = (html ?? "").trim();
+  if (!trimmed) return false;
+  if (/data-pm-slice=/i.test(trimmed)) return true;
+
+  const cleaned = trimmed
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<head\b[\s\S]*?<\/head>/gi, "")
+    .replace(/<style\b[\s\S]*?<\/style>/gi, "")
+    .replace(/<script\b[\s\S]*?<\/script>/gi, "")
+    .replace(/<meta\b[^>]*>/gi, "");
+
+  if (RICH_HTML_SEMANTIC_TAG_RE.test(cleaned)) return true;
+
+  const anchorOpenCount = (cleaned.match(/<a\b/gi) ?? []).length;
+  if (anchorOpenCount === 0) return false;
+
+  const anchorRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  let matchedAnchors = 0;
+  let match: RegExpExecArray | null;
+  while ((match = anchorRe.exec(cleaned)) !== null) {
+    matchedAnchors += 1;
+    const attrs = match[1] ?? "";
+    const innerHtml = match[2] ?? "";
+    const hrefMatch = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const href = hrefMatch ? (hrefMatch[1] ?? hrefMatch[2] ?? hrefMatch[3] ?? "") : "";
+    if (!isAutoLinkedAnchor(href, innerHtml)) {
+      return true;
+    }
+  }
+
+  return matchedAnchors !== anchorOpenCount;
+}
+
+export function shouldTreatPasteAsMarkdown(plain: string, html?: string | null): boolean {
+  if (!plain || !looksLikeMarkdownPaste(plain)) return false;
+  if (!html || !html.trim()) return true;
+  return !hasRichHtmlFormatting(html);
+}
+
+export interface CodeLanguageOption {
+  value: string;
+  label: string;
+  aliases: readonly string[];
+  desc: string;
+  icon: string;
+}
+
+export const DEFAULT_MERMAID_TEMPLATE = [
+  "flowchart LR",
+  "  A[开始] --> B[处理]",
+  "  B --> C[完成]",
+].join("\n");
+
+export const CODE_LANGUAGE_OPTIONS: readonly CodeLanguageOption[] = [
+  {
+    value: "mermaid",
+    label: "Mermaid 图表",
+    aliases: ["mermaid", "mmd", "diagram", "flowchart", "sequence", "chart", "图表", "流程图", "时序图"],
+    desc: "流程图、时序图、状态图等",
+    icon: "◇",
+  },
+  {
+    value: "js",
+    label: "JavaScript",
+    aliases: ["js", "javascript", "jsx", "mjs", "cjs", "node"],
+    desc: "JavaScript / JSX",
+    icon: "JS",
+  },
+  {
+    value: "ts",
+    label: "TypeScript",
+    aliases: ["ts", "typescript", "tsx"],
+    desc: "TypeScript / TSX",
+    icon: "TS",
+  },
+  {
+    value: "json",
+    label: "JSON",
+    aliases: ["json", "jsonc"],
+    desc: "JSON 数据结构",
+    icon: "{}",
+  },
+  {
+    value: "java",
+    label: "Java",
+    aliases: ["java"],
+    desc: "Java 源码",
+    icon: "Jv",
+  },
+  {
+    value: "python",
+    label: "Python",
+    aliases: ["python", "py", "py3"],
+    desc: "Python 脚本",
+    icon: "Py",
+  },
+  {
+    value: "bash",
+    label: "Bash / Shell",
+    aliases: ["bash", "sh", "shell", "zsh", "powershell", "ps1"],
+    desc: "终端命令与脚本",
+    icon: "$_",
+  },
+  {
+    value: "sql",
+    label: "SQL",
+    aliases: ["sql", "mysql", "postgres", "postgresql", "sqlite"],
+    desc: "数据库查询语句",
+    icon: "DB",
+  },
+  {
+    value: "rust",
+    label: "Rust",
+    aliases: ["rust", "rs"],
+    desc: "Rust 源码",
+    icon: "Rs",
+  },
+  {
+    value: "go",
+    label: "Go",
+    aliases: ["go", "golang"],
+    desc: "Go 源码",
+    icon: "Go",
+  },
+  {
+    value: "cpp",
+    label: "C / C++",
+    aliases: ["cpp", "c++", "c", "cxx", "h"],
+    desc: "C / C++ 源码",
+    icon: "C+",
+  },
+  {
+    value: "csharp",
+    label: "C#",
+    aliases: ["csharp", "cs", "c#", "dotnet"],
+    desc: "C# 源码",
+    icon: "C#",
+  },
+  {
+    value: "yaml",
+    label: "YAML",
+    aliases: ["yaml", "yml"],
+    desc: "YAML 配置",
+    icon: "YM",
+  },
+  {
+    value: "html",
+    label: "HTML / XML",
+    aliases: ["html", "htm", "xml", "svg"],
+    desc: "HTML / XML 标记",
+    icon: "<>",
+  },
+  {
+    value: "css",
+    label: "CSS",
+    aliases: ["css", "scss", "less"],
+    desc: "样式表",
+    icon: "#",
+  },
+  {
+    value: "markdown",
+    label: "Markdown",
+    aliases: ["markdown", "md"],
+    desc: "Markdown 文档",
+    icon: "MD",
+  },
+  {
+    value: "",
+    label: "纯文本",
+    aliases: ["plain", "text", "txt", "纯文本", "文本"],
+    desc: "无语言标记代码块",
+    icon: "Tx",
+  },
+];
+
+const CODE_LANGUAGE_ALIAS_MAP: Record<string, string> = {
+  mmd: "mermaid",
+  javascript: "js",
+  jsx: "js",
+  mjs: "js",
+  cjs: "js",
+  typescript: "ts",
+  tsx: "ts",
+  py: "python",
+  py3: "python",
+  sh: "bash",
+  shell: "bash",
+  zsh: "bash",
+  rs: "rust",
+  golang: "go",
+  "c++": "cpp",
+  cxx: "cpp",
+  cs: "csharp",
+  "c#": "csharp",
+  yml: "yaml",
+  htm: "html",
+  md: "markdown",
+  plain: "",
+  text: "",
+  txt: "",
+};
+
+export function normalizeCodeLanguage(raw: string | null | undefined): string {
+  const clean = (raw ?? "").trim().toLowerCase();
+  if (!clean) return "";
+  return Object.prototype.hasOwnProperty.call(CODE_LANGUAGE_ALIAS_MAP, clean)
+    ? CODE_LANGUAGE_ALIAS_MAP[clean]
+    : clean;
+}
+
+export function isMermaidLanguage(language: string | null | undefined): boolean {
+  return normalizeCodeLanguage(language) === "mermaid";
+}
+
+export function filterCodeLanguages(query: string): CodeLanguageOption[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...CODE_LANGUAGE_OPTIONS];
+
+  const scored: { option: CodeLanguageOption; score: number; order: number }[] = [];
+  CODE_LANGUAGE_OPTIONS.forEach((option, order) => {
+    const val = option.value.toLowerCase();
+    const label = option.label.toLowerCase();
+    const desc = option.desc.toLowerCase();
+    const aliases = option.aliases.map((a) => a.toLowerCase());
+
+    let score = -1;
+    if (val === q || aliases.includes(q)) {
+      score = 0;
+    } else if ((val && val.startsWith(q)) || aliases.some((a) => a.startsWith(q))) {
+      score = 1;
+    } else if (label.startsWith(q)) {
+      score = 2;
+    } else if (
+      (val && val.includes(q)) ||
+      aliases.some((a) => a.includes(q)) ||
+      label.includes(q) ||
+      desc.includes(q)
+    ) {
+      score = 3;
+    }
+
+    if (score >= 0) {
+      scored.push({ option, score, order });
+    }
+  });
+
+  scored.sort((a, b) => a.score - b.score || a.order - b.order);
+  return scored.map((item) => item.option);
+}
+
+export function matchCodeFenceTrigger(textBeforeCaret: string): { token: string; query: string } | null {
+  const match = textBeforeCaret.match(/^(```([a-zA-Z0-9_+#-]*))$/);
+  if (!match) return null;
+  return {
+    token: match[1],
+    query: match[2] ?? "",
+  };
 }

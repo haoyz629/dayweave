@@ -2191,11 +2191,11 @@ export default function App() {
   // ---- Tags & Settings ----
 
   const handleCreateTagAndReturn = useCallback(
-    async (name: string, color: TagColor): Promise<Tag | null> => {
+    async (name: string, color: TagColor, parentId?: string): Promise<Tag | null> => {
       try {
-        const created = await createTag(name, color);
+        const created = await createTag(name, color, parentId);
         setTags((prev) => [...prev, created]);
-        showToast(`已新增标签 #${created.name}`);
+        showToast(created.parentId ? `已新增二级标签 #${created.name}` : `已新增标签 #${created.name}`);
         return created;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -2207,18 +2207,26 @@ export default function App() {
   );
 
   const handleCreateTag = useCallback(
-    async (name: string, color: TagColor): Promise<boolean> => {
-      const created = await handleCreateTagAndReturn(name, color);
+    async (name: string, color: TagColor, parentId?: string): Promise<boolean> => {
+      const created = await handleCreateTagAndReturn(name, color, parentId);
       return created !== null;
     },
     [handleCreateTagAndReturn],
   );
 
   const handleUpdateTag = useCallback(
-    async (tagId: string, name: string, color: TagColor): Promise<boolean> => {
+    async (tagId: string, name: string, color: TagColor, parentId?: string): Promise<boolean> => {
       try {
-        const updated = await updateTag(tagId, name, color);
-        setTags((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        const updated = await updateTag(tagId, name, color, parentId);
+        setTags((prev) =>
+          prev.map((t) => {
+            if (t.id === updated.id) return updated;
+            if (!updated.parentId && t.parentId === updated.id) {
+              return { ...t, color: updated.color };
+            }
+            return t;
+          }),
+        );
         showToast(`已更新标签 #${updated.name}`);
         return true;
       } catch (error) {
@@ -2233,15 +2241,35 @@ export default function App() {
   const handleDeleteTag = useCallback(
     async (tagId: string): Promise<boolean> => {
       try {
+        const target = tags.find((t) => t.id === tagId);
+        const parentId = target?.parentId?.trim() ?? "";
         await deleteTag(tagId);
-        setTags((prev) => prev.filter((t) => t.id !== tagId));
-        setTasks((prev) => prev.map((t) => (t.tagId === tagId ? { ...t, tagId: "" } : t)));
-        setDrafts((prev) => prev.map((d) => (d.tagId === tagId ? { ...d, tagId: "" } : d)));
-        setNotes((prev) => prev.map((n) => (n.tagId === tagId ? { ...n, tagId: "" } : n)));
-        setTrashedNotes((prev) => prev.map((n) => (n.tagId === tagId ? { ...n, tagId: "" } : n)));
-        setRecurringRules((prev) => prev.map((r) => (r.tagId === tagId ? { ...r, tagId: "" } : r)));
-        setArchivedRecurringRules((prev) => prev.map((r) => (r.tagId === tagId ? { ...r, tagId: "" } : r)));
-        showToast("已删除标签");
+        if (parentId) {
+          const fallback = tags.some((t) => t.id === parentId) ? parentId : "";
+          setTags((prev) => prev.filter((t) => t.id !== tagId));
+          setTasks((prev) => prev.map((t) => (t.tagId === tagId ? { ...t, tagId: fallback } : t)));
+          setTrash((prev) => prev.map((t) => (t.tagId === tagId ? { ...t, tagId: fallback } : t)));
+          setDrafts((prev) => prev.map((d) => (d.tagId === tagId ? { ...d, tagId: fallback } : d)));
+          setNotes((prev) => prev.map((n) => (n.tagId === tagId ? { ...n, tagId: fallback } : n)));
+          setTrashedNotes((prev) => prev.map((n) => (n.tagId === tagId ? { ...n, tagId: fallback } : n)));
+          setRecurringRules((prev) => prev.map((r) => (r.tagId === tagId ? { ...r, tagId: fallback } : r)));
+          setArchivedRecurringRules((prev) => prev.map((r) => (r.tagId === tagId ? { ...r, tagId: fallback } : r)));
+          showToast(fallback ? "已删除二级标签，关联事项已退回父标签" : "已删除标签");
+        } else {
+          const removedIds = new Set<string>([
+            tagId,
+            ...tags.filter((t) => t.parentId === tagId).map((t) => t.id),
+          ]);
+          setTags((prev) => prev.filter((t) => !removedIds.has(t.id)));
+          setTasks((prev) => prev.map((t) => (removedIds.has(t.tagId) ? { ...t, tagId: "" } : t)));
+          setTrash((prev) => prev.map((t) => (removedIds.has(t.tagId) ? { ...t, tagId: "" } : t)));
+          setDrafts((prev) => prev.map((d) => (removedIds.has(d.tagId) ? { ...d, tagId: "" } : d)));
+          setNotes((prev) => prev.map((n) => (removedIds.has(n.tagId) ? { ...n, tagId: "" } : n)));
+          setTrashedNotes((prev) => prev.map((n) => (removedIds.has(n.tagId) ? { ...n, tagId: "" } : n)));
+          setRecurringRules((prev) => prev.map((r) => (removedIds.has(r.tagId) ? { ...r, tagId: "" } : r)));
+          setArchivedRecurringRules((prev) => prev.map((r) => (removedIds.has(r.tagId) ? { ...r, tagId: "" } : r)));
+          showToast(removedIds.size > 1 ? "已删除标签及其二级标签" : "已删除标签");
+        }
         return true;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -2249,7 +2277,7 @@ export default function App() {
         return false;
       }
     },
-    [showToast],
+    [tags, showToast],
   );
 
   const handleUpdateSetting = useCallback(

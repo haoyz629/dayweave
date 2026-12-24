@@ -121,6 +121,7 @@ interface QuickCaptureCompiledPreviewProps {
   taskPreview: ParsedQuickCapture | null;
   notePreview: ParsedQuickNoteCapture | null;
   scheduleLabel?: string;
+  noteDateLabel?: string;
   tag?: Tag | null;
   compact?: boolean;
 }
@@ -130,6 +131,7 @@ export function QuickCaptureCompiledPreview({
   taskPreview,
   notePreview,
   scheduleLabel,
+  noteDateLabel,
   tag,
   compact = false,
 }: QuickCaptureCompiledPreviewProps) {
@@ -141,6 +143,7 @@ export function QuickCaptureCompiledPreview({
           {notePreview.hasContent ? notePreview.displayTitle : "输入笔记内容…"}
         </span>
         <span className="dw-qc-compiled-chips">
+          {noteDateLabel && <span className="dw-qc-chip is-accent font-mono tabular-nums">{noteDateLabel}</span>}
           <span className={`dw-qc-chip is-group${notePreview.groupName ? " has-group" : ""}`}>
             <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" d="M2.2 4.3a1.1 1.1 0 0 1 1.1-1.1h2.8l1.2 1.4h5.4a1.1 1.1 0 0 1 1.1 1.1v6a1.1 1.1 0 0 1-1.1 1.1H3.3a1.1 1.1 0 0 1-1.1-1.1v-7.4z" />

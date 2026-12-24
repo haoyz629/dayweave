@@ -116,10 +116,60 @@ interface InlineConfirmState {
 const DEFAULT_WIN_STATE: PomodoroWindowState = {
   visible: true,
   mini: false,
+  dockSlim: false,
   alwaysOnTop: true,
   avoidSidebar: true,
   dodging: false,
 };
+
+interface PomodoroFinGeometry {
+  w: number;
+  h: number;
+  organicFill: string;
+  organicEdge: string;
+  organicRim: string;
+  chamferFill: string;
+  chamferEdge: string;
+}
+
+function buildPomodoroFinGeometry(edge: "left" | "right" | "top"): PomodoroFinGeometry {
+  if (edge === "top") {
+    return {
+      w: 108,
+      h: 10,
+      organicFill: "M 0,0 C 5.5,0 8,8 15,8 L 93,8 C 100,8 102.5,0 108,0 Z",
+      organicEdge: "M 0.5,0 C 5.8,0 8.2,8 15,8 L 93,8 C 99.8,8 102.2,0 107.5,0",
+      organicRim: "M 15.5,7 L 92.5,7",
+      chamferFill: "M 0,0 L 8,8 L 100,8 L 108,0 Z",
+      chamferEdge: "M 0.6,0 L 8,8 L 100,8 L 107.4,0",
+    };
+  }
+  const h = 84;
+  const s = 14;
+  const c1 = 5.5;
+  const c2 = 7.5;
+  const ch = 7;
+  if (edge === "left") {
+    return {
+      w: 10,
+      h,
+      organicFill: `M 0,0 C 0,${c1} 8,${c2} 8,${s} L 8,${h - s} C 8,${h - c2} 0,${h - c1} 0,${h} Z`,
+      organicEdge: `M 0,0.5 C 0,${c1 + 0.2} 8,${c2 + 0.3} 8,${s} L 8,${h - s} C 8,${h - c2 - 0.3} 0,${h - c1 - 0.2} 0,${h - 0.5}`,
+      organicRim: `M 7,${s + 0.5} L 7,${h - s - 0.5}`,
+      chamferFill: `M 0,0 L 8,${ch} L 8,${h - ch} L 0,${h} Z`,
+      chamferEdge: `M 0,0.6 L 8,${ch} L 8,${h - ch} L 0,${h - 0.6}`,
+    };
+  }
+  return {
+    w: 10,
+    h,
+    organicFill: `M 10,0 C 10,${c1} 2,${c2} 2,${s} L 2,${h - s} C 2,${h - c2} 10,${h - c1} 10,${h} Z`,
+    organicEdge: `M 10,0.5 C 10,${c1 + 0.2} 2,${c2 + 0.3} 2,${s} L 2,${h - s} C 2,${h - c2 - 0.3} 10,${h - c1 - 0.2} 10,${h - 0.5}`,
+    organicRim: `M 3,${s + 0.5} L 3,${h - s - 0.5}`,
+    chamferFill: `M 10,0 L 2,${ch} L 2,${h - ch} L 10,${h} Z`,
+    chamferEdge: `M 10,0.6 L 2,${ch} L 2,${h - ch} L 10,${h - 0.6}`,
+  };
+}
 
 const WINDOW_OUTER_PAD = 24;
 const MINI_MIN_CARD_WIDTH = 236;
@@ -1644,8 +1694,126 @@ export function PomodoroWindowApp() {
     ...dockEvents,
   };
 
-  // FORM 3: Edge-Docked Tab (120x88px = 22px move-icon bar + 66px expand body)
+  // FORM 3: Edge-Docked Collapsed States
+  // - Paused / Idle (not phase-completed alert): 10px sculpted edge fin (Left/Right 10x84, Top 108x10)
+  // - Top running / flow: 214x36 single-row slim bar (6-dot drag grip on right)
+  // - Side running / flow: 118x52 compact tab (vertical 6-dot drag grip on desktop-facing outer side)
   if (collapsed) {
+    const edge = winState.dockedEdge ?? "right";
+    const isSlimFin = winState.dockSlim ?? (paused || (idle && !completionAlert));
+    const expandHoverHandlers = {
+      onPointerEnter: () => {
+        if (performance.now() < suppressHoverUntilRef.current) return;
+        suppressHoverRef.current = false;
+        setHovered(true);
+      },
+      onPointerMove: () => {
+        if (performance.now() < suppressHoverUntilRef.current) return;
+        suppressHoverRef.current = false;
+        setHovered(true);
+      },
+      onPointerLeave: clearHover,
+      onClick: () => void handleToggleMini(false),
+    };
+
+    if (isSlimFin) {
+      const fin = buildPomodoroFinGeometry(edge);
+      const isHorizontal = edge === "top";
+      const finState = paused ? "paused" : "idle";
+      const finProgress = Math.max(0.08, Math.min(1, progressRatio));
+      const finAriaLabel = paused
+        ? `${statusText}（剩余 ${timerText(pomo.remainingSeconds)}，进度 ${progressPct}%），悬停或点击展开番茄时钟`
+        : `${statusText}（${timerText(pomo.remainingSeconds)}），悬停或点击展开番茄时钟`;
+
+      return (
+        <div className="dw-pw-root is-dock-fin" {...rootDataProps}>
+          <button
+            type="button"
+            className={`dw-pw-dock-fin-btn is-edge-${edge} ${isHorizontal ? "is-horizontal" : "is-vertical"}`}
+            data-fin-state={finState}
+            aria-label={finAriaLabel}
+            title={finAriaLabel}
+            {...expandHoverHandlers}
+          >
+            <span className="dw-pw-dock-fin-body" aria-hidden="true">
+              <svg
+                className="dw-pw-dock-fin-svg"
+                viewBox={`0 0 ${fin.w} ${fin.h}`}
+                width={fin.w}
+                height={fin.h}
+                fill="none"
+              >
+                <path className="dw-pw-fin-fill dw-pw-fin-organic" d={fin.organicFill} />
+                <path className="dw-pw-fin-rim dw-pw-fin-organic" d={fin.organicRim} />
+                <path className="dw-pw-fin-edge dw-pw-fin-organic" d={fin.organicEdge} />
+                <path className="dw-pw-fin-fill dw-pw-fin-chamfer" d={fin.chamferFill} />
+                <path className="dw-pw-fin-edge dw-pw-fin-chamfer" d={fin.chamferEdge} />
+              </svg>
+              <span className="dw-pw-fin-spine">
+                {finState === "paused" && (
+                  <i
+                    className="dw-pw-fin-progress"
+                    style={{
+                      transform: isHorizontal
+                        ? `scaleX(${finProgress.toFixed(3)})`
+                        : `scaleY(${finProgress.toFixed(3)})`,
+                    }}
+                  />
+                )}
+              </span>
+            </span>
+          </button>
+        </div>
+      );
+    }
+
+    const collapsedTimerDisplay = isFlow
+      ? flowTimerText(flowSecs)
+      : completionAlert || isGrace
+        ? "00:00"
+        : timerText(pomo.remainingSeconds);
+    const collapsedPctDisplay = isFlow ? "心流" : `${progressPct}%`;
+
+    if (edge === "top") {
+      return (
+        <div className="dw-pw-root is-dock-tab" {...rootDataProps}>
+          <div className="dw-pw-frame">
+            <div className={`dw-pw-top-bar${noticeClass}${dragging ? " is-dragging" : ""}`}>
+              <button
+                type="button"
+                className="dw-pw-top-expand"
+                aria-label={`${statusText}，进度 ${progressPct}%，展开番茄时钟`}
+                title="悬停或点击向下展开番茄时钟"
+                {...expandHoverHandlers}
+              >
+                <span className="dw-pw-top-time dw-pw-tabular">
+                  {(running || isFlow) && <i className="dw-pw-live-dot" aria-hidden="true" />}
+                  <span role="timer">{collapsedTimerDisplay}</span>
+                </span>
+                {renderGauge("dw-pw-top-gauge", `${phaseLabel}进度`)}
+                <span className="dw-pw-top-pct dw-pw-tabular">{collapsedPctDisplay}</span>
+              </button>
+              <button
+                type="button"
+                className="dw-pw-top-drag"
+                data-drag-handle="true"
+                aria-label="按住沿顶边左右拖动调整位置"
+                title="按住左键沿顶边左右拖动，向下拉出取消吸附"
+                onPointerEnter={() => setHovered(false)}
+                onPointerDown={(e) => {
+                  setHovered(false);
+                  handleDragPointerDown(e);
+                }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <DockDragGrip orientation="vertical" />
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="dw-pw-root is-dock-tab" {...rootDataProps}>
         <div className="dw-pw-frame">
@@ -1663,34 +1831,21 @@ export function PomodoroWindowApp() {
               }}
               onClick={(e) => e.stopPropagation()}
             >
-              <DockDragGrip />
+              <DockDragGrip orientation="vertical" />
             </button>
             <button
               type="button"
               className="dw-pw-edge-expand"
               aria-label={`${statusText}，进度 ${progressPct}%，展开番茄时钟`}
               title="悬停或点击展开番茄时钟"
-              onPointerEnter={() => {
-                if (performance.now() < suppressHoverUntilRef.current) return;
-                suppressHoverRef.current = false;
-                setHovered(true);
-              }}
-              onPointerMove={() => {
-                if (performance.now() < suppressHoverUntilRef.current) return;
-                suppressHoverRef.current = false;
-                setHovered(true);
-              }}
-              onPointerLeave={clearHover}
-              onClick={() => void handleToggleMini(false)}
+              {...expandHoverHandlers}
             >
               <div className="dw-pw-edge-top">
                 <span className="dw-pw-edge-time dw-pw-tabular">
                   {(running || isFlow) && <i className="dw-pw-live-dot" aria-hidden="true" />}
-                  <span role="timer">
-                    {isFlow ? flowTimerText(flowSecs) : completionAlert || isGrace ? "00:00" : timerText(pomo.remainingSeconds)}
-                  </span>
+                  <span role="timer">{collapsedTimerDisplay}</span>
                 </span>
-                <span className="dw-pw-edge-pct dw-pw-tabular">{progressPct}%</span>
+                <span className="dw-pw-edge-pct dw-pw-tabular">{collapsedPctDisplay}</span>
               </div>
               {renderGauge("dw-pw-edge-gauge", `${phaseLabel}进度`)}
               {dots}
@@ -1844,7 +1999,12 @@ export function PomodoroWindowApp() {
   const pinned = docked ? pomo.settings.keepDockedVisible : pomo.settings.alwaysOnTop;
   const pinLabel = docked ? (pinned ? "恢复自动收起" : "固定展开") : pinned ? "取消置顶" : "置顶浮窗";
   const foldLabel = docked ? "收起到屏幕边缘" : "收起为迷你胶囊";
-  const dragHint = docked ? "上下拖动调整位置，向内拖动取消吸附" : "拖动至屏幕左右边缘即可自动吸附";
+  const dragHint =
+    winState.dockedEdge === "top"
+      ? "左右拖动调整位置，向下拖动取消吸附"
+      : docked
+        ? "上下拖动调整位置，向内拖动取消吸附"
+        : "拖动至屏幕左、右或顶部边缘即可自动吸附";
   const toggleTasks = () => {
     clearConfirm();
     setView(view === "tasks" ? "timer" : "tasks");

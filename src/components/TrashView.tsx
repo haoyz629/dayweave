@@ -151,7 +151,7 @@ export function TrashView({
               disabled={saving || !entries.length}
               onClick={() => openConfirm({ kind: "empty", category, count: entries.length })}
             >
-              <CaptureIcon name="trash" />
+              <CaptureIcon name="trash" size={14} />
               清空已删{kindLabel}
             </button>
           </div>
@@ -180,7 +180,7 @@ export function TrashView({
                     <div className="dw-trash-actions">
                       <button
                         type="button"
-                        className="dw-btn-ghost"
+                        className="dw-btn-ghost dw-btn-sm"
                         disabled={saving}
                         aria-label={`恢复${kindLabel}「${entry.title}」`}
                         onClick={() => openConfirm(entry.restore)}
@@ -189,7 +189,7 @@ export function TrashView({
                       </button>
                       <button
                         type="button"
-                        className="dw-btn-danger-outline"
+                        className="dw-btn-danger-outline dw-btn-sm"
                         disabled={saving}
                         aria-label={`彻底删除${kindLabel}「${entry.title}」`}
                         onClick={() => openConfirm(entry.purge)}

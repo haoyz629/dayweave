@@ -14,6 +14,13 @@
   --w-font-clock: "JetBrains Mono", "Segoe UI Variable Display", "Inter", "Cascadia Mono", Consolas, ui-monospace, monospace;
   --w-font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, "PingFang SC", "Microsoft YaHei UI", ui-monospace, monospace;
 
+  /* Unified module page title typography */
+  --w-module-title-font: var(--w-font-sans);
+  --w-module-title-size: 18px;
+  --w-module-title-weight: 600;
+  --w-module-title-line-height: 1.35;
+  --w-module-title-tracking: -0.01em;
+
   /* Theme 1: Skylight Refined — Calibrated OKLCH Cool-Skylight Mica */
   --w-bg-base: oklch(95.8% 0.011 248);
   --w-mica-bg:
@@ -142,7 +149,7 @@
   --w-control-bg: oklch(99.6% 0.003 248);
   --w-btn-ghost-bg: oklch(99.5% 0.003 248 / 0.88);
   --w-btn-ghost-hover: oklch(99.8% 0.002 248);
-  --w-btn-danger-bg: oklch(99.5% 0.003 248 / 0.92);
+  --w-btn-danger-bg: var(--w-btn-ghost-bg);
   --w-btn-danger-soft-hover: oklch(90% 0.055 22);
   --w-btn-text-danger-hover: oklch(39% 0.160 20);
 
@@ -416,7 +423,7 @@
   --w-control-bg: oklch(25% 0.005 250);
   --w-btn-ghost-bg: oklch(98% 0 0 / 0.065);
   --w-btn-ghost-hover: oklch(98% 0 0 / 0.12);
-  --w-btn-danger-bg: oklch(26% 0.048 24);
+  --w-btn-danger-bg: var(--w-btn-ghost-bg);
   --w-btn-danger-soft-hover: oklch(32% 0.070 24);
   --w-btn-text-danger-hover: oklch(88% 0.095 26);
 
@@ -856,7 +863,7 @@
   --w-pool-tab-active-border: oklch(32% 0.009 60);
   --w-count-pill-bg: oklch(86% 0.012 80);
   --w-hint-chip-bg: oklch(99.5% 0.003 82);
-  --w-btn-danger-bg: oklch(99.5% 0.003 82);
+  --w-btn-danger-bg: var(--w-btn-ghost-bg);
   --w-banner-accent-bg: oklch(93.5% 0.024 42);
   --w-woven-selected-ring: oklch(49% 0.155 36 / 0.28);
   --w-ghost-shadow: 4px 4px 0 oklch(85% 0.014 80);
@@ -1316,22 +1323,28 @@ button:focus-visible,
   height: 32px;
   padding: 0 12px;
   border-radius: var(--w-radius-md);
-  border: 1px solid var(--w-rose-border);
+  border: var(--w-card-border-w) solid var(--w-rose-border);
   background: var(--w-btn-danger-bg);
   color: var(--w-rose-text);
+  box-shadow: var(--w-btn-ghost-shadow);
   font-size: 12px;
   font-weight: 500;
+  line-height: 1;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 5px;
   white-space: nowrap;
-  transition: background-color var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease);
+  transition: border-color var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease), background-color var(--w-dur-fast) var(--w-ease), transform var(--w-dur-fast) var(--w-ease);
 }
 .dw-btn-danger-outline:hover:not(:disabled) {
   background: var(--w-rose-soft);
   border-color: var(--w-rose);
+  color: var(--w-btn-text-danger-hover);
+}
+.dw-btn-danger-outline:active:not(:disabled) {
+  transform: translateY(1px);
 }
 .dw-btn-danger-outline:disabled {
   opacity: 0.5;
@@ -1342,51 +1355,105 @@ button:focus-visible,
   height: 28px;
   padding: 0 10px;
   border-radius: var(--w-radius-md);
-  border: 1px solid var(--w-rose-border);
+  border: var(--w-card-border-w) solid var(--w-rose-border);
   background: var(--w-rose-soft);
   color: var(--w-rose-text);
+  box-shadow: var(--w-btn-ghost-shadow);
   font-size: 12px;
   font-weight: 500;
+  line-height: 1;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 5px;
   white-space: nowrap;
-  transition: background-color var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease);
+  transition: border-color var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease), background-color var(--w-dur-fast) var(--w-ease), transform var(--w-dur-fast) var(--w-ease);
 }
 .dw-btn-danger-soft:hover:not(:disabled) {
   background: var(--w-btn-danger-soft-hover);
   border-color: var(--w-rose);
+  color: var(--w-btn-text-danger-hover);
+}
+.dw-btn-danger-soft:active:not(:disabled) {
+  transform: translateY(1px);
 }
 .dw-btn-danger-soft:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 
+.dw-btn-text-muted,
+.dw-btn-text-accent,
 .dw-btn-text-danger {
   height: 28px;
   padding: 0 8px;
   border-radius: var(--w-radius-md);
   border: none;
   background: transparent;
-  color: var(--w-rose-text);
   font-size: 12px;
   font-weight: 500;
+  line-height: 1;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 5px;
   white-space: nowrap;
-  transition: background-color var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease);
+  transition: background-color var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease), transform var(--w-dur-fast) var(--w-ease);
+}
+.dw-btn-text-muted {
+  color: var(--w-text-2);
+}
+.dw-btn-text-muted:hover:not(:disabled) {
+  background: var(--w-hover);
+  color: var(--w-text);
+}
+.dw-btn-text-muted.is-blocked {
+  color: var(--w-text-3);
+  opacity: 0.72;
+}
+.dw-btn-text-accent {
+  color: var(--w-accent-ink);
+}
+.dw-btn-text-accent:hover:not(:disabled) {
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+}
+.dw-btn-text-danger {
+  color: var(--w-rose-text);
 }
 .dw-btn-text-danger:hover:not(:disabled) {
   background: var(--w-rose-soft);
   color: var(--w-btn-text-danger-hover);
 }
+.dw-btn-text-muted:active:not(:disabled),
+.dw-btn-text-accent:active:not(:disabled),
+.dw-btn-text-danger:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.dw-btn-text-muted:disabled,
+.dw-btn-text-accent:disabled,
 .dw-btn-text-danger:disabled {
-  opacity: 0.5;
+  opacity: 0.48;
   cursor: not-allowed;
+}
+
+/* Shared compact & standard button size modifiers */
+.dw-btn-primary.dw-btn-sm,
+.dw-btn-ghost.dw-btn-sm,
+.dw-btn-danger-outline.dw-btn-sm,
+.dw-btn-danger-soft.dw-btn-sm {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  gap: 5px;
+}
+.dw-btn-text-muted.dw-btn-md,
+.dw-btn-text-accent.dw-btn-md,
+.dw-btn-text-danger.dw-btn-md {
+  height: 32px;
+  padding: 0 10px;
 }
 
 .dw-input,
@@ -1615,7 +1682,7 @@ button:focus-visible,
 }
 
 :root[data-style="coral"] .dw-theme-seg-thumb,
-:root[data-style="coral"] .dw-view-switch-thumb {
+:root[data-style="coral"] .dw-view-thumb {
   box-shadow: var(--w-seg-thumb-shadow);
 }
 

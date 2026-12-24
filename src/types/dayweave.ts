@@ -5,7 +5,7 @@ export type Priority = "" | "P1" | "P2";
 export type RecurrenceFrequency = "daily" | "weekdays" | "weekly" | "monthly" | "yearly";
 export type AppModule = "workbench" | "tasks" | "insights" | "notes" | "recurring" | "trash" | "settings";
 export type CalendarView = "day" | "week" | "month";
-export type FloatingExpandedView = "today" | "month-compact" | "month-board";
+export type FloatingExpandedView = "today" | "week-compact" | "week-board" | "month-compact" | "month-board";
 export type FloatingView = FloatingExpandedView | "capsule";
 
 export type PomodoroPhase = "focus" | "short" | "long";
@@ -27,8 +27,9 @@ export interface PomodoroSettings {
 export interface PomodoroWindowState {
   visible: boolean;
   mini: boolean;
-  dockedEdge?: "left" | "right" | null;
+  dockedEdge?: "left" | "right" | "top" | null;
   dockCollapsed?: boolean;
+  dockSlim?: boolean;
   alwaysOnTop: boolean;
   avoidSidebar: boolean;
   dodging: boolean;
@@ -138,6 +139,7 @@ export interface Tag {
   id: string;
   name: string;
   color: TagColor;
+  parentId?: string;
 }
 
 export interface SubtaskSchedule {

@@ -219,6 +219,12 @@ impl PomodoroRuntime {
             .unwrap_or((true, true))
     }
 
+    pub fn prefers_slim_dock_fin(&self) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|timer| timer.state.prefers_slim_dock_fin())
+    }
+
     #[allow(dead_code)]
     pub fn dock_mode(&self) -> DockMode {
         self.0.lock().map_or(DockMode::Hold, |timer| timer.state.dock_mode())
@@ -250,6 +256,10 @@ fn format_mmss(secs: u32) -> String {
 }
 
 impl PomodoroStateDto {
+    pub fn prefers_slim_dock_fin(&self) -> bool {
+        matches!(self.status, Status::Paused) || (self.status == Status::Idle && !self.ready)
+    }
+
     fn dock_mode(&self) -> DockMode {
         match self.status {
             Status::Idle if self.ready => DockMode::Ready,
@@ -803,6 +813,9 @@ fn dispatch(app: &AppHandle, action: Action) -> Result<PomodoroStateDto, String>
     if state != before {
         let _ = app.emit("pomodoro:state-updated", &state);
         crate::sync_tray_pomodoro_menu(app, &state);
+        if before.prefers_slim_dock_fin() != state.prefers_slim_dock_fin() {
+            pomodoro_window::sync_dock_collapsed_surface(app);
+        }
     }
     if entered_ending && completed.is_none() {
         pomodoro_window::reveal_for_ending(app);

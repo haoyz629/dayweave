@@ -1,9 +1,10 @@
 import { isDesktopRuntime, pomodoroStart } from "../tauri";
 import { TaskFocusHistory } from "./FocusHistory";
 import type { FocusTarget } from "./FloatingPomodoro";
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { applyTimeWheelSelection } from "../time-range-control";
 import { TAG_COLOR_CSS, UNTAGGED_COLOR_CSS } from "../types/dayweave";
+import { buildTagGroups, getParentTag, getTagEffectiveColor, getTagFullPath } from "../utils/tags";
 import type { Priority, ScheduleMode, Subtask, Tag, Task } from "../types/dayweave";
 import {
   calcDaySpan,
@@ -381,36 +382,177 @@ export function InspectorDrawer({
 
           {/* Colored Tag Picker */}
           <div>
-            <span className="dw-field-label">标签</span>
-            <div className="dw-chip-wrap">
-              {tags.map((tg) => {
-                const active = draft.tagId === tg.id;
-                return (
-                  <button
-                    key={tg.id}
-                    type="button"
-                    disabled={locked}
-                    onClick={() => applyPatch({ tagId: tg.id })}
-                    className={`dw-choice-pill${active ? " is-active" : ""}`}
-                  >
-                    <span
-                      className="dw-section-dot"
-                      style={{ background: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue }}
-                    />
-                    {tg.name}
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                disabled={locked}
-                onClick={() => applyPatch({ tagId: "" })}
-                className={`dw-choice-pill${!draft.tagId ? " is-neutral-active" : ""}`}
-              >
-                <span className="dw-section-dot" style={{ background: UNTAGGED_COLOR_CSS }} />
-                无标签
-              </button>
-            </div>
+            {(() => {
+              const groups = buildTagGroups(tags);
+              const selectedTag = draft.tagId ? tags.find((t) => t.id === draft.tagId) ?? null : null;
+              const selectedParent = selectedTag ? getParentTag(tags, selectedTag) : null;
+              const activeRootId = selectedParent ? selectedParent.id : selectedTag?.id ?? "";
+              const activeGroup = activeRootId ? groups.find((g) => g.parent.id === activeRootId) ?? null : null;
+              const activeEffectiveColor = selectedTag ? getTagEffectiveColor(tags, selectedTag) : null;
+              const activeColorCss = activeEffectiveColor
+                ? (TAG_COLOR_CSS[activeEffectiveColor] ?? TAG_COLOR_CSS.blue)
+                : UNTAGGED_COLOR_CSS;
+              return (
+                <>
+                  <div className="dw-field-label-row">
+                    <span className="dw-field-label" style={{ marginBottom: 0 }}>
+                      标签
+                    </span>
+                    {selectedTag && (
+                      <span className="dw-insp-tag-path" title={getTagFullPath(tags, selectedTag)}>
+                        <span
+                          className="dw-section-dot"
+                          style={{ background: activeColorCss }}
+                          aria-hidden="true"
+                        />
+                        {selectedParent ? (
+                          <>
+                            <span className="dw-insp-tag-path-parent">{selectedParent.name}</span>
+                            <span className="dw-insp-tag-path-sep" aria-hidden="true">
+                              /
+                            </span>
+                            <span className="dw-insp-tag-path-leaf">{selectedTag.name}</span>
+                          </>
+                        ) : (
+                          <span className="dw-insp-tag-path-leaf">{selectedTag.name}</span>
+                        )}
+                      </span>
+                    )}
+                  </div>
+                  <div className="dw-chip-wrap">
+                    {groups.map(({ parent, children }) => {
+                      const hasChildren = children.length > 0;
+                      const isDirectActive = draft.tagId === parent.id;
+                      const hasSelectedChild = Boolean(selectedParent && selectedParent.id === parent.id);
+                      const isGroupActive = isDirectActive || hasSelectedChild;
+                      return (
+                        <button
+                          key={parent.id}
+                          type="button"
+                          disabled={locked}
+                          aria-pressed={isGroupActive}
+                          aria-expanded={hasChildren ? isGroupActive : undefined}
+                          title={
+                            hasChildren
+                              ? hasSelectedChild
+                                ? `${parent.name}（当前二级：${selectedTag?.name}，点击仅选一级）`
+                                : `${parent.name}（含 ${children.length} 个二级标签）`
+                              : parent.name
+                          }
+                          onClick={() => applyPatch({ tagId: parent.id })}
+                          className={`dw-choice-pill${
+                            isDirectActive ? " is-active" : hasSelectedChild ? " is-parent-active" : ""
+                          }${hasChildren ? " has-children" : ""}${hasChildren && isGroupActive ? " is-expanded" : ""}`}
+                        >
+                          <span
+                            className="dw-section-dot"
+                            style={{ background: TAG_COLOR_CSS[parent.color] ?? TAG_COLOR_CSS.blue }}
+                            aria-hidden="true"
+                          />
+                          <span>{parent.name}</span>
+                          {hasChildren && (
+                            <span className="dw-choice-pill-sub tabular-nums" aria-hidden="true">
+                              <span>{children.length}</span>
+                              <svg
+                                className="dw-choice-pill-chev"
+                                width="10"
+                                height="10"
+                                viewBox="0 0 16 16"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2"
+                              >
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M4.25 6.25L8 10l3.75-3.75" />
+                              </svg>
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      disabled={locked}
+                      aria-pressed={!draft.tagId}
+                      onClick={() => applyPatch({ tagId: "" })}
+                      className={`dw-choice-pill${!draft.tagId ? " is-neutral-active" : ""}`}
+                    >
+                      <span className="dw-section-dot" style={{ background: UNTAGGED_COLOR_CSS }} aria-hidden="true" />
+                      无标签
+                    </button>
+                  </div>
+                  {activeGroup && activeGroup.children.length > 0 && (
+                    <div
+                      className="dw-insp-subtag-tray"
+                      role="group"
+                      aria-label={`${activeGroup.parent.name} 的二级标签`}
+                      style={
+                        {
+                          "--dw-subtag-accent": TAG_COLOR_CSS[activeGroup.parent.color] ?? TAG_COLOR_CSS.blue,
+                        } as CSSProperties
+                      }
+                    >
+                      <div className="dw-insp-subtag-tray-head">
+                        <span className="dw-insp-subtag-tray-title">
+                          <span
+                            className="dw-section-dot"
+                            style={{ background: TAG_COLOR_CSS[activeGroup.parent.color] ?? TAG_COLOR_CSS.blue }}
+                            aria-hidden="true"
+                          />
+                          <span>{activeGroup.parent.name} · 二级标签</span>
+                        </span>
+                        {selectedParent ? (
+                          <button
+                            type="button"
+                            disabled={locked}
+                            className="dw-insp-subtag-clear"
+                            onClick={() => applyPatch({ tagId: activeGroup.parent.id })}
+                          >
+                            仅用一级
+                          </button>
+                        ) : (
+                          <span className="dw-insp-subtag-tray-hint">可选细分</span>
+                        )}
+                      </div>
+                      <div className="dw-chip-wrap">
+                        {activeGroup.children.map((child) => {
+                          const active = draft.tagId === child.id;
+                          return (
+                            <button
+                              key={child.id}
+                              type="button"
+                              disabled={locked}
+                              aria-pressed={active}
+                              title={
+                                active
+                                  ? `${getTagFullPath(tags, child)}（再次点击仅保留一级标签）`
+                                  : getTagFullPath(tags, child)
+                              }
+                              onClick={() => applyPatch({ tagId: active ? activeGroup.parent.id : child.id })}
+                              className={`dw-choice-pill is-subtag${active ? " is-active" : ""}`}
+                            >
+                              {active && (
+                                <svg
+                                  width="11"
+                                  height="11"
+                                  viewBox="0 0 16 16"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="2.2"
+                                  aria-hidden="true"
+                                >
+                                  <path strokeLinecap="round" strokeLinejoin="round" d="M3.5 8.5L6.5 11.5L12.5 4.75" />
+                                </svg>
+                              )}
+                              <span>{child.name}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
 
           {/* Priority */}

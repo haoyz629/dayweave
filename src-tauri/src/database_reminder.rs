@@ -343,7 +343,7 @@ mod tests {
     #[test]
     fn recurring_reminders_follow_schedule_dedupe_snooze_and_complete_only_one_date() {
         let mut db = Database::in_memory().unwrap();
-        let tag = db.create_tag("练习", "blue").unwrap();
+        let tag = db.create_tag("练习", "blue", None).unwrap();
         let rule = db.create_recurring_rule(RecurringRuleInput { tag_id: tag.id, ..daily_rule() }).unwrap();
         let now = at("2026-11-23T08:55:00+08:00");
         assert!(db.claim_due_task_block_notifications_at(0, now).unwrap().is_empty());

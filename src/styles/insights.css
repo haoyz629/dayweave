@@ -160,21 +160,30 @@
   height: 28px;
   padding: 0 10px;
   border-radius: var(--w-radius-md);
-  border: 1px solid var(--w-border-strong);
+  border: var(--w-card-border-w) solid var(--w-border-strong);
   background: var(--w-btn-ghost-bg);
   color: var(--w-text);
+  box-shadow: var(--w-btn-ghost-shadow);
   font-size: 12px;
   font-weight: 500;
+  line-height: 1;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  transition: all var(--w-dur-fast) var(--w-ease);
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: border-color var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease), background-color var(--w-dur-fast) var(--w-ease), transform var(--w-dur-fast) var(--w-ease);
 }
 
 .dw-insights-today-btn:hover {
-  border-color: var(--w-accent-ink);
-  background: var(--w-accent-soft);
+  border-color: var(--w-accent-border);
+  background: var(--w-btn-ghost-hover);
   color: var(--w-accent-ink);
+}
+
+.dw-insights-today-btn:active {
+  transform: translateY(1px);
 }
 
 .dw-insights-reset-btn {
@@ -186,10 +195,13 @@
   color: var(--w-accent-ink);
   font-size: 12px;
   font-weight: 600;
+  line-height: 1;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  transition: all var(--w-dur-fast) var(--w-ease);
+  justify-content: center;
+  white-space: nowrap;
+  transition: background-color var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease), transform var(--w-dur-fast) var(--w-ease);
 }
 
 .dw-insights-reset-btn:hover {
@@ -197,6 +209,10 @@
   border-color: var(--w-accent);
   color: var(--w-accent-on);
   border-style: solid;
+}
+
+.dw-insights-reset-btn:active {
+  transform: translateY(1px);
 }
 
 /* Enhanced Active Tab Readability inside Insights Board — unified light & dark elevated pill */
@@ -1063,25 +1079,32 @@
 
 .dw-insights-export-btn {
   height: 28px;
-  padding: 0 9px;
-  border-radius: var(--w-radius-sm);
-  border: 1px solid var(--w-border);
-  background: var(--w-surface);
-  color: var(--w-text-2);
+  padding: 0 10px;
+  border-radius: var(--w-radius-md);
+  border: var(--w-card-border-w) solid var(--w-border-strong);
+  background: var(--w-btn-ghost-bg);
+  color: var(--w-text);
+  box-shadow: var(--w-btn-ghost-shadow);
   font-size: 12px;
   font-weight: 500;
+  line-height: 1;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease);
+  transition: background-color var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease), transform var(--w-dur-fast) var(--w-ease);
 }
 
 .dw-insights-export-btn:hover:not(:disabled) {
-  background: var(--w-hover);
+  background: var(--w-btn-ghost-hover);
   border-color: var(--w-accent-border);
-  color: var(--w-text);
+  color: var(--w-accent-ink);
+}
+
+.dw-insights-export-btn:active:not(:disabled) {
+  transform: translateY(1px);
 }
 
 .dw-insights-export-btn:disabled {
@@ -1096,9 +1119,9 @@
 }
 
 .dw-insights-export-btn.is-open {
-  background: var(--w-hover);
+  background: var(--w-btn-ghost-hover);
   border-color: var(--w-accent-border);
-  color: var(--w-text);
+  color: var(--w-accent-ink);
 }
 
 .dw-insights-export-chev {

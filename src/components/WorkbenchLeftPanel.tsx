@@ -1,6 +1,7 @@
 import { type CSSProperties, type MutableRefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { resolveTaskColor, resolveTaskDotCss, TAG_COLOR_CSS, UNTAGGED_COLOR_CSS } from "../types/dayweave";
+import { resolveTaskColor, resolveTaskDotCss, TAG_COLOR_CSS } from "../types/dayweave";
 import type { CalendarView, RecurringOccurrence, Subtask, Tag, Task } from "../types/dayweave";
+import { buildHierarchicalTagSelectOptions, getTagFullPath, matchesTagFilter } from "../utils/tags";
 import {
   buildMonthGrid,
   buildWeekDates,
@@ -18,6 +19,7 @@ import {
 } from "../utils/dateUtils";
 import { filterPoolTasks, SHORT_TASK_MAX_MINUTES } from "../utils/poolFilter";
 import type { PoolFilter } from "../utils/poolFilter";
+import { formatTaskNotePreview } from "../utils/markdownNote";
 import { buildMiniCalDotMap } from "../utils/miniCalDots";
 import { formatUpcomingSchedule, formatUpcomingWhen, selectUpcomingTasks } from "../utils/floatingUpcoming";
 import type { WorkbenchLeftPanelSnapshot } from "../utils/workspaceViewState";
@@ -377,15 +379,13 @@ export function WorkbenchLeftPanel({
   const getTaskDotHex = (tagId: string) => resolveTaskDotCss(getTag(tagId));
 
   const tagFilterOptions = useMemo(
-    () => [
-      { value: "all", label: "全部标签" },
-      ...tags.map((tg) => ({
-        value: tg.id,
-        label: tg.name,
-        dotColor: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue,
-      })),
-      { value: "", label: "无标签", dotColor: UNTAGGED_COLOR_CSS },
-    ],
+    () =>
+      buildHierarchicalTagSelectOptions(tags, {
+        includeAll: true,
+        allLabel: "全部标签",
+        includeUntagged: true,
+        untaggedLabel: "无标签",
+      }),
     [tags],
   );
 
@@ -492,8 +492,8 @@ export function WorkbenchLeftPanel({
 
   // Scrollable Ready-to-Weave Pool & Read-Only Upcoming Schedule
   const poolItems = useMemo(
-    () => filterPoolTasks(tasks, poolFilter, effectivePoolTagFilter),
-    [tasks, poolFilter, effectivePoolTagFilter],
+    () => filterPoolTasks(tasks, poolFilter, effectivePoolTagFilter, tags),
+    [tasks, poolFilter, effectivePoolTagFilter, tags],
   );
   const p1PoolCount = useMemo(
     () => tasks.filter((t) => t.mode === "pool" && !t.done && t.priority === "P1").length,
@@ -524,7 +524,7 @@ export function WorkbenchLeftPanel({
       ) {
         setPoolFilter("all");
       }
-      if (effectivePoolTagFilter !== "all" && poolTarget.tagId !== effectivePoolTagFilter) {
+      if (!matchesTagFilter(tags, poolTarget.tagId, effectivePoolTagFilter)) {
         setPoolTagFilter("all");
       }
     }
@@ -760,7 +760,7 @@ export function WorkbenchLeftPanel({
                   const spanBadge = calcDayProgressLabel(t.dateStart, t.dateEnd, selectedDate);
                   const compactSpanProgress = spanBadge ? spanBadge.replace(/^第\s*|\s+/g, "") : null;
                   const tg = getTag(t.tagId);
-                  const noteText = t.note.trim();
+                  const noteText = formatTaskNotePreview(t.note);
                   const canPostpone = !t.done && t.dateStart === t.dateEnd;
                   const hasHover = !t.done && (canPostpone || Boolean(onStartFocus));
                   const hasDual = !t.done && canPostpone && Boolean(onStartFocus);
@@ -849,6 +849,7 @@ export function WorkbenchLeftPanel({
                 })}
                 {flexOccurrences.map((occ) => {
                   const tg = getTag(occ.tagId);
+                  const noteText = formatTaskNotePreview(occ.note);
                   return (
                     <div
                       key={occ.id}
@@ -895,7 +896,7 @@ export function WorkbenchLeftPanel({
                             )}
                             <span className="dw-event-micro-chip">重复</span>
                           </div>
-                          {occ.note.trim() && <div className="dw-woven-item-note">{occ.note.trim()}</div>}
+                          {noteText && <div className="dw-woven-item-note">{noteText}</div>}
                           <OccurrenceSubtasks
                             occ={occ}
                             onToggle={onToggleOccurrenceSubtaskDone}
@@ -974,7 +975,7 @@ export function WorkbenchLeftPanel({
                     const ev = item.task;
                     const tg = getTag(ev.tagId);
                     const subDone = ev.subtasks.filter((s) => s.done).length;
-                    const noteText = ev.note.trim();
+                    const noteText = formatTaskNotePreview(ev.note);
                     return (
                       <div
                         key={ev.id}
@@ -1074,7 +1075,7 @@ export function WorkbenchLeftPanel({
                   }
                   const occ = item.occ;
                   const tg = getTag(occ.tagId);
-                  const noteText = occ.note.trim();
+                  const noteText = formatTaskNotePreview(occ.note);
                   return (
                     <div
                       key={occ.id}
@@ -1345,7 +1346,7 @@ export function WorkbenchLeftPanel({
                   const showPop = durPopoverId === t.id;
                   const tg = getTag(t.tagId);
                   const subDone = t.subtasks.filter((s) => s.done).length;
-                  const noteText = t.note.trim();
+                  const noteText = formatTaskNotePreview(t.note);
                   return (
                     <div
                       key={t.id}
@@ -1393,7 +1394,7 @@ export function WorkbenchLeftPanel({
                           <span className="dw-pool-tag-inline">
                             <span
                               className="dw-section-dot"
-                              style={{ background: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue }}
+                              style={{ background: resolveTaskDotCss(tg) }}
                               aria-hidden="true"
                             />
                             {tg.name}
@@ -1487,7 +1488,7 @@ export function WorkbenchLeftPanel({
                     const accentHex = getTaskDotHex(t.tagId);
                     const tg = getTag(t.tagId);
                     const subDone = t.subtasks.filter((s) => s.done).length;
-                    const noteText = t.note.trim();
+                    const noteText = formatTaskNotePreview(t.note);
                     return (
                       <div
                         key={t.id}
@@ -1516,9 +1517,9 @@ export function WorkbenchLeftPanel({
                                 ? `${formatDateShortCn(t.dateStart)} 全天`
                                 : "全天",
                             priority: t.priority,
-                            tagName: tg?.name,
+                            tagName: getTagFullPath(tags, tg) || undefined,
                             subtasks: t.subtasks.length > 0 ? `${subDone}/${t.subtasks.length}` : undefined,
-                            note: noteText,
+                            note: t.note,
                             done: t.done,
                           },
                           "right",
@@ -1611,7 +1612,7 @@ export function WorkbenchLeftPanel({
                             title: occ.title,
                             period: isWeek ? `${formatDateShortCn(occ.occurrenceDate)} 全天 · 重复` : "全天 · 重复",
                             priority: occ.priority,
-                            tagName: tg?.name,
+                            tagName: getTagFullPath(tags, tg) || undefined,
                             subtasks: occSubs.length > 0 ? `${subDone}/${occSubs.length}` : undefined,
                             note: occ.note,
                             done: occ.done,
@@ -1738,7 +1739,7 @@ export function WorkbenchLeftPanel({
                       title: t.title,
                       schedule: formatUpcomingSchedule(t, todayDate),
                       priority: t.priority,
-                      tagName: tagMap.get(t.tagId)?.name,
+                      tagName: getTagFullPath(tags, tagMap.get(t.tagId)) || undefined,
                       note: t.note,
                     },
                     "right",

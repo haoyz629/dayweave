@@ -196,8 +196,30 @@ fn http_security_guards_and_protocol_handshake() {
         .await;
         assert_eq!(status, 200);
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 16);
-        assert!(tools.iter().any(|t| t["name"] == "postpone_recurring_occurrence"));
+        assert_eq!(tools.len(), 38);
+        let mut seen_names = std::collections::HashSet::new();
+        for tool in tools {
+            let name = tool["name"].as_str().expect("tool name");
+            assert!(seen_names.insert(name.to_string()), "duplicate tool {name}");
+            assert!(super::tools::is_known_tool(name), "unregistered tool {name}");
+            assert!(tool["inputSchema"].is_object(), "schema object for {name}");
+            assert!(tool["annotations"].is_object(), "annotations for {name}");
+        }
+        assert!(seen_names.contains("postpone_recurring_occurrence"));
+        assert!(seen_names.contains("create_note"));
+        assert!(seen_names.contains("append_note"));
+        assert!(seen_names.contains("create_recurring_rule"));
+        assert!(seen_names.contains("reschedule_recurring_occurrence"));
+        assert!(seen_names.contains("cancel_task"));
+        assert!(seen_names.contains("find_free_slots"));
+        let list_tasks_tool = tools
+            .iter()
+            .find(|t| t["name"] == "list_tasks")
+            .expect("list_tasks schema");
+        assert!(
+            list_tasks_tool["inputSchema"]["properties"]["includeCancelled"].is_object(),
+            "list_tasks schema must expose includeCancelled"
+        );
 
         // 9. Token rotation invalidates old token immediately
         let next_token = generate_token();
@@ -730,5 +752,1033 @@ fn runtime_lifecycle_port_conflict_and_edge_cases() {
         assert!(!stopped.enabled);
         assert!(!stopped.running);
         assert!(tokio::net::TcpListener::bind(busy_addr).await.is_ok());
+    });
+}
+
+#[test]
+fn end_to_end_notes_and_note_groups_lifecycle() {
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    rt.block_on(async {
+        let (backend, emits) = test_backend();
+        let token_str = generate_token();
+        let token = Arc::new(RwLock::new(token_str.clone()));
+        let (addr, handle) = start_server(0, token, backend).await.expect("start server");
+
+        // 1. Create note groups + duplicate rejection
+        let (_, g1_res) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 201,
+                "method": "tools/call",
+                "params": { "name": "create_note_group", "arguments": { "name": "项目复盘" } }
+            }),
+        )
+        .await;
+        assert_eq!(g1_res["result"]["isError"], false);
+        let group_id = g1_res["result"]["structuredContent"]["group"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let (_, dup_group) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 202,
+                "method": "tools/call",
+                "params": { "name": "create_note_group", "arguments": { "name": "项目复盘" } }
+            }),
+        )
+        .await;
+        assert_eq!(dup_group["result"]["isError"], true);
+
+        // 2. Rename group
+        let (_, rename_res) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 203,
+                "method": "tools/call",
+                "params": { "name": "update_note_group", "arguments": { "groupId": group_id, "name": "周报与复盘" } }
+            }),
+        )
+        .await;
+        assert_eq!(rename_res["result"]["isError"], false);
+        assert_eq!(rename_res["result"]["structuredContent"]["group"]["name"], "周报与复盘");
+
+        // 3. Reject empty note and unknown group
+        let (_, empty_note) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 204,
+                "method": "tools/call",
+                "params": { "name": "create_note", "arguments": { "title": "  ", "content": "" } }
+            }),
+        )
+        .await;
+        assert_eq!(empty_note["result"]["isError"], true);
+
+        let (_, bad_group_note) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 205,
+                "method": "tools/call",
+                "params": { "name": "create_note", "arguments": { "title": "测试", "group": "不存在分组" } }
+            }),
+        )
+        .await;
+        assert_eq!(bad_group_note["result"]["isError"], true);
+        assert!(bad_group_note["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("周报与复盘"));
+
+        // 4. Create two notes (one grouped + pinned + linkedDate, one ungrouped)
+        let (_, n1_res) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 206,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_note",
+                    "arguments": {
+                        "title": "发布复盘",
+                        "content": "## 结论\n一切顺利",
+                        "group": "周报与复盘",
+                        "tag": "工作",
+                        "pinned": true,
+                        "linkedDate": "2026-12-24"
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(n1_res["result"]["isError"], false);
+        let note1_id = n1_res["result"]["structuredContent"]["note"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(n1_res["result"]["structuredContent"]["note"]["groupName"], "周报与复盘");
+        assert_eq!(n1_res["result"]["structuredContent"]["note"]["tagName"], "工作");
+        assert_eq!(n1_res["result"]["structuredContent"]["note"]["pinned"], true);
+
+        let (_, n2_res) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 207,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_note",
+                    "arguments": { "content": "随手记一条灵感" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(n2_res["result"]["isError"], false);
+        let note2_id = n2_res["result"]["structuredContent"]["note"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 5. list_note_groups counts + workspace context summary
+        let (_, groups_res) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 208,
+                "method": "tools/call",
+                "params": { "name": "list_note_groups", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(groups_res["result"]["structuredContent"]["groups"][0]["noteCount"], 1);
+        assert_eq!(groups_res["result"]["structuredContent"]["ungroupedNoteCount"], 1);
+
+        let (_, ctx_res) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 209,
+                "method": "tools/call",
+                "params": { "name": "get_workspace_context", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(ctx_res["result"]["structuredContent"]["noteGroups"].as_array().unwrap().len(), 1);
+        assert_eq!(ctx_res["result"]["structuredContent"]["summary"]["activeNotes"], 2);
+        assert_eq!(ctx_res["result"]["structuredContent"]["summary"]["noteGroups"], 1);
+
+        // 6. append_note preserves metadata and appends cleanly
+        let (_, app_res) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 210,
+                "method": "tools/call",
+                "params": {
+                    "name": "append_note",
+                    "arguments": { "noteId": note1_id, "content": "- 下周继续跟进" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(app_res["result"]["isError"], false);
+        assert_eq!(
+            app_res["result"]["structuredContent"]["note"]["content"],
+            "## 结论\n一切顺利\n\n- 下周继续跟进"
+        );
+        assert_eq!(app_res["result"]["structuredContent"]["note"]["title"], "发布复盘");
+        assert_eq!(app_res["result"]["structuredContent"]["note"]["pinned"], true);
+
+        // 7. update_note strict Patch preserves untouched fields & clears nullable fields
+        let (_, upd_res) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 211,
+                "method": "tools/call",
+                "params": {
+                    "name": "update_note",
+                    "arguments": { "noteId": note1_id, "tag": null, "linkedDate": "" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(upd_res["result"]["isError"], false);
+        assert_eq!(upd_res["result"]["structuredContent"]["note"]["tagId"], "");
+        assert_eq!(upd_res["result"]["structuredContent"]["note"]["linkedDate"], "");
+        assert_eq!(upd_res["result"]["structuredContent"]["note"]["groupName"], "周报与复盘");
+        assert_eq!(upd_res["result"]["structuredContent"]["note"]["pinned"], true);
+
+        // 8. list_notes filtering + get_note
+        let (_, filtered) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 212,
+                "method": "tools/call",
+                "params": {
+                    "name": "list_notes",
+                    "arguments": { "group": "周报与复盘", "query": "跟进" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(filtered["result"]["structuredContent"]["totalNotes"], 1);
+        assert_eq!(filtered["result"]["structuredContent"]["notes"][0]["id"], note1_id);
+
+        let (_, fetched) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 213,
+                "method": "tools/call",
+                "params": { "name": "get_note", "arguments": { "noteId": note2_id } }
+            }),
+        )
+        .await;
+        assert_eq!(fetched["result"]["structuredContent"]["note"]["content"], "随手记一条灵感");
+
+        // 9. Soft delete note -> blocked from update -> visible with includeDeleted -> restore
+        let (_, del_n) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 214,
+                "method": "tools/call",
+                "params": { "name": "delete_note", "arguments": { "noteId": note2_id } }
+            }),
+        )
+        .await;
+        assert_eq!(del_n["result"]["isError"], false);
+        assert_eq!(del_n["result"]["structuredContent"]["recoverable"], true);
+
+        let (_, edit_del) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 215,
+                "method": "tools/call",
+                "params": { "name": "update_note", "arguments": { "noteId": note2_id, "title": "不应成功" } }
+            }),
+        )
+        .await;
+        assert_eq!(edit_del["result"]["isError"], true);
+
+        let (_, with_deleted) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 216,
+                "method": "tools/call",
+                "params": { "name": "list_notes", "arguments": { "includeDeleted": true } }
+            }),
+        )
+        .await;
+        assert_eq!(with_deleted["result"]["structuredContent"]["totalNotes"], 2);
+
+        let (_, rest_n) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 217,
+                "method": "tools/call",
+                "params": { "name": "restore_note", "arguments": { "noteId": note2_id } }
+            }),
+        )
+        .await;
+        assert_eq!(rest_n["result"]["isError"], false);
+        assert_eq!(rest_n["result"]["structuredContent"]["restored"], true);
+
+        // 10. Deleting a group preserves notes as ungrouped
+        let emits_before = emits.load(Ordering::SeqCst);
+        let (_, del_g) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 218,
+                "method": "tools/call",
+                "params": { "name": "delete_note_group", "arguments": { "groupId": group_id } }
+            }),
+        )
+        .await;
+        assert_eq!(del_g["result"]["isError"], false);
+        assert_eq!(emits.load(Ordering::SeqCst), emits_before + 1);
+
+        let (_, after_del_g) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 219,
+                "method": "tools/call",
+                "params": { "name": "get_note", "arguments": { "noteId": note1_id } }
+            }),
+        )
+        .await;
+        assert_eq!(after_del_g["result"]["structuredContent"]["note"]["groupId"], "");
+        assert_eq!(after_del_g["result"]["structuredContent"]["note"]["groupName"], "");
+
+        handle.stop().await;
+    });
+}
+
+#[test]
+fn end_to_end_recurring_rules_management_subtasks_and_reschedule() {
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    rt.block_on(async {
+        let (backend, _emits) = test_backend();
+        let token_str = generate_token();
+        let token = Arc::new(RwLock::new(token_str.clone()));
+        let (addr, handle) = start_server(0, token, backend).await.expect("start server");
+
+        // 1. Validation checks on create_recurring_rule
+        let (_, bad_pool) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 301,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_recurring_rule",
+                    "arguments": { "title": "无效形态", "frequency": "daily", "mode": "pool" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(bad_pool["result"]["isError"], true);
+
+        let (_, bad_weekdays_iv) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 302,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_recurring_rule",
+                    "arguments": { "title": "工作日非法间隔", "frequency": "weekdays", "interval": 2 }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(bad_weekdays_iv["result"]["isError"], true);
+
+        // 2. Create a daily timeline recurring rule with subtasks
+        let (_, created) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 303,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_recurring_rule",
+                    "arguments": {
+                        "title": "晨间例会",
+                        "frequency": "daily",
+                        "startTime": "09:00",
+                        "duration": 30,
+                        "startsOn": "2026-12-20",
+                        "tag": "工作",
+                        "priority": "P1",
+                        "note": "同步重点",
+                        "subtasks": ["检查昨日指标", "确认今日阻塞"]
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(created["result"]["isError"], false);
+        let rule_id = created["result"]["structuredContent"]["rule"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let sub0_id = created["result"]["structuredContent"]["rule"]["subtasks"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(created["result"]["structuredContent"]["rule"]["mode"], "timeline");
+        assert_eq!(created["result"]["structuredContent"]["rule"]["startTime"], "09:00");
+        assert_eq!(created["result"]["structuredContent"]["rule"]["tagName"], "工作");
+
+        // 3. Patch update_recurring_rule preserves subtasks, tag, priority, startTime
+        let (_, patched) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 304,
+                "method": "tools/call",
+                "params": {
+                    "name": "update_recurring_rule",
+                    "arguments": { "ruleId": rule_id, "title": "团队早会" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(patched["result"]["isError"], false);
+        assert_eq!(patched["result"]["structuredContent"]["rule"]["title"], "团队早会");
+        assert_eq!(patched["result"]["structuredContent"]["rule"]["startTime"], "09:00");
+        assert_eq!(
+            patched["result"]["structuredContent"]["rule"]["subtasks"][0]["id"],
+            sub0_id
+        );
+
+        // 4. Toggle single-occurrence subtask done without affecting adjacent day
+        let (_, sub_done) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 305,
+                "method": "tools/call",
+                "params": {
+                    "name": "set_recurring_occurrence_subtask_done",
+                    "arguments": {
+                        "ruleId": rule_id,
+                        "occurrenceDate": "2026-12-22",
+                        "subtaskId": sub0_id,
+                        "done": true
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(sub_done["result"]["isError"], false);
+        assert_eq!(sub_done["result"]["structuredContent"]["occurrence"]["subtasks"][0]["done"], true);
+        assert_eq!(sub_done["result"]["structuredContent"]["occurrence"]["subtasks"][1]["done"], false);
+
+        // 5. Reschedule single occurrence (omitting duration inherits 30m)
+        let (_, resched_single) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 306,
+                "method": "tools/call",
+                "params": {
+                    "name": "reschedule_recurring_occurrence",
+                    "arguments": {
+                        "ruleId": rule_id,
+                        "occurrenceDate": "2026-12-22",
+                        "startTime": "10:00",
+                        "scope": "single"
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(resched_single["result"]["isError"], false);
+        assert_eq!(resched_single["result"]["structuredContent"]["occurrence"]["startTime"], "10:00");
+        assert_eq!(resched_single["result"]["structuredContent"]["occurrence"]["duration"], 30);
+        assert_eq!(resched_single["result"]["structuredContent"]["rule"]["startTime"], "09:00");
+
+        // 6. Reschedule this_and_future from 2026-12-24 freezes past dates and moves rule forward
+        let (_, resched_future) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 307,
+                "method": "tools/call",
+                "params": {
+                    "name": "reschedule_recurring_occurrence",
+                    "arguments": {
+                        "ruleId": rule_id,
+                        "occurrenceDate": "2026-12-24",
+                        "startTime": "11:00",
+                        "duration": 45,
+                        "scope": "this_and_future"
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(resched_future["result"]["isError"], false);
+        assert_eq!(resched_future["result"]["structuredContent"]["rule"]["startTime"], "11:00");
+        assert_eq!(resched_future["result"]["structuredContent"]["rule"]["duration"], 45);
+
+        let (_, verify_range) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 308,
+                "method": "tools/call",
+                "params": {
+                    "name": "list_tasks",
+                    "arguments": { "dateFrom": "2026-12-23", "dateTo": "2026-12-25" }
+                }
+            }),
+        )
+        .await;
+        let occs = verify_range["result"]["structuredContent"]["recurringOccurrences"]
+            .as_array()
+            .unwrap();
+        assert_eq!(occs.len(), 3);
+        assert_eq!(occs[0]["startTime"], "09:00"); // 12-23 frozen at old schedule
+        assert_eq!(occs[1]["startTime"], "11:00"); // 12-24 updated
+        assert_eq!(occs[2]["startTime"], "11:00"); // 12-25 updated
+
+        // 7. toggle_recurring_rule (pause) -> archive -> reject edit -> restore
+        let (_, paused) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 309,
+                "method": "tools/call",
+                "params": { "name": "toggle_recurring_rule", "arguments": { "ruleId": rule_id, "active": false } }
+            }),
+        )
+        .await;
+        assert_eq!(paused["result"]["structuredContent"]["rule"]["active"], false);
+
+        let (_, archived) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 310,
+                "method": "tools/call",
+                "params": { "name": "archive_recurring_rule", "arguments": { "ruleId": rule_id } }
+            }),
+        )
+        .await;
+        assert_eq!(archived["result"]["structuredContent"]["archived"], true);
+
+        let (_, edit_archived) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 311,
+                "method": "tools/call",
+                "params": { "name": "update_recurring_rule", "arguments": { "ruleId": rule_id, "title": "不可编辑" } }
+            }),
+        )
+        .await;
+        assert_eq!(edit_archived["result"]["isError"], true);
+        assert!(edit_archived["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("归档"));
+
+        let (_, restored) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 312,
+                "method": "tools/call",
+                "params": { "name": "restore_recurring_rule", "arguments": { "ruleId": rule_id } }
+            }),
+        )
+        .await;
+        assert_eq!(restored["result"]["structuredContent"]["restored"], true);
+        assert_eq!(restored["result"]["structuredContent"]["rule"]["active"], true);
+
+        handle.stop().await;
+    });
+}
+
+#[test]
+fn end_to_end_cancel_restart_overdue_and_free_slots() {
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    rt.block_on(async {
+        let bound_task_id = Arc::new(Mutex::new(Option::<String>::None));
+        let bound_guard_ref = bound_task_id.clone();
+        let (base_backend, _emits) = test_backend();
+        let backend = base_backend.with_pomodoro_guard(Arc::new(move |task_id| {
+            bound_guard_ref
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .is_some_and(|id| id == task_id)
+        }));
+
+        // Seed a recurring timeline rule on 2026-12-30 (11:00-11:30) and a skipped one (13:00-14:00)
+        backend
+            .with_db_mut(|db| {
+                db.create_recurring_rule(RecurringRuleInput {
+                    title: "固定站会".into(),
+                    note: String::new(),
+                    tag_id: String::new(),
+                    priority: String::new(),
+                    frequency: "daily".into(),
+                    interval: 1,
+                    weekdays: vec![],
+                    month_day: None,
+                    mode: "timeline".into(),
+                    start_min: Some(11 * 60),
+                    duration: 30,
+                    starts_on: "2026-12-30".into(),
+                    ends_on: None,
+                    active: true,
+                    subtasks: vec![],
+                })?;
+                let skip_rule = db.create_recurring_rule(RecurringRuleInput {
+                    title: "跳过例会".into(),
+                    note: String::new(),
+                    tag_id: String::new(),
+                    priority: String::new(),
+                    frequency: "daily".into(),
+                    interval: 1,
+                    weekdays: vec![],
+                    month_day: None,
+                    mode: "timeline".into(),
+                    start_min: Some(13 * 60),
+                    duration: 60,
+                    starts_on: "2026-12-30".into(),
+                    ends_on: None,
+                    active: true,
+                    subtasks: vec![],
+                })?;
+                db.set_recurring_occurrence_state(crate::database::RecurringOccurrenceStateInput {
+                    rule_id: skip_rule.id,
+                    occurrence_date: "2026-12-30".into(),
+                    done: None,
+                    skipped: Some(true),
+                    override_start_min: None,
+                    override_duration: None,
+                })?;
+                Ok(())
+            })
+            .expect("seed recurring");
+
+        let token_str = generate_token();
+        let token = Arc::new(RwLock::new(token_str.clone()));
+        let (addr, handle) = start_server(0, token, backend).await.expect("start server");
+
+        // 1. Create tasks for cancel/restart, overdue, and free slots
+        let (_, batch) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 401,
+                "method": "tools/call",
+                "params": {
+                    "name": "batch_create_tasks",
+                    "arguments": {
+                        "tasks": [
+                            { "title": "过去未完成时间轴", "date": "2020-01-02", "startTime": "09:00", "duration": 60, "priority": "P1" },
+                            { "title": "更早未完成跨日", "dateStart": "2020-01-01", "dateEnd": "2020-01-01", "tag": "工作" },
+                            { "title": "未来可取消任务", "date": "2099-12-30", "startTime": "14:00", "duration": 60 },
+                            { "title": "空档日-上午开发", "date": "2026-12-30", "startTime": "09:00", "duration": 90 },
+                            { "title": "空档日-跨日子任务母任务", "dateStart": "2026-12-30", "dateEnd": "2026-12-31", "subtasks": ["子任务块"] },
+                            { "title": "空档日-已取消不占位", "date": "2026-12-30", "startTime": "14:00", "duration": 60 }
+                        ]
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(batch["result"]["isError"], false);
+        let items = batch["result"]["structuredContent"]["items"].as_array().unwrap();
+        let past_timeline_id = items[0]["task"]["id"].as_str().unwrap().to_string();
+        let past_flex_id = items[1]["task"]["id"].as_str().unwrap().to_string();
+        let future_cancel_id = items[2]["task"]["id"].as_str().unwrap().to_string();
+        let flex_parent_id = items[4]["task"]["id"].as_str().unwrap().to_string();
+        let flex_sub_id = items[4]["task"]["subtasks"][0]["id"].as_str().unwrap().to_string();
+        let cancelled_day_id = items[5]["task"]["id"].as_str().unwrap().to_string();
+
+        // Schedule flex subtask on 2026-12-30 10:15-11:00 (overlaps 09:00-10:30 morning dev!)
+        let (_, sub_sched) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 402,
+                "method": "tools/call",
+                "params": {
+                    "name": "set_subtask_schedule",
+                    "arguments": {
+                        "taskId": flex_parent_id,
+                        "subtaskId": flex_sub_id,
+                        "schedule": { "date": "2026-12-30", "startTime": "10:15", "duration": 45 }
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(sub_sched["result"]["isError"], false);
+
+        // 2. Pomodoro guard blocks cancel_task when bound
+        *bound_task_id.lock().unwrap() = Some(future_cancel_id.clone());
+        let (_, blocked_cancel) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 403,
+                "method": "tools/call",
+                "params": { "name": "cancel_task", "arguments": { "taskId": future_cancel_id } }
+            }),
+        )
+        .await;
+        assert_eq!(blocked_cancel["result"]["isError"], true);
+        assert!(blocked_cancel["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("番茄专注中"));
+
+        // Unbind -> cancel succeeds
+        *bound_task_id.lock().unwrap() = None;
+        let (_, ok_cancel) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 404,
+                "method": "tools/call",
+                "params": { "name": "cancel_task", "arguments": { "taskId": future_cancel_id } }
+            }),
+        )
+        .await;
+        assert_eq!(ok_cancel["result"]["isError"], false);
+        assert_eq!(ok_cancel["result"]["structuredContent"]["cancelled"], true);
+
+        // list_tasks respects includeCancelled
+        let (_, hide_cancelled) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 405,
+                "method": "tools/call",
+                "params": { "name": "list_tasks", "arguments": { "date": "2099-12-30", "includeRecurring": false } }
+            }),
+        )
+        .await;
+        assert_eq!(hide_cancelled["result"]["structuredContent"]["totalTasks"], 0);
+
+        let (_, show_cancelled) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 406,
+                "method": "tools/call",
+                "params": {
+                    "name": "list_tasks",
+                    "arguments": { "date": "2099-12-30", "includeCancelled": true, "includeRecurring": false }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(show_cancelled["result"]["structuredContent"]["totalTasks"], 1);
+
+        // Restart future cancelled task -> keeps original mode/date (movedToPool = false)
+        let (_, restarted_future) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 407,
+                "method": "tools/call",
+                "params": { "name": "restart_task", "arguments": { "taskId": future_cancel_id } }
+            }),
+        )
+        .await;
+        assert_eq!(restarted_future["result"]["isError"], false);
+        assert_eq!(restarted_future["result"]["structuredContent"]["movedToPool"], false);
+        assert_eq!(restarted_future["result"]["structuredContent"]["task"]["mode"], "timeline");
+
+        // Cancel & restart expired past task -> moves into pool (movedToPool = true)
+        let (_, cancel_past) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 408,
+                "method": "tools/call",
+                "params": { "name": "cancel_task", "arguments": { "taskId": past_flex_id } }
+            }),
+        )
+        .await;
+        assert_eq!(cancel_past["result"]["isError"], false);
+
+        // 3. list_overdue_tasks excludes cancelled task and includes past_timeline_id
+        let (_, overdue_res) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 409,
+                "method": "tools/call",
+                "params": {
+                    "name": "list_overdue_tasks",
+                    "arguments": { "asOfDate": "2020-01-05" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(overdue_res["result"]["isError"], false);
+        assert_eq!(overdue_res["result"]["structuredContent"]["totalOverdue"], 1);
+        assert_eq!(overdue_res["result"]["structuredContent"]["tasks"][0]["id"], past_timeline_id);
+        assert_eq!(overdue_res["result"]["structuredContent"]["tasks"][0]["overdueDate"], "2020-01-02");
+        assert_eq!(overdue_res["result"]["structuredContent"]["tasks"][0]["overdueDays"], 3);
+
+        let (_, restarted_past) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 410,
+                "method": "tools/call",
+                "params": { "name": "restart_task", "arguments": { "taskId": past_flex_id } }
+            }),
+        )
+        .await;
+        assert_eq!(restarted_past["result"]["isError"], false);
+        assert_eq!(restarted_past["result"]["structuredContent"]["movedToPool"], true);
+        assert_eq!(restarted_past["result"]["structuredContent"]["task"]["mode"], "pool");
+
+        // Cancel the 14:00 task on 2026-12-30 so it must NOT occupy free slots
+        let (_, cancel_day) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 411,
+                "method": "tools/call",
+                "params": { "name": "cancel_task", "arguments": { "taskId": cancelled_day_id } }
+            }),
+        )
+        .await;
+        assert_eq!(cancel_day["result"]["isError"], false);
+
+        // 4. find_free_slots on 2026-12-30 window 08:00-16:00 (excludePast: false)
+        // Busy blocks: 09:00-10:30 (timeline) + 10:15-11:00 (flex subtask) + 11:00-11:30 (recurring)
+        // Merged busy: 09:00-11:30 (150 min). Skipped recurring (13:00-14:00) & cancelled (14:00-15:00) do not block!
+        // Expected free slots: 08:00-09:00 (60m) and 11:30-16:00 (270m).
+        let (_, slots_res) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 412,
+                "method": "tools/call",
+                "params": {
+                    "name": "find_free_slots",
+                    "arguments": {
+                        "date": "2026-12-30",
+                        "windowStart": "08:00",
+                        "windowEnd": "16:00",
+                        "minDuration": 30,
+                        "excludePast": false
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(slots_res["result"]["isError"], false);
+        let day0 = &slots_res["result"]["structuredContent"]["days"][0];
+        assert_eq!(day0["busyCount"], 3);
+        assert_eq!(day0["busyMinutes"], 150);
+        assert_eq!(day0["freeMinutes"], 330);
+        let slots = day0["slots"].as_array().unwrap();
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots[0]["startTime"], "08:00");
+        assert_eq!(slots[0]["endTime"], "09:00");
+        assert_eq!(slots[0]["duration"], 60);
+        assert_eq!(slots[1]["startTime"], "11:30");
+        assert_eq!(slots[1]["endTime"], "16:00");
+        assert_eq!(slots[1]["duration"], 270);
+
+        handle.stop().await;
+    });
+}
+
+#[test]
+fn secondary_tags_creation_resolution_and_parent_inclusive_filtering() {
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path().join("dayweave.sqlite3")).unwrap();
+        let backend = McpBackend::new(Arc::new(Mutex::new(db)), Arc::new(|| {}));
+        let token = Arc::new(RwLock::new("sec-tag-tok".to_string()));
+        let (addr, handle) = start_server(0, Arc::clone(&token), backend).await.unwrap();
+
+        // 1. Create a secondary tag under "工作"; color inherits parent's "blue"
+        let (_, sub_res) = post_rpc(
+            addr,
+            "sec-tag-tok",
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 501,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_tag",
+                    "arguments": { "name": "核心项目", "color": "rose", "parent": "工作" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(sub_res["result"]["isError"], false);
+        let sub_tag = &sub_res["result"]["structuredContent"]["tag"];
+        assert_eq!(sub_tag["parentId"], "work");
+        assert_eq!(sub_tag["color"], "blue");
+        let sub_id = sub_tag["id"].as_str().unwrap().to_string();
+
+        // 2. Reject creating a 3rd-level tag under a secondary tag
+        let (_, nested_err) = post_rpc(
+            addr,
+            "sec-tag-tok",
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 502,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_tag",
+                    "arguments": { "name": "三级标签", "parent": "核心项目" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(nested_err["result"]["isError"], true);
+
+        // 3. Create tasks on parent "工作", child via "工作/核心项目" path, and unrelated "学习"
+        let (_, t1) = post_rpc(
+            addr,
+            "sec-tag-tok",
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 503,
+                "method": "tools/call",
+                "params": { "name": "create_task", "arguments": { "title": "工作通用事项", "tag": "工作" } }
+            }),
+        )
+        .await;
+        assert_eq!(t1["result"]["isError"], false);
+
+        let (_, t2) = post_rpc(
+            addr,
+            "sec-tag-tok",
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 504,
+                "method": "tools/call",
+                "params": { "name": "create_task", "arguments": { "title": "核心项目排期", "tag": "工作/核心项目" } }
+            }),
+        )
+        .await;
+        assert_eq!(t2["result"]["isError"], false);
+        assert_eq!(t2["result"]["structuredContent"]["task"]["tagId"], sub_id);
+
+        let (_, t3) = post_rpc(
+            addr,
+            "sec-tag-tok",
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 505,
+                "method": "tools/call",
+                "params": { "name": "create_task", "arguments": { "title": "读书笔记", "tag": "学习" } }
+            }),
+        )
+        .await;
+        assert_eq!(t3["result"]["isError"], false);
+
+        // 4. Filtering by parent "工作" includes both direct "工作" and child "核心项目"
+        let (_, list_parent) = post_rpc(
+            addr,
+            "sec-tag-tok",
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 506,
+                "method": "tools/call",
+                "params": { "name": "list_tasks", "arguments": { "tag": "工作" } }
+            }),
+        )
+        .await;
+        assert_eq!(list_parent["result"]["isError"], false);
+        assert_eq!(list_parent["result"]["structuredContent"]["totalTasks"], 2);
+
+        // 5. Filtering by child "核心项目" returns only child tasks
+        let (_, list_child) = post_rpc(
+            addr,
+            "sec-tag-tok",
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 507,
+                "method": "tools/call",
+                "params": { "name": "list_tasks", "arguments": { "tag": "核心项目" } }
+            }),
+        )
+        .await;
+        assert_eq!(list_child["result"]["isError"], false);
+        assert_eq!(list_child["result"]["structuredContent"]["totalTasks"], 1);
+        assert_eq!(
+            list_child["result"]["structuredContent"]["tasks"][0]["title"],
+            "核心项目排期"
+        );
+
+        handle.stop().await;
     });
 }

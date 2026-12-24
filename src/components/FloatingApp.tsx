@@ -74,6 +74,7 @@ import type {
 } from "../types/dayweave";
 import {
   buildMonthGrid,
+  buildWeekDates,
   calcDayProgressLabel,
   calcDaySpan,
   fmtMinutes,
@@ -84,6 +85,7 @@ import {
   isDateInRange,
   parseDateParts,
   shanghaiNowParts,
+  shiftDate,
   shiftMonth,
   WEEKDAY_SHORT_CN,
   weekdayIndexSun0,
@@ -110,6 +112,12 @@ import {
 import { findAvailableSlot } from "../utils/timelineLayout";
 import { formatUpcomingSchedule, formatUpcomingWhen, selectUpcomingTasks } from "../utils/floatingUpcoming";
 import { buildFloatingOccurrenceRanges, mergeFloatingOccurrences } from "../utils/floatingOccurrenceRanges";
+import {
+  annotateDayEntryOverlaps,
+  formatFloatingWeekBoardTitle,
+  formatFloatingWeekCompactTitle,
+  type FloatingOverlapInfo,
+} from "../utils/floatingWeek";
 import { SortableSubtasks } from "./SortableSubtasks";
 import {
   FocusIcon,
@@ -128,6 +136,7 @@ import {
 import { taskTip, tip, TooltipHost } from "./TooltipHost";
 
 const WEEKDAY_TINY = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+const WEEKDAY_MON0_FULL = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"] as const;
 const BOARD_SPAN_HEIGHT = 16;
 const BOARD_SPAN_GAP = 2;
 
@@ -267,6 +276,7 @@ export function FloatingApp() {
   const holidayKey = useHolidayCalendarSync();
   const [clock, setClock] = useState(() => shanghaiNowParts());
   const [flState, setFlState] = useState<FloatingState>(DEFAULT_FLOATING_STATE);
+  const [lastWeekStyle, setLastWeekStyle] = useState<"week-compact" | "week-board">("week-compact");
   const [lastMonthStyle, setLastMonthStyle] = useState<"month-compact" | "month-board">("month-compact");
 
   const [tags, setTags] = useState<Tag[]>([]);
@@ -278,8 +288,13 @@ export function FloatingApp() {
   const [occurrences, setOccurrences] = useState<RecurringOccurrence[]>([]);
 
   const [monthAnchor, setMonthAnchor] = useState(() => shanghaiNowParts().date);
+  const [weekAnchor, setWeekAnchor] = useState(() => shanghaiNowParts().date);
   const [selectedDate, setSelectedDate] = useState(() => shanghaiNowParts().date);
   const [showDone, setShowDone] = useState(false);
+  const [showDoneBoard, setShowDoneBoard] = useState(true);
+  const [weekSpanExpanded, setWeekSpanExpanded] = useState(false);
+  const [weekBoardAddDate, setWeekBoardAddDate] = useState<string | null>(null);
+  const [weekBoardAddText, setWeekBoardAddText] = useState("");
   const [poolOpen, setPoolOpen] = useState(false);
   const [footerTab, setFooterTab] = useState<"pool" | "upcoming">("pool");
   const [popoverOpen, setPopoverOpen] = useState(false);
@@ -306,6 +321,7 @@ export function FloatingApp() {
   const suppressClickAfterDragRef = useRef(false);
   const quickInputRef = useRef<HTMLInputElement>(null);
   const capInputRef = useRef<HTMLInputElement>(null);
+  const weekBoardAddInputRef = useRef<HTMLInputElement>(null);
   const floatingViewRef = useRef(flState.view);
   const capsuleQuickOpenRef = useRef(false);
   const quickFocusTimerRef = useRef<number | null>(null);
@@ -419,19 +435,27 @@ export function FloatingApp() {
     setPopoverOpen(false);
     setCtxMenu(null);
     setInputFocused(false);
+    setWeekBoardAddDate(null);
+    setWeekBoardAddText("");
     quickInputRef.current?.blur();
     capInputRef.current?.blur();
+    weekBoardAddInputRef.current?.blur();
     if (capsuleQuickOpenRef.current) {
       capsuleQuickOpenRef.current = false;
       setCapsuleQuickOpen(false);
     }
   }, [cancelQuickFocus]);
 
-  // Build 42-day grid covering monthAnchor; keep today / out-of-grid selectedDate as
-  // separate single-day queries so browsing far months never exceeds the 93-day backend cap.
+  const isWeekView = flState.view === "week-compact" || flState.view === "week-board";
+  const isMonthView = flState.view === "month-compact" || flState.view === "month-board";
+  const isWideBoardView = flState.view === "week-board" || flState.view === "month-board";
+
+  // Build visible month/week grid ranges; keep today / out-of-grid selectedDate as
+  // separate single-day queries so browsing far periods never exceeds the 93-day backend cap.
   const monthCells = useMemo(() => buildMonthGrid(monthAnchor), [monthAnchor]);
-  const gridFrom = monthCells[0]?.date ?? clock.date;
-  const gridTo = monthCells[monthCells.length - 1]?.date ?? clock.date;
+  const weekDates = useMemo(() => buildWeekDates(weekAnchor), [weekAnchor]);
+  const gridFrom = isWeekView ? (weekDates[0] ?? clock.date) : (monthCells[0]?.date ?? clock.date);
+  const gridTo = isWeekView ? (weekDates[6] ?? clock.date) : (monthCells[monthCells.length - 1]?.date ?? clock.date);
   const extraTodayDate = clock.date < gridFrom || clock.date > gridTo ? clock.date : "";
   const extraSelectedDate =
     selectedDate !== clock.date && (selectedDate < gridFrom || selectedDate > gridTo) ? selectedDate : "";
@@ -467,6 +491,11 @@ export function FloatingApp() {
       .then((s) => {
         floatingViewRef.current = s.view;
         setFlState(s);
+        if (s.view === "week-compact" || s.view === "week-board") {
+          setLastWeekStyle(s.view);
+        } else if (s.lastExpandedView === "week-compact" || s.lastExpandedView === "week-board") {
+          setLastWeekStyle(s.lastExpandedView);
+        }
         if (s.view === "month-compact" || s.view === "month-board") {
           setLastMonthStyle(s.view);
         } else if (s.lastExpandedView === "month-compact" || s.lastExpandedView === "month-board") {
@@ -477,6 +506,9 @@ export function FloatingApp() {
     const timer = window.setInterval(() => setClock(shanghaiNowParts()), 20_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  const refreshDataRef = useRef(refreshData);
+  refreshDataRef.current = refreshData;
 
   useEffect(() => {
     void refreshData();
@@ -497,10 +529,11 @@ export function FloatingApp() {
       if (restored) setToast((current) => current?.undo ? null : current);
       if (timer) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        void refreshData();
+        void refreshDataRef.current();
       }, 60);
     }).then((fn) => {
-      stopWorkspace = fn;
+      if (disposed) fn();
+      else stopWorkspace = fn;
     });
 
     void onMainThemeSynced((isDark) => {
@@ -520,6 +553,9 @@ export function FloatingApp() {
       if (floatingViewRef.current !== next.view || next.visible === false) void closeCapsuleQuick();
       floatingViewRef.current = next.view;
       setFlState(next);
+      if (next.view === "week-compact" || next.view === "week-board") {
+        setLastWeekStyle(next.view);
+      }
       if (next.view === "month-compact" || next.view === "month-board") {
         setLastMonthStyle(next.view);
       }
@@ -574,7 +610,7 @@ export function FloatingApp() {
       stopQuickDismiss?.();
       stopSurfaceRefresh?.();
     };
-  }, [refreshData, cancelQuickFocus, closeCapsuleQuick, dismissQuickCaptureUi, scheduleQuickFocus, nudgeSurfacePaint]);
+  }, [cancelQuickFocus, closeCapsuleQuick, dismissQuickCaptureUi, scheduleQuickFocus, nudgeSurfacePaint]);
 
   // Close appearance popover on outside pointerdown, Escape key, or when the floating window loses focus
   useEffect(() => {
@@ -632,7 +668,15 @@ export function FloatingApp() {
     setInputFocused(false);
     setPopoverOpen(false);
     setCtxMenu(null);
+    setWeekBoardAddDate(null);
+    setWeekBoardAddText("");
   }, [flState.view]);
+
+  useEffect(() => {
+    if (!weekBoardAddDate) return;
+    const raf = window.requestAnimationFrame(() => weekBoardAddInputRef.current?.focus());
+    return () => window.cancelAnimationFrame(raf);
+  }, [weekBoardAddDate]);
 
   useEffect(() => {
     const onWinBlur = () => {
@@ -678,10 +722,17 @@ export function FloatingApp() {
   // Hold side-docked window open while user has popover/context menu/capsule quick-capture open or input focused
   // (drag/resize sessions are tracked directly in Rust, avoiding pointer-release IPC races)
   useEffect(() => {
-    const hold = popoverOpen || ctxMenu !== null || capsuleQuickOpen || inputFocused || keyboardFocus || Boolean(pomoActions.dialog);
+    const hold =
+      popoverOpen ||
+      ctxMenu !== null ||
+      capsuleQuickOpen ||
+      inputFocused ||
+      keyboardFocus ||
+      weekBoardAddDate !== null ||
+      Boolean(pomoActions.dialog);
     const seq = ++dockHoldSeqRef.current;
     void setFloatingDockHold(hold, seq).catch(() => {});
-  }, [popoverOpen, ctxMenu, capsuleQuickOpen, inputFocused, keyboardFocus, Boolean(pomoActions.dialog)]);
+  }, [popoverOpen, ctxMenu, capsuleQuickOpen, inputFocused, keyboardFocus, weekBoardAddDate, Boolean(pomoActions.dialog)]);
 
   useEffect(() => {
     const wasCollapsed = prevDockCollapsedRef.current;
@@ -925,6 +976,9 @@ export function FloatingApp() {
   const switchView = useCallback(async (nextView: FloatingView) => {
     setPopoverOpen(false);
     setCtxMenu(null);
+    if (nextView === "week-compact" || nextView === "week-board") {
+      setLastWeekStyle(nextView);
+    }
     if (nextView === "month-compact" || nextView === "month-board") {
       setLastMonthStyle(nextView);
     }
@@ -1026,25 +1080,26 @@ export function FloatingApp() {
     }
   }, [showToast]);
 
-  const activeTargetDate = flState.view === "month-compact" ? selectedDate : clock.date;
+  const isSelectedDateCaptureView = flState.view === "month-compact" || flState.view === "week-compact";
+  const activeTargetDate = isSelectedDateCaptureView ? selectedDate : clock.date;
 
   const handleOpenMain = useCallback(async (taskId?: string, dateOverride?: string) => {
     setPopoverOpen(false);
     setCtxMenu(null);
-    const viewTarget = flState.view === "month-compact" || flState.view === "month-board" ? "month" : "day";
+    const viewTarget = isMonthView ? "month" : isWeekView ? "week" : "day";
     try {
       await openMainWindowFocus(dateOverride ?? activeTargetDate, taskId, viewTarget);
     } catch {
       // ignore
     }
-  }, [activeTargetDate, flState.view]);
+  }, [activeTargetDate, isMonthView, isWeekView]);
 
   const handleOpenCtxMenu = useCallback((e: ReactMouseEvent<HTMLElement>) => {
     e.preventDefault();
     setPopoverOpen(false);
     const rect = surfaceRef.current?.getBoundingClientRect();
     const menuW = 186;
-    const menuH = 264;
+    const menuH = 320;
     const rawX = rect ? e.clientX - rect.left : e.clientX;
     const rawY = rect ? e.clientY - rect.top : e.clientY;
     const maxX = rect ? Math.max(8, rect.width - menuW - 8) : 140;
@@ -1293,7 +1348,7 @@ export function FloatingApp() {
   const parsedPreview = useMemo(() => {
     const clean = quickText.trim();
     if (!clean || quickMode !== "task") return null;
-    const defaultDate = flState.view === "month-compact" ? selectedDate : clock.date;
+    const defaultDate = isSelectedDateCaptureView ? selectedDate : clock.date;
     const parsed = parseQuickCapture(clean, tags, settings.defaultDuration, settings.snapStep, {
       todayDate: clock.date,
       defaultDate,
@@ -1301,7 +1356,7 @@ export function FloatingApp() {
     const resolvedDate = parsed.targetDate ?? defaultDate;
     const forceDateFlex =
       !parsed.datePrefix &&
-      flState.view === "month-compact" &&
+      isSelectedDateCaptureView &&
       selectedDate !== clock.date &&
       parsed.mode === "pool";
     return {
@@ -1309,13 +1364,13 @@ export function FloatingApp() {
       targetDate: resolvedDate,
       mode: forceDateFlex ? ("flex" as const) : parsed.mode,
     };
-  }, [quickText, quickMode, tags, settings.defaultDuration, settings.snapStep, flState.view, selectedDate, clock.date]);
+  }, [quickText, quickMode, tags, settings.defaultDuration, settings.snapStep, isSelectedDateCaptureView, selectedDate, clock.date]);
 
   const parsedNotePreview = useMemo(() => {
     const clean = quickText.trim();
     if (!clean || quickMode !== "note") return null;
-    return parseQuickNoteCapture(clean, noteGroups);
-  }, [quickText, quickMode, noteGroups]);
+    return parseQuickNoteCapture(clean, noteGroups, { todayDate: clock.date });
+  }, [quickText, quickMode, noteGroups, clock.date]);
 
   const toggleQuickMode = useCallback((fromCapsule: boolean) => {
     setQuickMode((prev) => (prev === "task" ? "note" : "task"));
@@ -1364,7 +1419,7 @@ export function FloatingApp() {
       try {
         const today = shanghaiNowParts().date;
         if (quickMode === "note") {
-          const parsedNote = parseQuickNoteCapture(raw, noteGroups);
+          const parsedNote = parseQuickNoteCapture(raw, noteGroups, { todayDate: today });
           if (!parsedNote.hasContent) {
             showToast("请输入笔记内容", true);
             return;
@@ -1375,7 +1430,7 @@ export function FloatingApp() {
             tagId: "",
             groupId: parsedNote.groupId,
             pinned: false,
-            linkedDate: today,
+            linkedDate: parsedNote.linkedDate ?? today,
           });
           setQuickText("");
           setQuickCaret(0);
@@ -1397,7 +1452,7 @@ export function FloatingApp() {
         const effectiveMode =
           !fromCapsule &&
           !parsed.datePrefix &&
-          flState.view === "month-compact" &&
+          isSelectedDateCaptureView &&
           targetDate !== today &&
           parsed.mode === "pool"
             ? "flex"
@@ -1420,7 +1475,7 @@ export function FloatingApp() {
         setQuickText("");
         setQuickCaret(0);
         setQuickAcDismissed(false);
-        if (effectiveMode === "pool" && (flState.view === "today" || flState.view === "month-compact")) {
+        if (effectiveMode === "pool" && (flState.view === "today" || isSelectedDateCaptureView)) {
           setFooterTab("pool");
           setPoolOpen(true);
         }
@@ -1451,9 +1506,51 @@ export function FloatingApp() {
       settings.snapStep,
       activeTargetDate,
       flState.view,
+      isSelectedDateCaptureView,
       closeCapsuleQuick,
       showToast,
     ],
+  );
+
+  const handleSubmitWeekBoardInline = useCallback(
+    async (e: FormEvent, colDate: string) => {
+      e.preventDefault();
+      const raw = weekBoardAddText.trim();
+      if (!raw || submitting) return;
+      setSubmitting(true);
+      try {
+        const today = shanghaiNowParts().date;
+        const parsed = parseQuickCapture(raw, tags, settings.defaultDuration, settings.snapStep, {
+          todayDate: today,
+          defaultDate: colDate,
+        });
+        const targetDate = parsed.targetDate ?? colDate;
+        const effectiveMode = !parsed.datePrefix && parsed.mode === "pool" ? "flex" : parsed.mode;
+        const created = await createTask({
+          title: parsed.title,
+          note: "",
+          mode: effectiveMode,
+          tagId: parsed.tagId,
+          priority: parsed.priority,
+          done: false,
+          date: targetDate,
+          startMin: parsed.startMin,
+          duration: parsed.duration,
+          dateStart: targetDate,
+          dateEnd: targetDate,
+          subtasks: [],
+        });
+        setTasks((prev) => [created, ...prev]);
+        setWeekBoardAddDate(null);
+        setWeekBoardAddText("");
+        showToast(`已录入「${created.title}」· ${formatDateShortCn(targetDate)}`);
+      } catch (err) {
+        showToast(`录入失败：${String(err)}`, true);
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [weekBoardAddText, submitting, tags, settings.defaultDuration, settings.snapStep, showToast],
   );
 
   const systemPrefersDark = useSystemPrefersDark();
@@ -1564,6 +1661,43 @@ export function FloatingApp() {
     return rows;
   }, [displayMonthCells, multiDayFlexTasks, boardMaxSpanLanes]);
 
+  const visibleWeekMultiDayFlex = useMemo(
+    () => (showDoneBoard ? multiDayFlexTasks : multiDayFlexTasks.filter((t) => !t.done)),
+    [multiDayFlexTasks, showDoneBoard],
+  );
+  const weekBoardSpanLayout = useMemo(() => {
+    if (flState.view !== "week-board" || weekDates.length < 7) return null;
+    return layoutWeekMultiDayBars(
+      visibleWeekMultiDayFlex,
+      weekDates[0],
+      weekDates[6],
+      weekSpanExpanded ? 10 : 3,
+    );
+  }, [flState.view, visibleWeekMultiDayFlex, weekDates, weekSpanExpanded]);
+
+  const shiftFloatingWeek = useCallback(
+    (deltaWeeks: number) => {
+      const nextAnchor = shiftDate(weekAnchor, deltaWeeks * 7);
+      const nextWeek = buildWeekDates(nextAnchor);
+      setWeekAnchor(nextAnchor);
+      setWeekBoardAddDate(null);
+      setWeekBoardAddText("");
+      setSelectedDate((prev) => {
+        if (nextWeek.includes(prev)) return prev;
+        if (nextWeek.includes(clock.date)) return clock.date;
+        return nextWeek[0] ?? nextAnchor;
+      });
+    },
+    [weekAnchor, clock.date],
+  );
+
+  const resetFloatingWeekToToday = useCallback(() => {
+    setWeekAnchor(clock.date);
+    setSelectedDate(clock.date);
+    setWeekBoardAddDate(null);
+    setWeekBoardAddText("");
+  }, [clock.date]);
+
   const getBoardDailyEntries = useCallback(
     (dateStr: string): DayEntry[] => {
       const list: DayEntry[] = [];
@@ -1643,7 +1777,6 @@ export function FloatingApp() {
     return () => obs.disconnect();
   }, [flState.view, boardRowCount]);
 
-  const isMonthView = flState.view === "month-compact" || flState.view === "month-board";
   const { month, day } = parseDateParts(clock.date);
   const todayHeaderTitle = `${month}/${day} ${WEEKDAY_TINY[weekdayIndexSun0(clock.date)]}`;
   const activeAccentHex = activeNowEntry ? EVENT_COLOR_CSS[colorOf(activeNowEntry.tagId)] : undefined;
@@ -1776,7 +1909,12 @@ export function FloatingApp() {
     );
   };
 
-  const renderEntryRow = (entry: DayEntry, allowNowStyle: boolean, contextDate: string) => {
+  const renderEntryRow = (
+    entry: DayEntry,
+    allowNowStyle: boolean,
+    contextDate: string,
+    overlap?: FloatingOverlapInfo,
+  ) => {
     const color = colorOf(entry.tagId);
     const isNow =
       allowNowStyle &&
@@ -1838,7 +1976,9 @@ export function FloatingApp() {
     return (
       <div
         key={entry.id}
-        className={`dw-fl-row dw-fl-c-${color}${isNow ? " is-now" : ""}${entry.done ? " is-done" : ""}`}
+        className={`dw-fl-row dw-fl-c-${color}${isNow ? " is-now" : ""}${entry.done ? " is-done" : ""}${
+          overlap ? ` is-overlap is-overlap-${overlap.position}` : ""
+        }`}
       >
         <input
           type="checkbox"
@@ -1860,7 +2000,7 @@ export function FloatingApp() {
                     ? contextDate
                     : entry.task?.date || entry.occ?.occurrenceDate || contextDate,
                   entry.kind === "task" || entry.kind === "subtask" ? entry.task?.id : undefined,
-                  "day",
+                  isWeekView ? "week" : "day",
                 )
               }
             >
@@ -1915,7 +2055,7 @@ export function FloatingApp() {
             )}
           </div>
 
-          {(isNow || entry.priority || entry.kind === "occurrence" || entry.parentTitle || subs.length > 0) && (
+          {(isNow || overlap || entry.priority || entry.kind === "occurrence" || entry.parentTitle || subs.length > 0) && (
             <div className="dw-fl-row-meta">
               {isNow && entry.startMin !== null && (
                 <>
@@ -1924,6 +2064,15 @@ export function FloatingApp() {
                   </span>
                   <span className="dw-fl-now-remain font-mono">剩 {fmtRemain(remain)}</span>
                 </>
+              )}
+              {overlap && (
+                <span className="dw-fl-overlap-cue" {...tip(overlap.tooltip, { side: "top" })}>
+                  <svg viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+                    <rect x="1.5" y="2.4" width="6.2" height="2.4" rx="1" />
+                    <rect x="4.3" y="7.2" width="6.2" height="2.4" rx="1" opacity="0.72" />
+                  </svg>
+                  <span>并发</span>
+                </span>
               )}
               {entry.priority === "P1" && <span className="dw-fl-p1">P1</span>}
               {entry.priority === "P2" && <span className="dw-fl-p2">P2</span>}
@@ -2230,11 +2379,15 @@ export function FloatingApp() {
   if (flState.view === "capsule") {
     const restoreTarget = flState.lastExpandedView;
     const restoreLabel =
-      restoreTarget === "month-board"
-        ? "展开桌面大月历"
-        : restoreTarget === "month-compact"
-          ? "展开紧凑月历"
-          : "展开今日轻单";
+      restoreTarget === "week-board"
+        ? "展开桌面周看板"
+        : restoreTarget === "week-compact"
+          ? "展开紧凑周视图"
+          : restoreTarget === "month-board"
+            ? "展开桌面大月历"
+            : restoreTarget === "month-compact"
+              ? "展开紧凑月历"
+              : "展开今日轻单";
     const capColor = "var(--w-accent)";
     const capEntry = capsuleFocus.entry;
     const capTitle = capEntry?.title ?? "今日安排已全部完成";
@@ -2434,6 +2587,11 @@ export function FloatingApp() {
                   mode={quickMode}
                   taskPreview={parsedPreview}
                   notePreview={parsedNotePreview}
+                  noteDateLabel={
+                    parsedNotePreview?.linkedDate
+                      ? formatPreviewDateChip(parsedNotePreview.linkedDate, parsedNotePreview.datePrefix)
+                      : ""
+                  }
                   scheduleLabel={
                     parsedPreview
                       ? parsedPreview.mode === "timeline"
@@ -2460,17 +2618,30 @@ export function FloatingApp() {
   }
 
   // =========================================================================
-  // MAIN GLASS SURFACE (Today / Month Compact / Month Board)
+  // MAIN GLASS SURFACE (Today / Week Compact / Week Board / Month Compact / Month Board)
   // =========================================================================
   const openTimelineToday = todayEntries.filter((e) => !e.done && e.mode === "timeline");
   const openFlexToday = todayEntries.filter((e) => !e.done && e.mode === "flex");
   const doneToday = todayEntries.filter((e) => e.done);
+  const todayOverlapMap = annotateDayEntryOverlaps(openTimelineToday);
 
-  const selectedDayEntries = flState.view === "month-compact" ? getDayEntries(selectedDate) : [];
+  const selectedDayEntries = isSelectedDateCaptureView ? getDayEntries(selectedDate) : [];
   const selectedTimelineEntries = selectedDayEntries.filter((e) => e.mode === "timeline");
   const selectedFlexEntries = selectedDayEntries.filter((e) => e.mode === "flex");
+  const selectedOpenTimeline = selectedDayEntries.filter((e) => !e.done && e.mode === "timeline");
+  const selectedOpenFlex = selectedDayEntries.filter((e) => !e.done && e.mode === "flex");
+  const selectedDoneEntries = selectedDayEntries.filter((e) => e.done);
+  const selectedOverlapMap = annotateDayEntryOverlaps(selectedOpenTimeline);
   const selectedParts = parseDateParts(selectedDate);
   const selectedLunar = settings.showLunar ? getCellLunarBadge(selectedDate)?.text : null;
+
+  const headerTitleText = isMonthView
+    ? formatYearMonthCn(monthAnchor)
+    : flState.view === "week-board"
+      ? formatFloatingWeekBoardTitle(weekDates)
+      : flState.view === "week-compact"
+        ? formatFloatingWeekCompactTitle(weekDates)
+        : todayHeaderTitle;
 
   const renderPoolFooter = (targetDate: string, compact: boolean) => {
     const targetParts = parseDateParts(targetDate);
@@ -2633,7 +2804,7 @@ export function FloatingApp() {
                 void handleOpenMain();
               }}
             >
-              <span className="dw-fl-title">{isMonthView ? formatYearMonthCn(monthAnchor) : todayHeaderTitle}</span>
+              <span className="dw-fl-title">{headerTitleText}</span>
             </button>
           </div>
 
@@ -2645,7 +2816,16 @@ export function FloatingApp() {
               className={`dw-fl-view-btn${flState.view === "today" ? " is-active" : ""}`}
               onClick={() => void switchView("today")}
             >
-              今日
+              日
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isWeekView}
+              className={`dw-fl-view-btn${isWeekView ? " is-active" : ""}`}
+              onClick={() => void switchView(lastWeekStyle)}
+            >
+              周
             </button>
             <button
               type="button"
@@ -2654,7 +2834,7 @@ export function FloatingApp() {
               className={`dw-fl-view-btn${isMonthView ? " is-active" : ""}`}
               onClick={() => void switchView(lastMonthStyle)}
             >
-              月历
+              月
             </button>
           </div>
 
@@ -2748,6 +2928,26 @@ export function FloatingApp() {
             <button
               type="button"
               role="menuitemradio"
+              aria-checked={flState.view === "week-compact"}
+              className={`dw-fl-ctx-item${flState.view === "week-compact" ? " is-checked" : ""}`}
+              onClick={() => void switchView("week-compact")}
+            >
+              <span className="dw-fl-ctx-check" aria-hidden="true">{flState.view === "week-compact" ? "✓" : ""}</span>
+              <span className="dw-fl-ctx-label">紧凑周视图</span>
+            </button>
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={flState.view === "week-board"}
+              className={`dw-fl-ctx-item${flState.view === "week-board" ? " is-checked" : ""}`}
+              onClick={() => void switchView("week-board")}
+            >
+              <span className="dw-fl-ctx-check" aria-hidden="true">{flState.view === "week-board" ? "✓" : ""}</span>
+              <span className="dw-fl-ctx-label">桌面周看板</span>
+            </button>
+            <button
+              type="button"
+              role="menuitemradio"
               aria-checked={flState.view === "month-compact"}
               className={`dw-fl-ctx-item${flState.view === "month-compact" ? " is-checked" : ""}`}
               onClick={() => void switchView("month-compact")}
@@ -2824,7 +3024,7 @@ export function FloatingApp() {
         {flState.view === "today" && (
           <>
             <div className="dw-fl-body win-scroll">
-              {openTimelineToday.map((e) => renderEntryRow(e, true, clock.date))}
+              {openTimelineToday.map((e) => renderEntryRow(e, true, clock.date, todayOverlapMap.get(e.id)))}
 
               {openTimelineToday.length > 0 && openFlexToday.length > 0 && <div className="dw-fl-hairline" />}
 
@@ -2976,6 +3176,11 @@ export function FloatingApp() {
                   mode={quickMode}
                   taskPreview={parsedPreview}
                   notePreview={parsedNotePreview}
+                  noteDateLabel={
+                    parsedNotePreview?.linkedDate
+                      ? formatPreviewDateChip(parsedNotePreview.linkedDate, parsedNotePreview.datePrefix)
+                      : ""
+                  }
                   scheduleLabel={
                     parsedPreview
                       ? parsedPreview.mode === "timeline"
@@ -2991,6 +3196,644 @@ export function FloatingApp() {
             </div>
 
             {renderPoolFooter(clock.date, false)}
+          </>
+        )}
+
+        {/* VIEW 2A: COMPACT DESKTOP WEEK STRIP */}
+        {flState.view === "week-compact" && (
+          <>
+            <div className="dw-fl-month-nav">
+              <div className="dw-fl-nav-group" role="group" aria-label="周导航">
+                <button
+                  type="button"
+                  className="dw-fl-nav-seg is-icon"
+                  aria-label="上一周"
+                  {...tip("上一周", { side: "bottom" })}
+                  onClick={() => shiftFloatingWeek(-1)}
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M9.75 4 5.75 8l4 4" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  className="dw-fl-nav-seg"
+                  {...tip("回到本周", { side: "bottom" })}
+                  onClick={resetFloatingWeekToToday}
+                >
+                  本周
+                </button>
+                <button
+                  type="button"
+                  className="dw-fl-nav-seg is-icon"
+                  aria-label="下一周"
+                  {...tip("下一周", { side: "bottom" })}
+                  onClick={() => shiftFloatingWeek(1)}
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M6.25 4 10.25 8l-4 4" />
+                  </svg>
+                </button>
+              </div>
+              <button
+                type="button"
+                className="dw-fl-nav-pill is-icon"
+                aria-label="展开周看板"
+                {...tip("展开周看板", { side: "bottom" })}
+                onClick={() => void switchView("week-board")}
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M9.5 3h3.5v3.5M6.5 13H3V9.5M13 3 8.75 7.25M3 13l4.25-4.25" />
+                </svg>
+              </button>
+            </div>
+
+            <div className="dw-fl-week-strip-wrap">
+              <div className="dw-fl-week-strip" role="grid" aria-label="本周日期">
+                {weekDates.map((dateStr, idx) => {
+                  const parts = parseDateParts(dateStr);
+                  const items = getDayEntries(dateStr);
+                  const openTimelineCnt = items.filter((it) => !it.done && it.mode === "timeline").length;
+                  const openFlexCnt = items.filter((it) => !it.done && it.mode === "flex").length;
+                  const allDone = items.length > 0 && openTimelineCnt === 0 && openFlexCnt === 0;
+                  const workState = getCellWorkState(dateStr);
+                  const lunar = settings.showLunar ? getCellLunarBadge(dateStr) : null;
+                  return (
+                    <button
+                      key={dateStr}
+                      type="button"
+                      aria-pressed={dateStr === selectedDate}
+                      className={`dw-fl-week-cell${idx >= 5 ? " is-weekend" : ""}${dateStr === clock.date ? " is-today" : ""}${dateStr === selectedDate ? " is-selected" : ""}`}
+                      onClick={() => setSelectedDate(dateStr)}
+                    >
+                      {workState && (
+                        <span className={`dw-fl-hol ${workState === "rest" ? "is-rest" : "is-work"}`}>
+                          {workState === "rest" ? "休" : "班"}
+                        </span>
+                      )}
+                      <span className="dw-fl-week-dow">{WEEKDAY_SHORT_CN[idx]}</span>
+                      <span className="dw-fl-week-num">{parts.day}</span>
+                      {settings.showLunar && (
+                        <span className="dw-fl-week-meta-line">
+                          {lunar && (
+                            <span className={`dw-fl-week-lunar${lunar.highlight ? " is-accent" : ""}`}>{lunar.text}</span>
+                          )}
+                        </span>
+                      )}
+                      <span className="dw-fl-week-load" aria-hidden="true">
+                        {openTimelineCnt >= 1 && <span className="dw-fl-week-dot" />}
+                        {openTimelineCnt >= 2 && <span className="dw-fl-week-dot" />}
+                        {openFlexCnt > 0 && <span className="dw-fl-week-dot is-flex" />}
+                        {allDone && <span className="dw-fl-week-dot is-done" />}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="dw-fl-day-agenda win-scroll">
+              <div className="dw-fl-day-agenda-head">
+                <span className="dw-fl-day-agenda-title">
+                  {selectedParts.month}月{selectedParts.day}日 {WEEKDAY_TINY[weekdayIndexSun0(selectedDate)]}
+                  {selectedLunar ? <span className="dw-fl-day-agenda-lunar">· {selectedLunar}</span> : null}
+                </span>
+                <span className="dw-fl-day-agenda-count font-mono">
+                  {selectedOpenTimeline.length + selectedOpenFlex.length} 待办 · 共 {selectedDayEntries.length} 项
+                </span>
+              </div>
+
+              {selectedOpenTimeline.map((e) =>
+                renderEntryRow(e, selectedDate === clock.date, selectedDate, selectedOverlapMap.get(e.id)),
+              )}
+
+              {selectedOpenTimeline.length > 0 && selectedOpenFlex.length > 0 && <div className="dw-fl-hairline" />}
+
+              {selectedOpenFlex.length > 0 && (
+                <>
+                  <div className="dw-fl-group-label">
+                    <span>全天/多日</span>
+                    <span className="font-mono">{selectedOpenFlex.length}</span>
+                  </div>
+                  {selectedOpenFlex.map((e) => renderEntryRow(e, false, selectedDate))}
+                </>
+              )}
+
+              {selectedOpenTimeline.length === 0 && selectedOpenFlex.length === 0 && (
+                <div className="dw-fl-empty">
+                  {selectedDoneEntries.length > 0
+                    ? `当天 ${selectedDoneEntries.length} 项安排已全部完成`
+                    : "这一天暂无安排，可在下方快速录入"}
+                </div>
+              )}
+
+              {selectedDoneEntries.length > 0 && (
+                <>
+                  <div className="dw-fl-hairline" />
+                  <button
+                    type="button"
+                    className={`dw-fl-group-label is-btn${showDone ? " is-open" : ""}`}
+                    aria-expanded={showDone}
+                    onClick={() => setShowDone((v) => !v)}
+                  >
+                    <span>已完成 ({selectedDoneEntries.length})</span>
+                    <span className="dw-fl-group-toggle-hint">
+                      <span>{showDone ? "收起" : "展开"}</span>
+                      <svg className="dw-fl-mini-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="m4.5 6.25 3.5 3.5 3.5-3.5" />
+                      </svg>
+                    </span>
+                  </button>
+                  {showDone && selectedDoneEntries.map((e) => renderEntryRow(e, false, selectedDate))}
+                </>
+              )}
+            </div>
+
+            {renderToastBar()}
+
+            <div className="dw-fl-quick-wrap">
+              {quickAcMatch && (
+                <QuickCaptureAutocompleteMenu
+                  items={quickAcMatch.items}
+                  activeIndex={activeQuickAcIndex}
+                  mode={quickMode}
+                  placement="top"
+                  compact
+                  onHover={setQuickAcIndex}
+                  onSelect={(item) => handleSelectQuickAutocomplete(item, false)}
+                />
+              )}
+              <form className="dw-fl-quick-line" onSubmit={(e) => void handleSubmitQuick(e, false)}>
+                <QuickCaptureModePill mode={quickMode} compact onToggle={() => toggleQuickMode(false)} />
+                <input
+                  ref={quickInputRef}
+                  type="text"
+                  className="dw-fl-quick-input"
+                  value={quickText}
+                  onFocus={(e) => {
+                    setInputFocused(true);
+                    setQuickCaret(e.currentTarget.selectionStart ?? quickText.length);
+                  }}
+                  onBlur={() => setInputFocused(false)}
+                  onClick={(e) => setQuickCaret(e.currentTarget.selectionStart ?? quickText.length)}
+                  onKeyUp={(e) => {
+                    if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") {
+                      setQuickCaret(e.currentTarget.selectionStart ?? quickText.length);
+                    }
+                  }}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setQuickText(next);
+                    setQuickCaret(e.currentTarget.selectionStart ?? next.length);
+                    setQuickAcIndex(0);
+                    setQuickAcDismissed(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) {
+                      if (e.key === "Enter") e.preventDefault();
+                      return;
+                    }
+                    if (quickAcMatch && quickAcMatch.items.length > 0) {
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setQuickAcIndex((prev) => (prev + 1) % quickAcMatch.items.length);
+                        return;
+                      }
+                      if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setQuickAcIndex((prev) => (prev - 1 + quickAcMatch.items.length) % quickAcMatch.items.length);
+                        return;
+                      }
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleSelectQuickAutocomplete(quickAcMatch.items[activeQuickAcIndex], false);
+                        return;
+                      }
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setQuickAcDismissed(true);
+                        return;
+                      }
+                    }
+                    if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+                      e.preventDefault();
+                      toggleQuickMode(false);
+                      return;
+                    }
+                    if (e.key === "Escape") {
+                      setQuickText("");
+                      setQuickCaret(0);
+                      quickInputRef.current?.blur();
+                    }
+                  }}
+                  placeholder={
+                    quickMode === "note"
+                      ? "记笔记，可附 #分组（Tab 切任务）"
+                      : `给 ${selectedParts.month}/${selectedParts.day} 记任务（Tab 切笔记）`
+                  }
+                />
+                {quickText.trim() && (
+                  <button type="submit" className="dw-fl-quick-go" disabled={submitting}>
+                    {quickMode === "note" ? "保存" : "添加"}
+                  </button>
+                )}
+              </form>
+              {(parsedPreview || parsedNotePreview) && (
+                <QuickCaptureCompiledPreview
+                  compact
+                  mode={quickMode}
+                  taskPreview={parsedPreview}
+                  notePreview={parsedNotePreview}
+                  noteDateLabel={
+                    parsedNotePreview?.linkedDate
+                      ? formatPreviewDateChip(parsedNotePreview.linkedDate, parsedNotePreview.datePrefix)
+                      : ""
+                  }
+                  scheduleLabel={
+                    parsedPreview
+                      ? parsedPreview.mode === "timeline"
+                        ? `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)} ${fmtMinutes(parsedPreview.startMin)}`
+                        : parsedPreview.mode === "pool"
+                          ? "待安排池"
+                          : `${formatPreviewDateChip(parsedPreview.targetDate, parsedPreview.datePrefix)}全天`
+                      : ""
+                  }
+                  tag={parsedPreview?.tagId ? (tagMap.get(parsedPreview.tagId) ?? null) : null}
+                />
+              )}
+            </div>
+
+            {renderPoolFooter(selectedDate, true)}
+          </>
+        )}
+
+        {/* VIEW 2B: DESKTOP WEEK BOARD (7-Column Resizable Board) */}
+        {flState.view === "week-board" && (
+          <>
+            <div className="dw-fl-month-nav">
+              <div className="dw-fl-nav-group" role="group" aria-label="周导航">
+                <button
+                  type="button"
+                  className="dw-fl-nav-seg"
+                  onClick={() => shiftFloatingWeek(-1)}
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M9.75 4 5.75 8l4 4" />
+                  </svg>
+                  <span>上周</span>
+                </button>
+                <button
+                  type="button"
+                  className="dw-fl-nav-seg"
+                  onClick={resetFloatingWeekToToday}
+                >
+                  回到本周
+                </button>
+                <button
+                  type="button"
+                  className="dw-fl-nav-seg"
+                  onClick={() => shiftFloatingWeek(1)}
+                >
+                  <span>下周</span>
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M6.25 4 10.25 8l-4 4" />
+                  </svg>
+                </button>
+              </div>
+              <div className="dw-fl-wb-nav-right">
+                <button
+                  type="button"
+                  className={`dw-fl-nav-pill${showDoneBoard ? " is-toggle-on" : ""}`}
+                  aria-pressed={showDoneBoard}
+                  onClick={() => setShowDoneBoard((v) => !v)}
+                >
+                  <span>{showDoneBoard ? "已显示完成" : "仅看待办"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="dw-fl-nav-pill is-icon"
+                  aria-label="收为紧凑周"
+                  {...tip("收为紧凑周", { side: "bottom" })}
+                  onClick={() => void switchView("week-compact")}
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M13 3 9 7m0-3v3h3M3 13l4-4m0 3V9H4" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div className="dw-fl-wb-wrap">
+              {weekBoardSpanLayout && weekBoardSpanLayout.visibleSegments.length > 0 && (
+                <div className="dw-fl-wb-spans-box">
+                  <div className="dw-fl-wb-spans" aria-label="跨多日任务条">
+                    {weekBoardSpanLayout.visibleSegments.map((seg) => {
+                      const color = colorOf(seg.task.tagId);
+                      const isHov = hoveredSpanTaskId === seg.task.id;
+                      const spanEntry: DayEntry = {
+                        kind: "task",
+                        id: seg.task.id,
+                        title: seg.task.title,
+                        mode: "flex",
+                        startMin: null,
+                        duration: seg.task.duration,
+                        priority: seg.task.priority,
+                        tagId: seg.task.tagId,
+                        done: seg.task.done,
+                        task: seg.task,
+                      };
+                      return (
+                        <div
+                          key={`${seg.task.id}-${weekDates[0]}`}
+                          onMouseEnter={() => setHoveredSpanTaskId(seg.task.id)}
+                          onMouseLeave={() => setHoveredSpanTaskId((prev) => (prev === seg.task.id ? null : prev))}
+                          className={`dw-fl-wb-span-bar dw-fl-c-${color}${seg.task.done ? " is-done" : ""}${
+                            seg.continuesLeft ? " is-cont-left" : ""
+                          }${seg.continuesRight ? " is-cont-right" : ""}${isHov ? " is-hovered" : ""}`}
+                          style={{
+                            gridColumn: `${seg.startCol} / span ${seg.spanCols}`,
+                            gridRow: seg.lane + 1,
+                          }}
+                          {...taskTip(
+                            {
+                              title: seg.task.title,
+                              period: `${formatDateShortCn(seg.task.dateStart)}–${formatDateShortCn(seg.task.dateEnd)}（共 ${seg.totalDays} 天）`,
+                              priority: seg.task.priority,
+                              tagName: tags.find((tg) => tg.id === seg.task.tagId)?.name,
+                              subtasks:
+                                seg.task.subtasks.length > 0
+                                  ? `${seg.task.subtasks.filter((s) => s.done).length}/${seg.task.subtasks.length}`
+                                  : undefined,
+                              note: seg.task.note,
+                              done: seg.task.done,
+                            },
+                            "top",
+                          )}
+                        >
+                          <div className="dw-fl-wb-span-left">
+                            <input
+                              type="checkbox"
+                              className="dw-fl-check is-sm"
+                              checked={seg.task.done}
+                              disabled={savingSubtasks}
+                              aria-label={`完成 ${seg.task.title}`}
+                              onChange={() => void handleToggleEntryDone(spanEntry)}
+                            />
+                            <span
+                              className="dw-fl-wb-span-title"
+                              onClick={() => {
+                                setSelectedDate(seg.task.dateStart);
+                                void openMainWindowFocus(seg.task.dateStart, seg.task.id, "week");
+                              }}
+                            >
+                              {seg.continuesLeft ? "续 · " : ""}
+                              {seg.task.priority === "P1" && <span className="dw-fl-board-span-p1">P1</span>}
+                              {seg.task.title}
+                            </span>
+                          </div>
+                          <span className="dw-fl-wb-span-days font-mono tabular-nums">
+                            {seg.continuesRight ? "续下周 →" : `${seg.totalDays}天`}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {(weekBoardSpanLayout.hiddenCountByCol.some((n) => n > 0) || weekSpanExpanded) && (
+                    <button
+                      type="button"
+                      className="dw-fl-wb-span-more"
+                      onClick={() => setWeekSpanExpanded((v) => !v)}
+                    >
+                      {weekSpanExpanded ? "收起跨多日任务条" : `展开更多跨多日任务`}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="dw-fl-wb-cols" role="grid" aria-label="本周七列看板">
+                {weekDates.map((dateStr, colIdx) => {
+                  const parts = parseDateParts(dateStr);
+                  const allDaily = getBoardDailyEntries(dateStr);
+                  const visibleItems = showDoneBoard ? allDaily : allDaily.filter((it) => !it.done);
+                  const openCnt = allDaily.filter((it) => !it.done).length;
+                  const colOverlapMap = annotateDayEntryOverlaps(visibleItems);
+                  const workState = getCellWorkState(dateStr);
+                  const lunar = settings.showLunar ? getCellLunarBadge(dateStr) : null;
+                  const isToday = dateStr === clock.date;
+                  const isSelected = dateStr === selectedDate;
+                  const isAdding = weekBoardAddDate === dateStr;
+
+                  return (
+                    <div
+                      key={dateStr}
+                      className={`dw-fl-wb-col${colIdx >= 5 ? " is-weekend" : ""}${isToday ? " is-today" : ""}${isSelected ? " is-selected" : ""}`}
+                      data-col-date={dateStr}
+                    >
+                      <div
+                        className="dw-fl-wb-col-head"
+                        onClick={() => setSelectedDate(dateStr)}
+                      >
+                        <div className="dw-fl-wb-col-head-top">
+                          <span className="dw-fl-wb-day-id">
+                            <span className="dw-fl-wb-dow">{WEEKDAY_MON0_FULL[colIdx]}</span>
+                            <span className="dw-fl-wb-date-num">{parts.day}</span>
+                          </span>
+                          <button
+                            type="button"
+                            className={`dw-fl-wb-add-btn${isAdding ? " is-active" : ""}`}
+                            aria-label={`在 ${parts.month}月${parts.day}日 新增任务`}
+                            {...tip(`给 ${parts.month}/${parts.day} 快速记任务`, { side: "top" })}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedDate(dateStr);
+                              if (isAdding) {
+                                setWeekBoardAddDate(null);
+                                setWeekBoardAddText("");
+                              } else {
+                                setWeekBoardAddDate(dateStr);
+                                setWeekBoardAddText("");
+                              }
+                            }}
+                          >
+                            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                              <path d="M8 3v10M3 8h10" />
+                            </svg>
+                          </button>
+                        </div>
+                        <div className="dw-fl-wb-col-sub">
+                          <span className="dw-fl-wb-sub-left">
+                            {workState && (
+                              <span
+                                className={`dw-fl-hol ${workState === "rest" ? "is-rest" : "is-work"}`}
+                                style={{ position: "static" }}
+                              >
+                                {workState === "rest" ? "休" : "班"}
+                              </span>
+                            )}
+                            {lunar && (
+                              <span className={`dw-fl-board-lunar${lunar.highlight ? " is-accent" : ""}`}>{lunar.text}</span>
+                            )}
+                          </span>
+                          <span className="dw-fl-wb-count">
+                            {openCnt > 0 ? `${openCnt}待` : allDaily.length > 0 ? "全完" : "0"}
+                          </span>
+                        </div>
+                      </div>
+
+                      {isAdding && (
+                        <form
+                          className="dw-fl-wb-inline-form"
+                          onSubmit={(e) => void handleSubmitWeekBoardInline(e, dateStr)}
+                        >
+                          <input
+                            ref={weekBoardAddInputRef}
+                            type="text"
+                            className="dw-fl-wb-inline-input"
+                            value={weekBoardAddText}
+                            placeholder="15:00 评审 / 回车"
+                            onFocus={() => setInputFocused(true)}
+                            onBlur={() => {
+                              setInputFocused(false);
+                              if (!weekBoardAddText.trim()) setWeekBoardAddDate(null);
+                            }}
+                            onChange={(e) => setWeekBoardAddText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.nativeEvent.isComposing || e.keyCode === 229) {
+                                if (e.key === "Enter") e.preventDefault();
+                                return;
+                              }
+                              if (e.key === "Escape") {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setWeekBoardAddDate(null);
+                                setWeekBoardAddText("");
+                              }
+                            }}
+                          />
+                        </form>
+                      )}
+
+                      <div className="dw-fl-wb-list win-scroll">
+                        {visibleItems.length === 0 ? (
+                          <div className="dw-fl-wb-empty">
+                            {allDaily.length > 0 ? "已完成已隐藏" : "空闲"}
+                          </div>
+                        ) : (
+                          visibleItems.map((ev) => {
+                            const overlap = colOverlapMap.get(ev.id);
+                            const isNow =
+                              isToday &&
+                              !ev.done &&
+                              ev.mode === "timeline" &&
+                              ev.startMin !== null &&
+                              clock.minutes >= ev.startMin &&
+                              clock.minutes < ev.startMin + ev.duration;
+                            const timeText =
+                              ev.mode === "timeline" && ev.startMin !== null ? fmtMinutes(ev.startMin) : "全天";
+                            return (
+                              <div
+                                key={ev.id}
+                                className={`dw-fl-wb-card dw-fl-c-${colorOf(ev.tagId)}${isNow ? " is-now" : ""}${
+                                  ev.done ? " is-done" : ""
+                                }${overlap ? ` is-overlap is-overlap-${overlap.position}` : ""}`}
+                              >
+                                <div className="dw-fl-wb-card-meta">
+                                  <span className="dw-fl-wb-meta-left">
+                                    <input
+                                      type="checkbox"
+                                      className="dw-fl-check is-sm"
+                                      checked={ev.done}
+                                      disabled={savingSubtasks}
+                                      aria-label={`完成 ${ev.title}`}
+                                      onChange={() => void handleToggleEntryDone(ev)}
+                                    />
+                                    <span className="dw-fl-wb-time">{timeText}</span>
+                                  </span>
+                                  <span className="dw-fl-wb-badges">
+                                    {overlap && (
+                                      <span
+                                        className="dw-fl-wb-mini-tag is-overlap"
+                                        aria-label={overlap.tooltip}
+                                        {...tip(overlap.tooltip, { side: "top" })}
+                                      />
+                                    )}
+                                    {ev.priority === "P1" && (
+                                      <span className="dw-fl-wb-mini-tag is-p1" {...tip("P1 高优先级", { side: "top" })}>
+                                        P1
+                                      </span>
+                                    )}
+                                    {ev.kind === "occurrence" && (
+                                      <span className="dw-fl-wb-mini-tag is-rec" {...tip("重复事项", { side: "top" })}>
+                                        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                          <path d="M17 2l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3" />
+                                        </svg>
+                                      </span>
+                                    )}
+                                    {!ev.done && (
+                                      <button
+                                        type="button"
+                                        className="dw-fl-board-pomo"
+                                        aria-label={`开始专注 ${ev.title}`}
+                                        {...tip("开始专注", { side: "top" })}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void pomoActions.startFocus({
+                                            taskId: ev.task?.id ?? ev.id,
+                                            subtaskId: ev.subtask?.id,
+                                            title: ev.title,
+                                            meta:
+                                              ev.startMin == null
+                                                ? "全天"
+                                                : `${fmtMinutes(ev.startMin)}–${fmtMinutes(ev.startMin + ev.duration)}`,
+                                            openFloating: true,
+                                          });
+                                        }}
+                                      >
+                                        <FocusIcon name="tomato" />
+                                      </button>
+                                    )}
+                                  </span>
+                                </div>
+                                <div
+                                  className="dw-fl-wb-title"
+                                  {...taskTip(
+                                    {
+                                      title: ev.title,
+                                      parent: ev.parentTitle,
+                                      schedule:
+                                        ev.mode === "timeline" && ev.startMin !== null
+                                          ? `${fmtMinutes(ev.startMin)}–${fmtMinutes(ev.startMin + ev.duration)}（${fmtRemain(ev.duration)}）`
+                                          : "全天",
+                                      priority: ev.priority,
+                                      tagName: tags.find((tg) => tg.id === ev.tagId)?.name,
+                                      note: ev.kind === "task" ? ev.task?.note : ev.kind === "occurrence" ? ev.occ?.note : undefined,
+                                      done: ev.done,
+                                      completedText: ev.kind === "subtask" && ev.subtask?.done ? subtaskCompletionLabel(ev.subtask, dateStr) : null,
+                                    },
+                                    "top",
+                                  )}
+                                  onClick={() => {
+                                    setSelectedDate(dateStr);
+                                    void openMainWindowFocus(
+                                      dateStr,
+                                      ev.kind === "task" || ev.kind === "subtask" ? ev.task?.id : undefined,
+                                      "week",
+                                    );
+                                  }}
+                                >
+                                  {ev.title}
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </>
         )}
 
@@ -3035,10 +3878,11 @@ export function FloatingApp() {
               </div>
               <button
                 type="button"
-                className="dw-fl-nav-pill"
+                className="dw-fl-nav-pill is-icon"
+                aria-label="展开大月历"
+                {...tip("展开大月历", { side: "bottom" })}
                 onClick={() => void switchView("month-board")}
               >
-                <span>展开大月历</span>
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M9.5 3h3.5v3.5M6.5 13H3V9.5M13 3 8.75 7.25M3 13l4.25-4.25" />
                 </svg>
@@ -3096,7 +3940,9 @@ export function FloatingApp() {
               </div>
               {selectedDayEntries.length > 0 ? (
                 <>
-                  {selectedTimelineEntries.map((e) => renderEntryRow(e, selectedDate === clock.date, selectedDate))}
+                  {selectedTimelineEntries.map((e) =>
+                    renderEntryRow(e, selectedDate === clock.date, selectedDate, selectedOverlapMap.get(e.id)),
+                  )}
                   {selectedTimelineEntries.length > 0 && selectedFlexEntries.length > 0 && (
                     <div className="dw-fl-hairline" />
                   )}
@@ -3211,6 +4057,11 @@ export function FloatingApp() {
                   mode={quickMode}
                   taskPreview={parsedPreview}
                   notePreview={parsedNotePreview}
+                  noteDateLabel={
+                    parsedNotePreview?.linkedDate
+                      ? formatPreviewDateChip(parsedNotePreview.linkedDate, parsedNotePreview.datePrefix)
+                      : ""
+                  }
                   scheduleLabel={
                     parsedPreview
                       ? parsedPreview.mode === "timeline"
@@ -3267,10 +4118,11 @@ export function FloatingApp() {
               </div>
               <button
                 type="button"
-                className="dw-fl-nav-pill"
+                className="dw-fl-nav-pill is-icon"
+                aria-label="收为紧凑月历"
+                {...tip("收为紧凑月历", { side: "bottom" })}
                 onClick={() => void switchView("month-compact")}
               >
-                <span>收为紧凑月历</span>
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M13 3 9 7m0-3v3h3M3 13l4-4m0 3V9H4" />
                 </svg>
@@ -3454,12 +4306,12 @@ export function FloatingApp() {
         )}
 
         {/* Allow upward height resize from top edge when docked flush against screen bottom */}
-        {flState.view !== "month-board" && flState.dockedEdge === "bottom" && (
+        {!isWideBoardView && flState.dockedEdge === "bottom" && (
           <div className="dw-fl-edge dw-fl-edge-t" onPointerDown={handleResizePointerDown("top")} />
         )}
 
-        {/* Full 8-way Edge & Corner Resize Zones for Desktop Month Board */}
-        {flState.view === "month-board" && (
+        {/* Full 8-way Edge & Corner Resize Zones for Wide Desktop Boards (Week Board & Month Board) */}
+        {isWideBoardView && (
           <>
             <div className="dw-fl-edge dw-fl-edge-l" onPointerDown={handleResizePointerDown("left")} />
             <div className="dw-fl-edge dw-fl-edge-r" onPointerDown={handleResizePointerDown("right")} />
@@ -3471,8 +4323,8 @@ export function FloatingApp() {
           </>
         )}
 
-        {/* In-flow Toast for Desktop Month Board */}
-        {flState.view === "month-board" && renderToastBar()}
+        {/* In-flow Toast for Wide Desktop Boards */}
+        {isWideBoardView && renderToastBar()}
 
         {/* Bottom Vertical Resize Grip */}
         <div
@@ -3481,7 +4333,11 @@ export function FloatingApp() {
           aria-orientation="horizontal"
           aria-label="拖动调整浮窗高度"
           {...tip(
-            flState.view === "month-board" ? "拖动四边或四角可自由调整大月历大小" : "按住下拉可加长列表高度",
+            flState.view === "week-board"
+              ? "拖动四边或四角可自由调整周看板大小"
+              : flState.view === "month-board"
+                ? "拖动四边或四角可自由调整大月历大小"
+                : "按住下拉可加长列表高度",
             { side: "top" },
           )}
           onPointerDown={handleResizePointerDown("bottom")}

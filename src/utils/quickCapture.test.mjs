@@ -87,21 +87,52 @@ test("parseQuickCapture supports Chinese time and duration expressions", () => {
   assert.equal(t6.isFlex, true);
 });
 
-test("parseQuickNoteCapture preserves dates/times/priorities and extracts only #group", () => {
-  const n1 = parseQuickNoteCapture("明天 下午3点 客户反馈的高优需求 #工作笔记", NOTE_GROUPS);
+test("parseQuickNoteCapture extracts #group and relative dates while preserving prose", () => {
+  const n1 = parseQuickNoteCapture("明天 下午3点 客户反馈的高优需求 #工作笔记", NOTE_GROUPS, OPTS);
   assert.equal(n1.groupId, "ng-1");
   assert.equal(n1.groupName, "工作笔记");
   assert.equal(n1.content, "明天 下午3点 客户反馈的高优需求");
   assert.equal(n1.displayTitle, "明天 下午3点 客户反馈的高优需求");
+  assert.equal(n1.datePrefix, "明天");
+  assert.equal(n1.linkedDate, "2026-12-24");
 
-  const n2 = parseQuickNoteCapture("＃灵感收集 做一个极简分组笔记", NOTE_GROUPS);
+  const n1Compact = parseQuickNoteCapture("明天去医院复查 #生活", NOTE_GROUPS, OPTS);
+  assert.equal(n1Compact.datePrefix, "明天");
+  assert.equal(n1Compact.linkedDate, "2026-12-24");
+  assert.equal(n1Compact.content, "明天去医院复查 #生活");
+
+  const n1Today = parseQuickNoteCapture("今天下午整理周报", NOTE_GROUPS, OPTS);
+  assert.equal(n1Today.datePrefix, "今天");
+  assert.equal(n1Today.linkedDate, "2026-12-23");
+
+  const n2 = parseQuickNoteCapture("＃灵感收集 做一个极简分组笔记", NOTE_GROUPS, OPTS);
   assert.equal(n2.groupId, "ng-2");
   assert.equal(n2.content, "做一个极简分组笔记");
+  assert.equal(n2.linkedDate, null);
 
-  const n3 = parseQuickNoteCapture("没有分组的随手记", NOTE_GROUPS);
+  const n3 = parseQuickNoteCapture("没有分组的随手记", NOTE_GROUPS, OPTS);
   assert.equal(n3.groupId, "");
   assert.equal(n3.groupName, "");
   assert.equal(n3.content, "没有分组的随手记");
+  assert.equal(n3.linkedDate, null);
+});
+
+test("parseQuickCapture and autocomplete support CJK text directly followed by #tag", () => {
+  const tight = parseQuickCapture("明天 写周报#工作", TAGS, 0, 15, OPTS);
+  assert.equal(tight.title, "写周报");
+  assert.equal(tight.tagId, "work");
+  assert.equal(tight.targetDate, "2026-12-24");
+
+  const tightAc = getQuickCaptureAutocomplete("写周报#工", 5, "task", TAGS, NOTE_GROUPS);
+  assert.ok(tightAc);
+  assert.equal(tightAc.triggerStart, 3);
+  assert.deepEqual(
+    tightAc.items.map((i) => i.token),
+    ["#工作"],
+  );
+  const applied = applyQuickAutocomplete("写周报#工", tightAc.triggerStart, tightAc.triggerEnd, tightAc.items[0]);
+  assert.equal(applied.value, "写周报 #工作 ");
+  assert.equal(applied.nextCaret, 8);
 });
 
 test("note group parsing preserves Markdown paragraphs, hard breaks and indentation", () => {
@@ -171,6 +202,74 @@ test("getQuickCaptureAutocomplete closes on unique exact match while keeping amb
 
   // Unique exact note group match closes autocomplete
   assert.equal(getQuickCaptureAutocomplete("随手记 #灵感收集", 9, "note", TAGS, NOTE_GROUPS), null);
+});
+
+test("getQuickCaptureAutocomplete suppresses already-entered tag, priority, schedule mode, and note group categories", () => {
+  // Task already has a tag -> omit tags, keep priority & mode
+  const afterTag = getQuickCaptureAutocomplete("评审 #工作 #", 10, "task", TAGS, NOTE_GROUPS);
+  assert.ok(afterTag);
+  assert.deepEqual(
+    afterTag.items.map((i) => i.token),
+    ["#P1", "#P2", "#全天"],
+  );
+  // Querying another tag name when a tag is already present returns null
+  assert.equal(getQuickCaptureAutocomplete("评审 #工作 #学", 11, "task", TAGS, NOTE_GROUPS), null);
+  // CJK-tight # after existing tag also suppresses tags
+  const tightAfterTag = getQuickCaptureAutocomplete("评审 #工作#", 7, "task", TAGS, NOTE_GROUPS);
+  assert.ok(tightAfterTag);
+  assert.deepEqual(
+    tightAfterTag.items.map((i) => i.token),
+    ["#P1", "#P2", "#全天"],
+  );
+  // Typing # BEFORE an existing tag also suppresses tags
+  const beforeTag = getQuickCaptureAutocomplete("评审 # #工作", 4, "task", TAGS, NOTE_GROUPS);
+  assert.ok(beforeTag);
+  assert.deepEqual(
+    beforeTag.items.map((i) => i.token),
+    ["#P1", "#P2", "#全天"],
+  );
+  // Editing the tag in-place (after backspacing #工作 -> #工) still suggests tags
+  const editingTag = getQuickCaptureAutocomplete("评审 #工 #P1", 5, "task", TAGS, NOTE_GROUPS);
+  assert.ok(editingTag);
+  assert.deepEqual(
+    editingTag.items.map((i) => i.token),
+    ["#工作"],
+  );
+
+  // Task already has priority (either #P1 or Chinese 高优/中优/低优) -> omit #P1/#P2
+  for (const text of ["评审 #P1 #", "评审 高优 #", "评审 中优 #", "评审 低优 #"]) {
+    const m = getQuickCaptureAutocomplete(text, text.length, "task", TAGS, NOTE_GROUPS);
+    assert.ok(m, `Expected match for ${text}`);
+    assert.equal(m.items.some((i) => i.category === "priority"), false, `Priority should be hidden for ${text}`);
+    assert.equal(m.items.some((i) => i.category === "tag"), true);
+  }
+
+  // Task already has flex / time / duration / date -> omit #全天
+  for (const text of ["评审 #全天 #", "评审 全天 #", "评审 15:00 #", "评审 1h #", "明天 评审 #"]) {
+    const m = getQuickCaptureAutocomplete(text, text.length, "task", TAGS, NOTE_GROUPS);
+    assert.ok(m, `Expected match for ${text}`);
+    assert.equal(m.items.some((i) => i.category === "mode"), false, `#全天 should be hidden for ${text}`);
+  }
+
+  // Task already has tag + priority + schedule mode -> returns null (no popup)
+  assert.equal(getQuickCaptureAutocomplete("明天 评审 高优 #工作 #", 15, "task", TAGS, NOTE_GROUPS), null);
+  assert.equal(getQuickCaptureAutocomplete("评审 15:00 #P1 #工作 #", 20, "task", TAGS, NOTE_GROUPS), null);
+
+  // Note already has #group in text -> suppresses group suggestions
+  assert.equal(getQuickCaptureAutocomplete("随手记 #工作笔记 #", 11, "note", TAGS, NOTE_GROUPS), null);
+  assert.equal(getQuickCaptureAutocomplete("随手记 # #工作笔记", 5, "note", TAGS, NOTE_GROUPS), null);
+  // Note already has group selected via picker (options.hasGroup) -> suppresses group suggestions
+  assert.equal(
+    getQuickCaptureAutocomplete("随手记 #", 5, "note", TAGS, NOTE_GROUPS, { hasGroup: true }),
+    null,
+  );
+  // Clearing the picker group restores suggestions
+  const clearedNoteAc = getQuickCaptureAutocomplete("随手记 #", 5, "note", TAGS, NOTE_GROUPS, { hasGroup: false });
+  assert.ok(clearedNoteAc);
+  assert.deepEqual(
+    clearedNoteAc.items.map((i) => i.token),
+    ["#工作笔记", "#灵感收集"],
+  );
 });
 
 test("getActiveQuickDirectives and toggleQuickDirective stay consistent with Chinese tokens", () => {

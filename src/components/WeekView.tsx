@@ -13,9 +13,8 @@ import {
   EVENT_COLOR_CSS,
   resolveTaskColor,
   resolveTimedDuration,
-  TAG_COLOR_CSS,
-  UNTAGGED_COLOR_CSS,
 } from "../types/dayweave";
+import { buildHierarchicalTagSelectOptions, getTagFullPath, getTopLevelTags } from "../utils/tags";
 import type {
   AppSettings,
   Priority,
@@ -39,6 +38,7 @@ import {
   weekdayIndexSun0,
 } from "../utils/dateUtils";
 import { extractTagFromText } from "../utils/quickCapture";
+import { formatTaskNotePreview } from "../utils/markdownNote";
 import {
   computeEdgeAutoScrollDelta,
   computeTimelineDragGeometry,
@@ -264,14 +264,12 @@ export function WeekView({
   const getColorClass = (tagId: string) => resolveTaskColor(getTag(tagId));
 
   const inlineTagOptions = useMemo(
-    () => [
-      { value: "", label: "无标签（默认）", dotColor: UNTAGGED_COLOR_CSS },
-      ...tags.map((tg) => ({
-        value: tg.id,
-        label: tg.name,
-        dotColor: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue,
-      })),
-    ],
+    () =>
+      buildHierarchicalTagSelectOptions(tags, {
+        includeUntagged: true,
+        untaggedLabel: "无标签（默认）",
+        untaggedFirst: true,
+      }),
     [tags],
   );
   const inlinePriorityOptions = useMemo(
@@ -848,7 +846,7 @@ export function WeekView({
             anchorY,
           });
           setInlineTitle("");
-          setInlineTagId(depsRef.current.tags[0]?.id ?? "");
+          setInlineTagId(getTopLevelTags(depsRef.current.tags)[0]?.id ?? depsRef.current.tags[0]?.id ?? "");
           setInlinePriority("");
         }
       }
@@ -923,7 +921,7 @@ export function WeekView({
       anchorY: rect.top + startMin + dur,
     });
     setInlineTitle("");
-    setInlineTagId(tags[0]?.id ?? "");
+    setInlineTagId(getTopLevelTags(tags)[0]?.id ?? tags[0]?.id ?? "");
     setInlinePriority("");
   }
 
@@ -1216,7 +1214,7 @@ export function WeekView({
                               title: t.title,
                               period: seg.totalDays > 1 ? `跨 ${seg.totalDays} 天（${formatDateShortCn(t.dateStart)}–${formatDateShortCn(t.dateEnd || t.dateStart)}）` : "全天",
                               priority: t.priority,
-                              tagName: tg?.name,
+                              tagName: getTagFullPath(tags, tg) || undefined,
                               subtasks: t.subtasks.length > 0 ? `${subDone}/${t.subtasks.length}` : undefined,
                               note: t.note,
                               done: t.done,
@@ -1238,7 +1236,10 @@ export function WeekView({
                           {t.priority === "P1" && <span className="dw-wk-prio-dot is-p1" aria-hidden="true" />}
                           {t.priority === "P2" && <span className="dw-wk-prio-dot is-p2" aria-hidden="true" />}
                           <span className="dw-week-allday-bar-title">
-                            <span>{t.title}</span>
+                            <span>
+                              {seg.continuesLeft ? "续 · " : ""}
+                              {t.title}
+                            </span>
                           </span>
                           {t.subtasks.length > 0 && (
                             <button
@@ -1257,8 +1258,10 @@ export function WeekView({
                               <ChevronDownMini />
                             </button>
                           )}
-                          {seg.totalDays > 1 && seg.spanCols >= 2 && (
-                            <span className="dw-week-allday-days tabular-nums">{seg.totalDays}天</span>
+                          {seg.totalDays > 1 && (
+                            <span className="dw-week-allday-days font-mono tabular-nums">
+                              {seg.continuesRight ? "续下周 →" : `${seg.totalDays}天`}
+                            </span>
                           )}
                         </div>
                       );
@@ -1295,7 +1298,7 @@ export function WeekView({
                             title: occ.title,
                             period: "全天 · 重复",
                             priority: occ.priority,
-                            tagName: tg?.name,
+                            tagName: getTagFullPath(tags, tg) || undefined,
                             subtasks: occSubs.length > 0 ? `${subDone}/${occSubs.length}` : undefined,
                             note: occ.note,
                             done: occ.done,
@@ -1738,7 +1741,7 @@ export function WeekView({
                       const isShort = height <= 36;
                       const isTall = height >= 64;
                       const showMeta = height >= 44;
-                      const noteText = ev.note.trim();
+                      const noteText = formatTaskNotePreview(ev.note);
                       const showNote = height >= 82 && noteText.length > 0 && pos.density === "full";
                       const subDone = ev.subtasks.filter((s) => s.done).length;
                       const tg = getTag(ev.tagId);
@@ -1776,9 +1779,9 @@ export function WeekView({
                                   title: ev.title,
                                   schedule: `${formatDateShortCn(date)} ${timeRangeStr}（${fmtDuration(duration)}）`,
                                   priority: ev.priority,
-                                  tagName: tg?.name,
+                                  tagName: getTagFullPath(tags, tg) || undefined,
                                   subtasks: ev.subtasks.length > 0 ? `${subDone}/${ev.subtasks.length}` : undefined,
-                                  note: noteText,
+                                  note: ev.note,
                                   done: ev.done,
                                 },
                                 "top",
@@ -1905,7 +1908,7 @@ export function WeekView({
                                 {
                                   title: child.subtask.text,
                                   schedule: `${formatDateShortCn(date)} ${timeRangeStr}（${fmtDuration(duration)}）`,
-                                  tagName: tg?.name,
+                                  tagName: getTagFullPath(tags, tg) || undefined,
                                   note: `所属全天任务：${child.task.title}`,
                                   done: child.subtask.done,
                                 },
@@ -2047,7 +2050,7 @@ export function WeekView({
                                   title: occ.title,
                                   schedule: `${formatDateShortCn(date)} ${timeRangeStr}（${fmtDuration(duration)} · 重复）`,
                                   priority: occ.priority,
-                                  tagName: tg?.name,
+                                  tagName: getTagFullPath(tags, tg) || undefined,
                                   subtasks: occSubs.length > 0 ? `${subDone}/${occSubs.length}` : undefined,
                                   note: occ.note,
                                   done: occ.done,

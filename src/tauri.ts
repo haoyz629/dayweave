@@ -456,6 +456,7 @@ function readDevStore(): DevStore {
     const raw = window.localStorage.getItem(DEV_STORE_KEY);
     if (raw) {
       const parsed = { occurrenceRecords: {}, archivedRecurringRules: [], ...JSON.parse(raw) } as DevStore;
+      parsed.tags = (parsed.tags ?? []).map((t) => ({ ...t, parentId: t.parentId ?? "" }));
       parsed.tasks = (parsed.tasks ?? []).map((t) => ({ ...t, cancelledAt: t.cancelledAt ?? null }));
       parsed.trash = (parsed.trash ?? []).map((t) => ({ ...t, cancelledAt: t.cancelledAt ?? null }));
       return parsed;
@@ -553,22 +554,48 @@ export async function getWorkspaceSnapshot(): Promise<WorkspaceSnapshot> {
   };
 }
 
-export async function createTag(name: string, color: TagColor): Promise<Tag> {
-  if (isDesktopRuntime()) return invokeDesktop<Tag>("create_tag", { name, color });
+export async function createTag(name: string, color: TagColor, parentId?: string): Promise<Tag> {
+  if (isDesktopRuntime()) {
+    return invokeDesktop<Tag>("create_tag", {
+      name,
+      color,
+      ...(parentId !== undefined ? { parentId } : {}),
+    });
+  }
   const s = readDevStore();
-  const clean = name.trim().replace(/^#/, "");
-  if (!clean) throw new Error("标签名称不能为空");
+  const clean = name.trim().replace(/^#/, "").trim();
+  if (!clean || clean.length > 24) throw new Error("标签名称必须为 1 至 24 个字符");
   if (s.tags.some((t) => t.name.toLowerCase() === clean.toLowerCase())) {
     throw new Error(`标签「${clean}」已存在`);
   }
-  const created: Tag = { id: `tg-${Date.now()}`, name: clean, color };
+  const cleanParent = parentId?.trim() ?? "";
+  let resolvedColor: TagColor = color;
+  if (cleanParent) {
+    const parent = s.tags.find((t) => t.id === cleanParent);
+    if (!parent) throw new Error("找不到指定的父标签");
+    if (parent.parentId) throw new Error("二级标签下不能再创建子标签");
+    resolvedColor = parent.color;
+  }
+  const created: Tag = { id: `tg-${Date.now()}`, name: clean, color: resolvedColor, parentId: cleanParent };
   s.tags.push(created);
   writeDevStore(s);
   return created;
 }
 
-export async function updateTag(tagId: string, name: string, color: TagColor): Promise<Tag> {
-  if (isDesktopRuntime()) return invokeDesktop<Tag>("update_tag", { tagId, name, color });
+export async function updateTag(
+  tagId: string,
+  name: string,
+  color: TagColor,
+  parentId?: string,
+): Promise<Tag> {
+  if (isDesktopRuntime()) {
+    return invokeDesktop<Tag>("update_tag", {
+      tagId,
+      name,
+      color,
+      ...(parentId !== undefined ? { parentId } : {}),
+    });
+  }
   const s = readDevStore();
   const clean = name.trim().replace(/^#/, "").trim();
   if (!clean || clean.length > 24) throw new Error("标签名称必须为 1 至 24 个字符");
@@ -577,8 +604,24 @@ export async function updateTag(tagId: string, name: string, color: TagColor): P
   if (s.tags.some((t) => t.id !== tagId && t.name.toLowerCase() === clean.toLowerCase())) {
     throw new Error(`标签「${clean}」已存在`);
   }
-  const updated: Tag = { id: tagId, name: clean, color };
+  const existing = s.tags[idx];
+  const finalParentId = parentId !== undefined ? parentId.trim() : (existing.parentId ?? "");
+  if (finalParentId === tagId) throw new Error("标签不能将自身设为父标签");
+  let resolvedColor: TagColor = color;
+  if (finalParentId) {
+    if (s.tags.some((t) => t.parentId === tagId)) {
+      throw new Error("该标签下已有二级标签，无法转为二级标签");
+    }
+    const parent = s.tags.find((t) => t.id === finalParentId);
+    if (!parent) throw new Error("找不到指定的父标签");
+    if (parent.parentId) throw new Error("不能将标签移动到二级标签下");
+    resolvedColor = parent.color;
+  }
+  const updated: Tag = { id: tagId, name: clean, color: resolvedColor, parentId: finalParentId };
   s.tags[idx] = updated;
+  if (!finalParentId) {
+    s.tags = s.tags.map((t) => (t.parentId === tagId ? { ...t, color: resolvedColor } : t));
+  }
   writeDevStore(s);
   return updated;
 }
@@ -586,13 +629,32 @@ export async function updateTag(tagId: string, name: string, color: TagColor): P
 export async function deleteTag(tagId: string): Promise<void> {
   if (isDesktopRuntime()) return invokeDesktop<void>("delete_tag", { tagId });
   const s = readDevStore();
-  if (s.tags.length <= 1) throw new Error("至少保留 1 个任务标签");
-  s.tags = s.tags.filter((t) => t.id !== tagId);
-  s.tasks.forEach((t) => { if (t.tagId === tagId) t.tagId = ""; });
-  s.drafts.forEach((d) => { if (d.tagId === tagId) d.tagId = ""; });
-  (s.notes ?? []).forEach((n) => { if (n.tagId === tagId) n.tagId = ""; });
-  (s.trashedNotes ?? []).forEach((n) => { if (n.tagId === tagId) n.tagId = ""; });
-  s.recurringRules.forEach((r) => { if (r.tagId === tagId) r.tagId = ""; });
+  const target = s.tags.find((t) => t.id === tagId);
+  if (!target) throw new Error("找不到指定标签");
+  const parentId = target.parentId ?? "";
+  if (parentId) {
+    if (s.tags.length <= 1) throw new Error("至少保留 1 个任务标签");
+    const fallback = s.tags.some((t) => t.id === parentId) ? parentId : "";
+    s.tags = s.tags.filter((t) => t.id !== tagId);
+    s.tasks.forEach((t) => { if (t.tagId === tagId) t.tagId = fallback; });
+    s.trash.forEach((t) => { if (t.tagId === tagId) t.tagId = fallback; });
+    s.drafts.forEach((d) => { if (d.tagId === tagId) d.tagId = fallback; });
+    (s.notes ?? []).forEach((n) => { if (n.tagId === tagId) n.tagId = fallback; });
+    (s.trashedNotes ?? []).forEach((n) => { if (n.tagId === tagId) n.tagId = fallback; });
+    s.recurringRules.forEach((r) => { if (r.tagId === tagId) r.tagId = fallback; });
+    (s.archivedRecurringRules ?? []).forEach((r) => { if (r.tagId === tagId) r.tagId = fallback; });
+  } else {
+    const removed = new Set<string>([tagId, ...s.tags.filter((t) => t.parentId === tagId).map((t) => t.id)]);
+    if (s.tags.length <= removed.size) throw new Error("至少保留 1 个任务标签");
+    s.tags = s.tags.filter((t) => !removed.has(t.id));
+    s.tasks.forEach((t) => { if (removed.has(t.tagId)) t.tagId = ""; });
+    s.trash.forEach((t) => { if (removed.has(t.tagId)) t.tagId = ""; });
+    s.drafts.forEach((d) => { if (removed.has(d.tagId)) d.tagId = ""; });
+    (s.notes ?? []).forEach((n) => { if (removed.has(n.tagId)) n.tagId = ""; });
+    (s.trashedNotes ?? []).forEach((n) => { if (removed.has(n.tagId)) n.tagId = ""; });
+    s.recurringRules.forEach((r) => { if (removed.has(r.tagId)) r.tagId = ""; });
+    (s.archivedRecurringRules ?? []).forEach((r) => { if (removed.has(r.tagId)) r.tagId = ""; });
+  }
   writeDevStore(s);
 }
 
@@ -1583,19 +1645,28 @@ function normalizeDockEdge(raw: unknown): FloatingDockEdge {
   return raw === "left" || raw === "right" || raw === "top" || raw === "bottom" ? raw : "none";
 }
 
+function isFloatingExpandedView(raw: unknown): raw is FloatingState["lastExpandedView"] {
+  return (
+    raw === "today" ||
+    raw === "week-compact" ||
+    raw === "week-board" ||
+    raw === "month-compact" ||
+    raw === "month-board"
+  );
+}
+
 function normalizeFloatingState(raw: unknown): FloatingState {
   if (!raw || typeof raw !== "object") return { ...DEFAULT_FLOATING_STATE };
   const partial = raw as Partial<FloatingState>;
   const view: FloatingView =
-    partial.view === "month-compact" || partial.view === "month-board" || partial.view === "capsule"
+    partial.view === "capsule" || isFloatingExpandedView(partial.view)
       ? partial.view
       : "today";
-  const lastExpandedView =
-    partial.lastExpandedView === "month-compact" || partial.lastExpandedView === "month-board"
-      ? partial.lastExpandedView
-      : view === "month-compact" || view === "month-board"
-        ? view
-        : "today";
+  const lastExpandedView = isFloatingExpandedView(partial.lastExpandedView)
+    ? partial.lastExpandedView
+    : view !== "capsule"
+      ? view
+      : "today";
   const edgeSnap = partial.edgeSnap !== false;
   const dockedEdge = edgeSnap ? normalizeDockEdge(partial.dockedEdge) : "none";
   const layer: FloatingLayer = partial.layer === "desktop" ? "desktop" : "top";

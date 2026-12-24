@@ -1,7 +1,9 @@
 import { type MutableRefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { resolveTaskDotCss, TAG_COLOR_CSS, UNTAGGED_COLOR_CSS } from "../types/dayweave";
+import { resolveTaskDotCss } from "../types/dayweave";
 import type { Priority, ScheduleMode, Tag, Task } from "../types/dayweave";
 import { fmtDuration, fmtMinutes, formatDateShortCn, formatRelativeTimestamp } from "../utils/dateUtils";
+import { buildHierarchicalTagSelectOptions, getTagFullPath, matchesTagFilter } from "../utils/tags";
+import { formatTaskNotePreview } from "../utils/markdownNote";
 import { isRestartTaskExpired } from "../utils/taskCancel";
 import type { AllTasksStatusTab, AllTasksViewSnapshot } from "../utils/workspaceViewState";
 import { FluentSelect } from "./FluentSelect";
@@ -129,13 +131,22 @@ export function AllTasksView({
           if (!isOverdue) return false;
         }
       }
-      if (effectiveTagFilter !== "all" && t.tagId !== effectiveTagFilter) return false;
+      if (!matchesTagFilter(tags, t.tagId, effectiveTagFilter)) return false;
       if (prioFilter !== "all" && t.priority !== prioFilter) return false;
       if (modeFilter !== "all" && t.mode !== modeFilter) return false;
-      if (q && !(t.title.toLowerCase().includes(q) || t.note.toLowerCase().includes(q))) return false;
+      if (
+        q &&
+        !(
+          t.title.toLowerCase().includes(q) ||
+          t.note.toLowerCase().includes(q) ||
+          formatTaskNotePreview(t.note).toLowerCase().includes(q)
+        )
+      ) {
+        return false;
+      }
       return true;
     });
-  }, [tasks, tab, search, effectiveTagFilter, prioFilter, modeFilter, todayDate]);
+  }, [tasks, tags, tab, search, effectiveTagFilter, prioFilter, modeFilter, todayDate]);
 
   return (
     <main className="dw-module" aria-label="全部任务管理">
@@ -205,15 +216,12 @@ export function AllTasksView({
               style={{ width: 128 }}
               value={effectiveTagFilter}
               onChange={setTagFilter}
-              options={[
-                { value: "all", label: "全部标签" },
-                ...tags.map((tg) => ({
-                  value: tg.id,
-                  label: tg.name,
-                  dotColor: TAG_COLOR_CSS[tg.color] ?? TAG_COLOR_CSS.blue,
-                })),
-                { value: "", label: "无标签", dotColor: UNTAGGED_COLOR_CSS },
-              ]}
+              options={buildHierarchicalTagSelectOptions(tags, {
+                includeAll: true,
+                allLabel: "全部标签",
+                includeUntagged: true,
+                untaggedLabel: "无标签",
+              })}
             />
 
             <FluentSelect<"all" | Priority>
@@ -254,8 +262,7 @@ export function AllTasksView({
             {(tab !== "all" || search || effectiveTagFilter !== "all" || prioFilter !== "all" || modeFilter !== "all") && (
               <button
                 type="button"
-                className="dw-btn-ghost"
-                style={{ height: 28, padding: "0 12px" }}
+                className="dw-btn-ghost dw-btn-sm"
                 onClick={() => {
                   setTab("all");
                   setSearch("");
@@ -319,7 +326,7 @@ export function AllTasksView({
                             className="dw-section-dot"
                             style={{ background: resolveTaskDotCss(tg) }}
                           />
-                          {tg ? tg.name : "无标签"}
+                          {tg ? getTagFullPath(tags, tg) : "无标签"}
                         </span>
                         <span className="dw-badge-subtle">{MODE_LABELS[t.mode]}</span>
                         {isCancelled && <span className="dw-badge-cancelled">已取消</span>}
@@ -358,8 +365,7 @@ export function AllTasksView({
                     {isCancelled ? (
                       <button
                         type="button"
-                        className="dw-btn-ghost"
-                        style={{ height: 28, padding: "0 10px" }}
+                        className="dw-btn-ghost dw-btn-sm"
                         onClick={(e) => {
                           e.stopPropagation();
                           void onRestartTask(t);

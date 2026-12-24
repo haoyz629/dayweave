@@ -200,7 +200,7 @@ export function McpSettingsCard({ headingId, onStatusChange, onNotify }: McpSett
         <div>
           <div className="dw-settings-row-title">启用本地 MCP 服务（Streamable HTTP）</div>
           <div className="dw-settings-row-sub">
-            随今序启停，仅监听本机回环地址，让 Claude Code、Codex、Cursor 等本地 Agent 读写任务（需 Bearer Token）
+            随今序启停，仅监听本机回环地址，让 Claude Code、Codex、Cursor 等本地 Agent 读写任务与笔记（需 Bearer Token）
           </div>
         </div>
         <button
@@ -294,7 +294,7 @@ export function McpSettingsCard({ headingId, onStatusChange, onNotify }: McpSett
               </button>
               <button
                 type="button"
-                className="dw-btn-text-danger"
+                className="dw-btn-text-danger dw-btn-md"
                 disabled={busy}
                 onClick={() => setConfirmResetOpen(true)}
               >

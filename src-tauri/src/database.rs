@@ -34,7 +34,7 @@ mod database_notes;
 pub use database_notes::{NoteDto, NoteGroupDto, NoteInput};
 
 const BASE_SCHEMA_VERSION: i64 = 2;
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 const TRASH_RETENTION_DAYS: i64 = 30;
 
 #[derive(Clone, Copy, Deserialize)]
@@ -55,6 +55,8 @@ pub struct TagDto {
     pub id: String,
     pub name: String,
     pub color: String,
+    #[serde(default)]
+    pub parent_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -472,8 +474,11 @@ const BASE_SCHEMA_SQL: &str = r#"
         name TEXT NOT NULL UNIQUE,
         color TEXT NOT NULL,
         sort_order INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        parent_id TEXT NOT NULL DEFAULT ''
     );
+
+    CREATE INDEX IF NOT EXISTS idx_tags_parent ON tags(parent_id, sort_order, created_at);
 
     CREATE TABLE IF NOT EXISTS tasks (
         id TEXT PRIMARY KEY,
@@ -611,6 +616,21 @@ fn migrate_task_cancellation(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+pub(crate) fn migrate_tag_hierarchy(conn: &Connection) -> AppResult<()> {
+    let has_parent: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('tags') WHERE name = 'parent_id')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_parent {
+        conn.execute_batch("ALTER TABLE tags ADD COLUMN parent_id TEXT NOT NULL DEFAULT '';")?;
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_tags_parent ON tags(parent_id, sort_order, created_at);",
+    )?;
+    Ok(())
+}
+
 fn migrate_recurring_enhancements(conn: &Connection) -> AppResult<()> {
     let has_interval: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('recurring_rules') WHERE name = 'interval_count')",
@@ -723,6 +743,9 @@ impl Database {
         }
         if version < 10 {
             database_notes::migrate_note_groups(&tx)?;
+        }
+        if version < 11 {
+            migrate_tag_hierarchy(&tx)?;
         }
         tx.execute_batch(database_reminder::MIGRATION)?;
         if version < SCHEMA_VERSION {
@@ -849,24 +872,29 @@ impl Database {
     // ---- Tags ----
 
     pub fn list_tags(&self) -> AppResult<Vec<TagDto>> {
-        let mut stmt = self
-            .connection
-            .prepare("SELECT id, name, color FROM tags ORDER BY sort_order ASC, created_at ASC")?;
+        let mut stmt = self.connection.prepare(
+            "SELECT id, name, color, parent_id FROM tags ORDER BY sort_order ASC, created_at ASC",
+        )?;
         let rows = stmt
             .query_map([], |r| {
                 Ok(TagDto {
                     id: r.get(0)?,
                     name: r.get(1)?,
                     color: r.get(2)?,
+                    parent_id: r.get(3)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 
-    pub fn create_tag(&mut self, name: &str, color: &str) -> AppResult<TagDto> {
+    pub fn create_tag(
+        &mut self,
+        name: &str,
+        color: &str,
+        parent_id: Option<&str>,
+    ) -> AppResult<TagDto> {
         let clean_name = validate_tag_name(name)?;
-        let parsed_color = TagColor::parse(color)?;
         let exists: bool = self
             .connection
             .query_row(
@@ -879,6 +907,28 @@ impl Database {
         if exists {
             return Err(AppError::Domain(format!("标签「{clean_name}」已存在")));
         }
+
+        let clean_parent = parent_id.map(str::trim).unwrap_or("");
+        let resolved_color = if !clean_parent.is_empty() {
+            let parent_row: Option<(String, String)> = self
+                .connection
+                .query_row(
+                    "SELECT parent_id, color FROM tags WHERE id = ?1",
+                    [clean_parent],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((parent_parent_id, parent_color)) = parent_row else {
+                return Err(AppError::NotFound("找不到指定的父标签".into()));
+            };
+            if !parent_parent_id.is_empty() {
+                return Err(AppError::Domain("二级标签下不能再创建子标签".into()));
+            }
+            parent_color
+        } else {
+            TagColor::parse(color)?.as_str().to_string()
+        };
+
         let next_order: i64 = self.connection.query_row(
             "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM tags",
             [],
@@ -886,27 +936,34 @@ impl Database {
         )?;
         let id = format!("tg-{}", Uuid::new_v4());
         self.connection.execute(
-            "INSERT INTO tags (id, name, color, sort_order, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, clean_name, parsed_color.as_str(), next_order, now_rfc3339()],
+            "INSERT INTO tags (id, name, color, sort_order, created_at, parent_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, clean_name, resolved_color, next_order, now_rfc3339(), clean_parent],
         )?;
         Ok(TagDto {
             id,
             name: clean_name,
-            color: parsed_color.as_str().to_string(),
+            color: resolved_color,
+            parent_id: clean_parent.to_string(),
         })
     }
 
-    pub fn update_tag(&mut self, tag_id: &str, name: &str, color: &str) -> AppResult<TagDto> {
+    pub fn update_tag(
+        &mut self,
+        tag_id: &str,
+        name: &str,
+        color: &str,
+        parent_id: Option<&str>,
+    ) -> AppResult<TagDto> {
         let clean_name = validate_tag_name(name)?;
-        let parsed_color = TagColor::parse(color)?;
-        let found: bool = self
+        let existing_parent: Option<String> = self
             .connection
-            .query_row("SELECT 1 FROM tags WHERE id = ?1", [tag_id], |_| Ok(true))
-            .optional()?
-            .unwrap_or(false);
-        if !found {
+            .query_row("SELECT parent_id FROM tags WHERE id = ?1", [tag_id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let Some(existing_parent_id) = existing_parent else {
             return Err(AppError::NotFound("找不到指定标签".into()));
-        }
+        };
         let conflict: bool = self
             .connection
             .query_row(
@@ -919,36 +976,135 @@ impl Database {
         if conflict {
             return Err(AppError::Domain(format!("标签「{clean_name}」已存在")));
         }
-        self.connection.execute(
-            "UPDATE tags SET name = ?1, color = ?2 WHERE id = ?3",
-            params![clean_name, parsed_color.as_str(), tag_id],
+
+        let final_parent_id = match parent_id {
+            Some(raw) => raw.trim().to_string(),
+            None => existing_parent_id,
+        };
+
+        if final_parent_id == tag_id {
+            return Err(AppError::Domain("标签不能将自身设为父标签".into()));
+        }
+
+        let resolved_color = if !final_parent_id.is_empty() {
+            let has_children: bool = self.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tags WHERE parent_id = ?1)",
+                [tag_id],
+                |r| r.get(0),
+            )?;
+            if has_children {
+                return Err(AppError::Domain(
+                    "该标签下已有二级标签，无法转为二级标签".into(),
+                ));
+            }
+            let parent_row: Option<(String, String)> = self
+                .connection
+                .query_row(
+                    "SELECT parent_id, color FROM tags WHERE id = ?1",
+                    [&final_parent_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((parent_parent_id, parent_color)) = parent_row else {
+                return Err(AppError::NotFound("找不到指定的父标签".into()));
+            };
+            if !parent_parent_id.is_empty() {
+                return Err(AppError::Domain("不能将标签移动到二级标签下".into()));
+            }
+            parent_color
+        } else {
+            TagColor::parse(color)?.as_str().to_string()
+        };
+
+        let tx = self.connection.transaction()?;
+        tx.execute(
+            "UPDATE tags SET name = ?1, color = ?2, parent_id = ?3 WHERE id = ?4",
+            params![clean_name, resolved_color, final_parent_id, tag_id],
         )?;
+        if final_parent_id.is_empty() {
+            tx.execute(
+                "UPDATE tags SET color = ?1 WHERE parent_id = ?2",
+                params![resolved_color, tag_id],
+            )?;
+        }
+        tx.commit()?;
         Ok(TagDto {
             id: tag_id.to_string(),
             name: clean_name,
-            color: parsed_color.as_str().to_string(),
+            color: resolved_color,
+            parent_id: final_parent_id,
         })
     }
 
     pub fn delete_tag(&mut self, tag_id: &str) -> AppResult<()> {
-        let count: i64 = self
-            .connection
-            .query_row("SELECT COUNT(*) FROM tags", [], |r| r.get(0))?;
-        if count <= 1 {
-            return Err(AppError::Domain("至少保留 1 个任务标签".into()));
-        }
         let tx = self.connection.transaction()?;
-        let deleted = tx.execute("DELETE FROM tags WHERE id = ?1", [tag_id])?;
-        if deleted == 0 {
+        let parent_id: Option<String> = tx
+            .query_row("SELECT parent_id FROM tags WHERE id = ?1", [tag_id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let Some(parent_id) = parent_id else {
             return Err(AppError::NotFound("找不到指定标签".into()));
+        };
+
+        let total_count: i64 =
+            tx.query_row("SELECT COUNT(*) FROM tags", [], |r| r.get(0))?;
+
+        if !parent_id.is_empty() {
+            if total_count <= 1 {
+                return Err(AppError::Domain("至少保留 1 个任务标签".into()));
+            }
+            let parent_exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tags WHERE id = ?1)",
+                [&parent_id],
+                |r| r.get(0),
+            )?;
+            let fallback_tag_id = if parent_exists {
+                parent_id.as_str()
+            } else {
+                ""
+            };
+            tx.execute("DELETE FROM tags WHERE id = ?1", [tag_id])?;
+            tx.execute(
+                "UPDATE tasks SET tag_id = ?1 WHERE tag_id = ?2",
+                params![fallback_tag_id, tag_id],
+            )?;
+            tx.execute(
+                "UPDATE drafts SET tag_id = ?1 WHERE tag_id = ?2",
+                params![fallback_tag_id, tag_id],
+            )?;
+            tx.execute(
+                "UPDATE notes SET tag_id = ?1 WHERE tag_id = ?2",
+                params![fallback_tag_id, tag_id],
+            )?;
+            tx.execute(
+                "UPDATE recurring_rules SET tag_id = ?1 WHERE tag_id = ?2",
+                params![fallback_tag_id, tag_id],
+            )?;
+        } else {
+            let child_ids: Vec<String> = {
+                let mut stmt = tx.prepare("SELECT id FROM tags WHERE parent_id = ?1")?;
+                let rows = stmt
+                    .query_map([tag_id], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                rows
+            };
+            let remove_count = 1 + child_ids.len() as i64;
+            if total_count <= remove_count {
+                return Err(AppError::Domain("至少保留 1 个任务标签".into()));
+            }
+            tx.execute("DELETE FROM tags WHERE parent_id = ?1", [tag_id])?;
+            tx.execute("DELETE FROM tags WHERE id = ?1", [tag_id])?;
+            for removed_id in std::iter::once(tag_id).chain(child_ids.iter().map(String::as_str)) {
+                tx.execute("UPDATE tasks SET tag_id = '' WHERE tag_id = ?1", [removed_id])?;
+                tx.execute("UPDATE drafts SET tag_id = '' WHERE tag_id = ?1", [removed_id])?;
+                tx.execute("UPDATE notes SET tag_id = '' WHERE tag_id = ?1", [removed_id])?;
+                tx.execute(
+                    "UPDATE recurring_rules SET tag_id = '' WHERE tag_id = ?1",
+                    [removed_id],
+                )?;
+            }
         }
-        tx.execute("UPDATE tasks SET tag_id = '' WHERE tag_id = ?1", [tag_id])?;
-        tx.execute("UPDATE drafts SET tag_id = '' WHERE tag_id = ?1", [tag_id])?;
-        tx.execute("UPDATE notes SET tag_id = '' WHERE tag_id = ?1", [tag_id])?;
-        tx.execute(
-            "UPDATE recurring_rules SET tag_id = '' WHERE tag_id = ?1",
-            [tag_id],
-        )?;
         tx.commit()?;
         Ok(())
     }
@@ -2809,8 +2965,9 @@ mod tests {
     #[test]
     fn tag_crud_and_cascade_clear() {
         let mut db = Database::in_memory().unwrap();
-        let tg = db.create_tag("#副业", "emerald").unwrap();
+        let tg = db.create_tag("#副业", "emerald", None).unwrap();
         assert_eq!(tg.name, "副业");
+        assert_eq!(tg.parent_id, "");
         let mut inp = sample_task_input("副业任务", "pool");
         inp.tag_id = tg.id.clone();
         let task = db.create_task(inp, None).unwrap();
@@ -2830,15 +2987,15 @@ mod tests {
         assert_eq!(draft.tag_id, tg.id);
 
         // Rename and recolor keep the same tag id so tasks/drafts automatically reflect changes
-        let updated = db.update_tag(&tg.id, "#独立开发", "indigo").unwrap();
+        let updated = db.update_tag(&tg.id, "#独立开发", "indigo", None).unwrap();
         assert_eq!((updated.id.as_str(), updated.name.as_str(), updated.color.as_str()), (tg.id.as_str(), "独立开发", "indigo"));
         // Color-only change with same name is allowed
-        let recolored = db.update_tag(&tg.id, "独立开发", "rose").unwrap();
+        let recolored = db.update_tag(&tg.id, "独立开发", "rose", None).unwrap();
         assert_eq!((recolored.name.as_str(), recolored.color.as_str()), ("独立开发", "rose"));
         // Duplicate against another existing tag is rejected
-        let other = db.create_tag("复盘", "amber").unwrap();
-        assert!(db.update_tag(&tg.id, "复盘", "blue").is_err());
-        assert!(db.update_tag("tg-nonexistent", "任意", "blue").is_err());
+        let other = db.create_tag("复盘", "amber", None).unwrap();
+        assert!(db.update_tag(&tg.id, "复盘", "blue", None).is_err());
+        assert!(db.update_tag("tg-nonexistent", "任意", "blue", None).is_err());
         db.delete_tag(&other.id).unwrap();
 
         db.delete_tag(&tg.id).unwrap();
@@ -2853,6 +3010,176 @@ mod tests {
             db.delete_tag(&t.id).unwrap();
         }
         assert!(db.delete_tag(&remaining[0].id).is_err());
+    }
+
+    #[test]
+    fn secondary_tags_inherit_color_enforce_uniqueness_and_delete_rules() {
+        let mut db = Database::in_memory().unwrap();
+        // Secondary tag adopts parent color even if another color is supplied
+        let sub_a = db.create_tag("项目A", "rose", Some("work")).unwrap();
+        assert_eq!((sub_a.name.as_str(), sub_a.color.as_str(), sub_a.parent_id.as_str()), ("项目A", "blue", "work"));
+        let sub_b = db.create_tag("项目B", "amber", Some("work")).unwrap();
+        assert_eq!(sub_b.color, "blue");
+
+        // Global case-insensitive uniqueness across levels
+        assert!(db.create_tag("项目a", "emerald", Some("study")).is_err());
+        assert!(db.create_tag("工作", "emerald", Some("study")).is_err());
+        // Strict 2-level limit: cannot nest under secondary tag
+        assert!(db.create_tag("子子任务", "blue", Some(&sub_a.id)).is_err());
+        // Parent with children cannot be converted into a secondary tag
+        assert!(db.update_tag("work", "工作", "blue", Some("study")).is_err());
+
+        // Recoloring parent automatically syncs all child tags' colors
+        let updated_work = db.update_tag("work", "工作", "indigo", None).unwrap();
+        assert_eq!(updated_work.color, "indigo");
+        let tags = db.list_tags().unwrap();
+        assert_eq!(tags.iter().find(|t| t.id == sub_a.id).unwrap().color, "indigo");
+        assert_eq!(tags.iter().find(|t| t.id == sub_b.id).unwrap().color, "indigo");
+
+        // Moving child tag to another parent adopts the new parent's color
+        let moved_b = db.update_tag(&sub_b.id, "项目B", "rose", Some("study")).unwrap();
+        assert_eq!((moved_b.parent_id.as_str(), moved_b.color.as_str()), ("study", "emerald"));
+        // Moving back under work
+        let moved_back = db.update_tag(&sub_b.id, "项目B", "blue", Some("work")).unwrap();
+        assert_eq!((moved_back.parent_id.as_str(), moved_back.color.as_str()), ("work", "indigo"));
+
+        // Attach task, draft, note, recurring rule to sub_a and sub_b
+        let mut inp_a = sample_task_input("项目A任务", "pool");
+        inp_a.tag_id = sub_a.id.clone();
+        let task_a = db.create_task(inp_a, None).unwrap();
+        let draft_a = db.upsert_draft(DraftInput {
+            id: None,
+            title: "项目A草稿".into(),
+            note: "".into(),
+            mode: "pool".into(),
+            tag_id: sub_a.id.clone(),
+            priority: "".into(),
+            duration: 30,
+            start_min: 600,
+            date_start: "2026-10-01".into(),
+            date_end: "2026-10-01".into(),
+        }).unwrap();
+        let note_a = db.create_note(NoteInput {
+            title: "项目A纪要".into(),
+            content: "正文".into(),
+            tag_id: sub_a.id.clone(),
+            group_id: "".into(),
+            pinned: false,
+            linked_date: "".into(),
+        }).unwrap();
+        let rule_a = db.create_recurring_rule(RecurringRuleInput {
+            title: "项目A站会".into(),
+            note: "".into(),
+            tag_id: sub_a.id.clone(),
+            priority: "".into(),
+            frequency: "daily".into(),
+            interval: 1,
+            weekdays: vec![],
+            month_day: None,
+            mode: "flex".into(),
+            start_min: None,
+            duration: 30,
+            starts_on: "2026-10-01".into(),
+            ends_on: None,
+            active: true,
+            subtasks: vec![],
+        }).unwrap();
+
+        // Deleting a secondary tag falls back all linked records to its parent tag
+        db.delete_tag(&sub_a.id).unwrap();
+        assert_eq!(db.get_task(&task_a.id).unwrap().tag_id, "work");
+        assert_eq!(db.list_drafts().unwrap().iter().find(|d| d.id == draft_a.id).unwrap().tag_id, "work");
+        assert_eq!(db.get_note(&note_a.id).unwrap().tag_id, "work");
+        assert_eq!(db.list_recurring_rules().unwrap().iter().find(|r| r.id == rule_a.id).unwrap().tag_id, "work");
+
+        // Attach a task to sub_b and delete parent "work" (Plan B: cascade delete children & clear tags)
+        let mut inp_b = sample_task_input("项目B任务", "pool");
+        inp_b.tag_id = sub_b.id.clone();
+        let task_b = db.create_task(inp_b, None).unwrap();
+
+        db.delete_tag("work").unwrap();
+        let remaining_tags = db.list_tags().unwrap();
+        assert!(remaining_tags.iter().all(|t| t.id != "work" && t.id != sub_b.id));
+        assert_eq!(db.get_task(&task_a.id).unwrap().tag_id, "");
+        assert_eq!(db.get_task(&task_b.id).unwrap().tag_id, "");
+        assert_eq!(db.list_drafts().unwrap().iter().find(|d| d.id == draft_a.id).unwrap().tag_id, "");
+        assert_eq!(db.get_note(&note_a.id).unwrap().tag_id, "");
+        assert_eq!(db.list_recurring_rules().unwrap().iter().find(|r| r.id == rule_a.id).unwrap().tag_id, "");
+
+        // Deleting the last top-level tag that still has children must be rejected (0 tags would remain)
+        for t in remaining_tags.iter().skip(1) {
+            db.delete_tag(&t.id).unwrap();
+        }
+        let last_parent = &remaining_tags[0];
+        let _last_child = db.create_tag("仅存子标签", "blue", Some(&last_parent.id)).unwrap();
+        assert!(db.delete_tag(&last_parent.id).is_err());
+    }
+
+    #[test]
+    fn v10_database_migrates_to_v11_tag_hierarchy() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("v10.sqlite3");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                r#"
+                PRAGMA user_version = 10;
+                CREATE TABLE tags (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE,
+                    color TEXT NOT NULL,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                INSERT INTO tags (id, name, color, sort_order, created_at)
+                VALUES ('work', '工作', 'blue', 0, '2026-01-01T00:00:00+08:00');
+                CREATE TABLE tasks (
+                    id TEXT PRIMARY KEY, title TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+                    mode TEXT NOT NULL, tag_id TEXT NOT NULL DEFAULT '', priority TEXT NOT NULL DEFAULT '',
+                    done INTEGER NOT NULL DEFAULT 0, date TEXT NOT NULL, start_min INTEGER NOT NULL DEFAULT 1020,
+                    duration INTEGER NOT NULL DEFAULT 60, date_start TEXT NOT NULL, date_end TEXT NOT NULL,
+                    deleted_at TEXT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, cancelled_at TEXT NULL
+                );
+                CREATE TABLE task_subtasks (
+                    id TEXT PRIMARY KEY, task_id TEXT NOT NULL, text TEXT NOT NULL,
+                    done INTEGER NOT NULL DEFAULT 0, sort_order INTEGER NOT NULL DEFAULT 0,
+                    completed_at TEXT NULL, scheduled_date TEXT NULL, scheduled_start_min INTEGER NULL,
+                    scheduled_duration INTEGER NULL, auto_completed_by_parent INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE drafts (
+                    id TEXT PRIMARY KEY, title TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+                    mode TEXT NOT NULL DEFAULT 'pool', tag_id TEXT NOT NULL DEFAULT '',
+                    priority TEXT NOT NULL DEFAULT 'P2', duration INTEGER NOT NULL DEFAULT 60,
+                    start_min INTEGER NOT NULL DEFAULT 1020, date_start TEXT NOT NULL, date_end TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE recurring_rules (
+                    id TEXT PRIMARY KEY, title TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+                    tag_id TEXT NOT NULL DEFAULT '', priority TEXT NOT NULL DEFAULT '',
+                    frequency TEXT NOT NULL, weekdays_json TEXT NOT NULL DEFAULT '[]', month_day INTEGER NULL,
+                    mode TEXT NOT NULL DEFAULT 'timeline', start_min INTEGER NULL, duration INTEGER NOT NULL DEFAULT 60,
+                    starts_on TEXT NOT NULL, ends_on TEXT NULL, active INTEGER NOT NULL DEFAULT 1,
+                    archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    interval_count INTEGER NOT NULL DEFAULT 1, subtasks_json TEXT NOT NULL DEFAULT '[]'
+                );
+                CREATE TABLE recurring_occurrences (
+                    id TEXT PRIMARY KEY, rule_id TEXT NOT NULL, occurrence_date TEXT NOT NULL, record_json TEXT NOT NULL
+                );
+                CREATE TABLE ui_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE note_groups (id TEXT PRIMARY KEY, name TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                CREATE TABLE notes (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', content TEXT NOT NULL DEFAULT '', tag_id TEXT NOT NULL DEFAULT '', group_id TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, linked_date TEXT NOT NULL DEFAULT '', deleted_at TEXT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                CREATE TABLE pomodoro_sessions (id TEXT PRIMARY KEY, date TEXT NOT NULL, phase TEXT NOT NULL, task_id TEXT NULL, subtask_id TEXT NULL, task_title_snapshot TEXT NULL, planned_minutes INTEGER NOT NULL, actual_seconds INTEGER NOT NULL, started_at TEXT NOT NULL, ended_at TEXT NOT NULL, completed INTEGER NOT NULL DEFAULT 1);
+                "#,
+            )
+            .unwrap();
+            conn.execute_batch(holiday_calendar::MIGRATION).unwrap();
+        }
+        let mut db = Database::open(&db_path).unwrap();
+        let tags = db.list_tags().unwrap();
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].parent_id, "");
+        let sub = db.create_tag("后端重构", "rose", Some("work")).unwrap();
+        assert_eq!((sub.parent_id.as_str(), sub.color.as_str()), ("work", "blue"));
     }
 
     #[test]

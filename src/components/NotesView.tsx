@@ -539,18 +539,37 @@ export function NotesView({
       const currentGroupId = draft?.noteId === noteId ? draft.groupId : (currentNote.groupId ?? "");
       if (currentGroupId === targetGroupId) return;
 
-      if (draft?.noteId === noteId && !(await flushPendingSave())) return;
+      if (!(await flushPendingSave())) return;
       const moved = await onMoveNoteToGroup(noteId, targetGroupId);
       if (moved) {
-        setDraft((prev) => (prev && prev.noteId === noteId ? { ...prev, groupId: moved.groupId } : prev));
-        if (pendingDraftRef.current?.noteId === noteId) {
-          pendingDraftRef.current = { ...pendingDraftRef.current, groupId: moved.groupId };
+        const nextFilter = moved.groupId ? moved.groupId : "__ungrouped__";
+        const targetLabel = moved.groupId ? (groupMap.get(moved.groupId)?.name ?? "分组") : "未分组";
+        const q = search.trim().toLowerCase();
+        if (q) {
+          const hay = `${moved.title}\n${moved.content}\n${targetLabel}`.toLowerCase();
+          if (!hay.includes(q)) setSearch("");
         }
-        const targetLabel = targetGroupId ? (groupMap.get(targetGroupId)?.name ?? "分组") : "未分组";
+        setGroupFilter(nextFilter);
+        setSelectedNoteId(moved.id);
+        setDraft(toDraft(moved));
+        if (pendingDraftRef.current?.noteId === moved.id) {
+          pendingDraftRef.current = null;
+        }
+        setSaveState("saved");
+        setOutlineOpen(false);
+        setMoreOpen(false);
+        setMoveMenuNote(null);
+        window.requestAnimationFrame(() => {
+          const cards = listRef.current?.querySelectorAll<HTMLElement>("[data-note-id]");
+          const targetCard = cards ? Array.from(cards).find((el) => el.dataset.noteId === moved.id) : null;
+          (targetCard ?? listRef.current?.querySelector<HTMLElement>(".dw-note-card.is-selected"))?.scrollIntoView({
+            block: "nearest",
+          });
+        });
         onNotify(`已移至「${targetLabel}」`);
       }
     },
-    [draft, flushPendingSave, onMoveNoteToGroup, groupMap, onNotify],
+    [draft, search, flushPendingSave, onMoveNoteToGroup, groupMap, onNotify],
   );
 
   const handleCreateGroupSubmit = useCallback(async () => {
@@ -957,6 +976,7 @@ export function NotesView({
     return (
       <div
         key={note.id}
+        data-note-id={note.id}
         role="button"
         tabIndex={0}
         className={`dw-note-card${isSelected ? " is-selected" : ""}${isBeingDragged ? " is-dragging" : ""}`}
@@ -1048,7 +1068,7 @@ export function NotesView({
       {/* Pane 1: Independent Note Groups (Single-level Notebooks) */}
       <aside className="dw-notes-groups-rail" aria-label="便签分组">
         <div className="dw-notes-groups-head">
-          <span className="dw-notes-groups-heading">便签</span>
+          <h2 className="dw-notes-groups-heading dw-module-title">便签</h2>
         </div>
 
         <div className="dw-notes-groups-scroll win-scroll">
@@ -1270,12 +1290,11 @@ export function NotesView({
             </div>
             <button
               type="button"
-              className="dw-btn-primary"
-              style={{ height: 28, padding: "0 10px", fontSize: 12 }}
+              className="dw-btn-primary dw-btn-sm"
               disabled={creating}
               onClick={() => void handleCreate()}
             >
-              ＋ 新建
+              + 新建
             </button>
           </div>
 
@@ -1328,8 +1347,7 @@ export function NotesView({
                   {search.trim() && effectiveGroupFilter !== "all" && (
                     <button
                       type="button"
-                      className="dw-btn-ghost"
-                      style={{ height: 26, padding: "0 10px", fontSize: 12 }}
+                      className="dw-btn-ghost dw-btn-sm"
                       onClick={() => setGroupFilter("all")}
                     >
                       在全部便签中搜索
@@ -1337,8 +1355,7 @@ export function NotesView({
                   )}
                   <button
                     type="button"
-                    className="dw-btn-ghost"
-                    style={{ height: 26, padding: "0 10px", fontSize: 12 }}
+                    className="dw-btn-ghost dw-btn-sm"
                     onClick={() => {
                       setSearch("");
                       setGroupFilter("all");
@@ -1396,7 +1413,6 @@ export function NotesView({
             <button
               type="button"
               className="dw-btn-primary"
-              style={{ height: 32, padding: "0 16px" }}
               disabled={creating}
               onClick={() => void handleCreate()}
             >
@@ -1483,8 +1499,7 @@ export function NotesView({
 
                 <button
                   type="button"
-                  className="dw-btn-ghost"
-                  style={{ height: 28, padding: "0 10px", fontSize: 12 }}
+                  className="dw-notes-icon-action"
                   onClick={async () => {
                     await flushPendingSave();
                     onConvertToTask({
@@ -1548,7 +1563,12 @@ export function NotesView({
                     value={groupMap.has(draft.groupId) ? draft.groupId : ""}
                     groupCounts={groupCounts}
                     ungroupedCount={ungroupedCount}
-                    onChange={(groupId) => scheduleDraftSave({ ...draft, groupId }, true)}
+                    onChange={(groupId) => {
+                      scheduleDraftSave({ ...draft, groupId }, true);
+                      if (effectiveGroupFilter !== "all") {
+                        setGroupFilter(groupId || "__ungrouped__");
+                      }
+                    }}
                     onCreateGroup={onCreateNoteGroup}
                   />
 
@@ -1558,6 +1578,7 @@ export function NotesView({
                     <FluentDatePicker
                       ariaLabel="关联日期"
                       showTodayLabel
+                      todayDate={todayDate}
                       value={draft.linkedDate}
                       placeholder="关联日期"
                       clearable
@@ -1802,7 +1823,7 @@ export function NotesView({
           <p id="dw-note-delete-desc" style={{ margin: 0, overflowWrap: "anywhere" }}>
             将「{deleteTargetNote ? getNoteDisplayTitle(deleteTargetNote) : ""}」移入回收站？30 天内可在回收站恢复。
           </p>
-          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
+          <div className="dw-modal-footer">
             <button
               type="button"
               className="dw-btn-ghost"
@@ -1847,7 +1868,7 @@ export function NotesView({
             删除分组「{deleteTargetGroup?.name ?? ""}」？该分组中的{" "}
             {deleteTargetGroup ? (groupCounts.get(deleteTargetGroup.id) ?? 0) : 0} 条便签将保留并自动移至「未分组」。
           </p>
-          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
+          <div className="dw-modal-footer">
             <button
               type="button"
               className="dw-btn-ghost"

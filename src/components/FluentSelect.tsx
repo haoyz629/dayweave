@@ -4,8 +4,10 @@ import { createPortal } from "react-dom";
 export interface FluentSelectOption<T extends string | number = string> {
   value: T;
   label: string;
+  title?: string;
   dotColor?: string;
   badge?: string | number;
+  depth?: 0 | 1;
 }
 
 interface FluentSelectProps<T extends string | number = string> {
@@ -144,7 +146,7 @@ export function FluentSelect<T extends string | number = string>({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listboxId : undefined}
-        title={selected ? selected.label : placeholder}
+        title={selected ? (selected.title ?? selected.label) : placeholder}
         disabled={disabled}
         style={style}
         onClick={() => setOpen((v) => !v)}
@@ -189,7 +191,7 @@ export function FluentSelect<T extends string | number = string>({
                   type="button"
                   role="option"
                   aria-selected={isSelected}
-                  title={opt.label}
+                  title={opt.title ?? opt.label}
                   onMouseEnter={() => setHighlightIndex(idx)}
                   onClick={() => {
                     onChange(opt.value);
@@ -198,9 +200,10 @@ export function FluentSelect<T extends string | number = string>({
                   }}
                   className={`dw-fselect-option${isSelected ? " is-selected" : ""}${
                     isHighlighted ? " is-highlighted" : ""
-                  }`}
+                  }${opt.depth === 1 ? " is-nested" : ""}`}
                 >
                   <span className="dw-fselect-opt-main">
+                    {opt.depth === 1 && <span className="dw-fselect-branch" aria-hidden="true" />}
                     {opt.dotColor && (
                       <span className="dw-fselect-dot" style={{ background: opt.dotColor }} />
                     )}

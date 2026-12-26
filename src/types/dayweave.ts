@@ -27,7 +27,7 @@ export interface PomodoroSettings {
 export interface PomodoroWindowState {
   visible: boolean;
   mini: boolean;
-  dockedEdge?: "left" | "right" | "top" | null;
+  dockedEdge?: "left" | "right" | "top" | "bottom" | null;
   dockCollapsed?: boolean;
   dockSlim?: boolean;
   alwaysOnTop: boolean;

@@ -1520,6 +1520,161 @@ fn export_text_to_downloads(
     Ok(target_path.to_string_lossy().to_string())
 }
 
+const MAIN_WINDOW_DEFAULT_WIDTH: f64 = 1280.0;
+const MAIN_WINDOW_DEFAULT_HEIGHT: f64 = 800.0;
+const MAIN_WINDOW_MIN_WIDTH: f64 = 960.0;
+const MAIN_WINDOW_MIN_HEIGHT: f64 = 640.0;
+
+/// Compute a work-area-safe physical `(x, y, w, h)` and effective logical `(min_w, min_h)` so the
+/// main window never overflows smaller or higher-DPI displays (e.g. 1920x1080 @ 150%/175%).
+fn fit_main_window_to_work_area(
+    desired_w_log: f64,
+    desired_h_log: f64,
+    min_w_log: f64,
+    min_h_log: f64,
+    scale: f64,
+    work_rect: (i32, i32, i32, i32),
+) -> ((i32, i32, i32, i32), (f64, f64)) {
+    let s = scale.max(0.5);
+    let work_w = (work_rect.2 - work_rect.0).max(1);
+    let work_h = (work_rect.3 - work_rect.1).max(1);
+    let work_w_log = work_w as f64 / s;
+    let work_h_log = work_h as f64 / s;
+
+    let fit_w_log = if desired_w_log > work_w_log {
+        (work_w_log - 24.0).max(work_w_log * 0.92).min(work_w_log)
+    } else {
+        desired_w_log
+    };
+    let fit_h_log = if desired_h_log > work_h_log {
+        (work_h_log - 24.0).max(work_h_log * 0.92).min(work_h_log)
+    } else {
+        desired_h_log
+    };
+    let eff_min_w = min_w_log.min(fit_w_log).max(320.0_f64.min(work_w_log));
+    let eff_min_h = min_h_log.min(fit_h_log).max(240.0_f64.min(work_h_log));
+
+    let w_phys = (fit_w_log * s).round().clamp(1.0, work_w as f64) as i32;
+    let h_phys = (fit_h_log * s).round().clamp(1.0, work_h as f64) as i32;
+    let x = work_rect.0 + ((work_w - w_phys).max(0)) / 2;
+    let y = work_rect.1 + ((work_h - h_phys).max(0)) / 2;
+    ((x, y, w_phys, h_phys), (eff_min_w, eff_min_h))
+}
+
+fn main_window_work_and_scale(win: &tauri::WebviewWindow) -> Option<((i32, i32, i32, i32), f64)> {
+    if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
+        let cx = pos.x + (size.width as i32) / 2;
+        let cy = pos.y + (size.height as i32) / 2;
+        #[cfg(windows)]
+        {
+            let work = floating_window::win_monitor_work_rect(cx, cy);
+            let scale = floating_window::win_monitor_scale_factor(win, cx, cy);
+            return Some((work, scale));
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (cx, cy);
+        }
+    }
+    let monitor = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| win.primary_monitor().ok().flatten())?;
+    let work = monitor.work_area();
+    let work_rect = (
+        work.position.x,
+        work.position.y,
+        work.position.x + work.size.width as i32,
+        work.position.y + work.size.height as i32,
+    );
+    let scale = monitor.scale_factor().max(0.5);
+    Some((work_rect, scale))
+}
+
+fn fit_main_window_on_startup(win: &tauri::WebviewWindow) {
+    let Some((work_rect, scale)) = main_window_work_and_scale(win) else {
+        return;
+    };
+    let ((x, y, w_phys, h_phys), (min_w, min_h)) = fit_main_window_to_work_area(
+        MAIN_WINDOW_DEFAULT_WIDTH,
+        MAIN_WINDOW_DEFAULT_HEIGHT,
+        MAIN_WINDOW_MIN_WIDTH,
+        MAIN_WINDOW_MIN_HEIGHT,
+        scale,
+        work_rect,
+    );
+    let _ = win.set_min_size(Some(tauri::LogicalSize::new(min_w, min_h)));
+    let default_w_phys = (MAIN_WINDOW_DEFAULT_WIDTH * scale).round() as i32;
+    let default_h_phys = (MAIN_WINDOW_DEFAULT_HEIGHT * scale).round() as i32;
+    if w_phys < default_w_phys - 1 || h_phys < default_h_phys - 1 {
+        let _ = floating_window::win_set_rect_sync(win, x, y, w_phys, h_phys);
+    }
+}
+
+fn clamp_main_window_after_dpi_change(app: &AppHandle, new_scale: f64) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let scale = new_scale.max(0.5);
+    if let Some((work_rect, _)) = main_window_work_and_scale(&win) {
+        let (_, (min_w, min_h)) = fit_main_window_to_work_area(
+            MAIN_WINDOW_DEFAULT_WIDTH,
+            MAIN_WINDOW_DEFAULT_HEIGHT,
+            MAIN_WINDOW_MIN_WIDTH,
+            MAIN_WINDOW_MIN_HEIGHT,
+            scale,
+            work_rect,
+        );
+        let _ = win.set_min_size(Some(tauri::LogicalSize::new(min_w, min_h)));
+    }
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // Wait for an active native title-bar drag to finish before clamping an oversized window.
+        for _ in 0..25 {
+            if !floating_window::win_is_primary_mouse_button_down() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(120));
+        }
+        thread::sleep(Duration::from_millis(120));
+        let Some(win) = app_clone.get_webview_window("main") else {
+            return;
+        };
+        if win.is_maximized().unwrap_or(false) || !win.is_visible().unwrap_or(false) {
+            return;
+        }
+        let (Ok(pos), Ok(size), Some((work_rect, cur_scale))) = (
+            win.outer_position(),
+            win.outer_size(),
+            main_window_work_and_scale(&win),
+        ) else {
+            return;
+        };
+        let work_w = (work_rect.2 - work_rect.0).max(1);
+        let work_h = (work_rect.3 - work_rect.1).max(1);
+        let cur_w = size.width as i32;
+        let cur_h = size.height as i32;
+        if cur_w <= work_w && cur_h <= work_h {
+            return;
+        }
+        let ((_, _, fit_w, fit_h), (min_w, min_h)) = fit_main_window_to_work_area(
+            cur_w as f64 / cur_scale,
+            cur_h as f64 / cur_scale,
+            MAIN_WINDOW_MIN_WIDTH,
+            MAIN_WINDOW_MIN_HEIGHT,
+            cur_scale,
+            work_rect,
+        );
+        let _ = win.set_min_size(Some(tauri::LogicalSize::new(min_w, min_h)));
+        let next_w = cur_w.min(fit_w);
+        let next_h = cur_h.min(fit_h);
+        let next_x = pos.x.clamp(work_rect.0, (work_rect.2 - next_w).max(work_rect.0));
+        let next_y = pos.y.clamp(work_rect.1, (work_rect.3 - next_h).max(work_rect.1));
+        let _ = floating_window::win_set_rect_sync(&win, next_x, next_y, next_w, next_h);
+    });
+}
+
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(single_instance_plugin())
@@ -1549,12 +1704,13 @@ pub fn run() {
             application.manage(pomodoro_window::PomodoroWindowRuntime::new());
             application.manage(app_update::AppUpdateState::default());
             legacy::migrate_local_storage(&application.path().app_local_data_dir()?)?;
-            tauri::WebviewWindowBuilder::from_config(
+            let main_win = tauri::WebviewWindowBuilder::from_config(
                 application,
                 &application.config().app.windows[0],
             )?
             .initialization_script(DISABLE_CONTEXT_MENU_SCRIPT)
             .build()?;
+            fit_main_window_on_startup(&main_win);
             setup_tray(application)?;
             let app_handle = application.handle().clone();
             if let Ok(backend) = mcp::McpBackend::from_app(&app_handle) {
@@ -1611,26 +1767,32 @@ pub fn run() {
                 }
                 return;
             }
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let close_to_tray = if let Some(state) = window.app_handle().try_state::<AppState>() {
-                    match state.database.lock() {
-                        Ok(database) => database
-                            .get_ui_setting("ui.desktop.close_to_tray")
-                            .ok()
-                            .flatten()
-                            .map(|value| value != "false")
-                            .unwrap_or(true),
-                        Err(_) => true,
-                    }
-                } else {
-                    true
-                };
-                if close_to_tray {
-                    api.prevent_close();
-                    let _ = window.hide();
-                } else {
-                    window.app_handle().exit(0);
+            match event {
+                WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                    clamp_main_window_after_dpi_change(window.app_handle(), *scale_factor);
                 }
+                WindowEvent::CloseRequested { api, .. } => {
+                    let close_to_tray = if let Some(state) = window.app_handle().try_state::<AppState>() {
+                        match state.database.lock() {
+                            Ok(database) => database
+                                .get_ui_setting("ui.desktop.close_to_tray")
+                                .ok()
+                                .flatten()
+                                .map(|value| value != "false")
+                                .unwrap_or(true),
+                            Err(_) => true,
+                        }
+                    } else {
+                        true
+                    };
+                    if close_to_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    } else {
+                        window.app_handle().exit(0);
+                    }
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -1934,5 +2096,60 @@ mod export_text_tests {
         );
 
         assert!(resolve_reveal_target("   ").is_err());
+    }
+}
+
+#[cfg(test)]
+mod main_window_fit_tests {
+    use super::{
+        fit_main_window_to_work_area, MAIN_WINDOW_DEFAULT_HEIGHT, MAIN_WINDOW_DEFAULT_WIDTH,
+        MAIN_WINDOW_MIN_HEIGHT, MAIN_WINDOW_MIN_WIDTH,
+    };
+
+    #[test]
+    fn fit_main_window_preserves_default_size_on_standard_1080p() {
+        let ((x, y, w, h), (min_w, min_h)) = fit_main_window_to_work_area(
+            MAIN_WINDOW_DEFAULT_WIDTH,
+            MAIN_WINDOW_DEFAULT_HEIGHT,
+            MAIN_WINDOW_MIN_WIDTH,
+            MAIN_WINDOW_MIN_HEIGHT,
+            1.0,
+            (0, 0, 1920, 1032),
+        );
+        assert_eq!((w, h), (1280, 800));
+        assert_eq!((x, y), (320, 116));
+        assert_eq!((min_w, min_h), (960.0, 640.0));
+    }
+
+    #[test]
+    fn fit_main_window_clamps_height_on_1080p_150pct_and_relaxes_min_on_175pct() {
+        // 14" 1920x1080 @ 150%: logical work area is 1280x688 -> height shrinks below 1032px.
+        let ((x150, y150, w150, h150), (min_w150, min_h150)) = fit_main_window_to_work_area(
+            MAIN_WINDOW_DEFAULT_WIDTH,
+            MAIN_WINDOW_DEFAULT_HEIGHT,
+            MAIN_WINDOW_MIN_WIDTH,
+            MAIN_WINDOW_MIN_HEIGHT,
+            1.5,
+            (0, 0, 1920, 1032),
+        );
+        assert_eq!(w150, 1920);
+        assert!(h150 <= 1032 && h150 >= 950);
+        assert!(x150 >= 0 && y150 >= 0 && y150 + h150 <= 1032);
+        assert_eq!((min_w150, min_h150), (960.0, 640.0));
+
+        // 14" 1920x1080 @ 175%: logical work area is ~1097x576 -> shrinks both axes and lowers min_h.
+        let ((x175, y175, w175, h175), (min_w175, min_h175)) = fit_main_window_to_work_area(
+            MAIN_WINDOW_DEFAULT_WIDTH,
+            MAIN_WINDOW_DEFAULT_HEIGHT,
+            MAIN_WINDOW_MIN_WIDTH,
+            MAIN_WINDOW_MIN_HEIGHT,
+            1.75,
+            (-1920, 0, 0, 1008),
+        );
+        assert!(w175 <= 1920 && h175 <= 1008);
+        assert!(x175 >= -1920 && x175 + w175 <= 0);
+        assert!(y175 >= 0 && y175 + h175 <= 1008);
+        assert!(min_w175 <= 960.0);
+        assert!(min_h175 < 640.0 && min_h175 >= 240.0);
     }
 }

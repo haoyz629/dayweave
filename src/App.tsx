@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatPrimaryShortcut } from "./utils/platform";
 import { AllTasksView } from "./components/AllTasksView";
 import { CreateModal, type CreateTaskSeed } from "./components/CreateModal";
 import { DayTimeline } from "./components/DayTimeline";
@@ -53,6 +54,7 @@ import {
   listRecurringOccurrencesRange,
   onFloatingStateUpdated,
   onMainFocusRequest,
+  onOpenSettings,
   onPomodoroWindowState,
   onReminderActivated,
   onWorkspaceUpdated,
@@ -480,6 +482,7 @@ export default function App() {
     let stopWorkspace: (() => void) | undefined;
     let stopFloating: (() => void) | undefined;
     let stopFocus: (() => void) | undefined;
+    let stopSettings: (() => void) | undefined;
     let syncTimer: number | null = null;
 
     void getFloatingState()
@@ -539,12 +542,19 @@ export default function App() {
       stopFocus = unlisten;
     });
 
+    void onOpenSettings(() => {
+      requestInspectorLeaveRef.current({ kind: "switchModule", module: "settings" });
+    }).then((unlisten) => {
+      stopSettings = unlisten;
+    });
+
     return () => {
       if (syncTimer) window.clearTimeout(syncTimer);
       stopReminder?.();
       stopWorkspace?.();
       stopFloating?.();
       stopFocus?.();
+      stopSettings?.();
     };
   }, [refreshWorkspace, showToast, navigate, flashWovenTask]);
 
@@ -627,6 +637,8 @@ export default function App() {
     },
     [selectedTaskId, isInspectorDirty, applyInspectorLeave, navigate],
   );
+  const requestInspectorLeaveRef = useRef(requestInspectorLeave);
+  requestInspectorLeaveRef.current = requestInspectorLeave;
 
   // Global keyboard shortcuts (configurable New Task shortcut, Ctrl+Z undo, Escape)
   useEffect(() => {
@@ -3073,7 +3085,7 @@ export default function App() {
               }}
             >
               <span>撤销</span>
-              <kbd className="dw-kbd">Ctrl+Z</kbd>
+              <kbd className="dw-kbd">{formatPrimaryShortcut("Z")}</kbd>
             </button>
           )}
         </div>

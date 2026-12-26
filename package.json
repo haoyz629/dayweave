@@ -7,12 +7,14 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test:frontend": "node --experimental-strip-types --test src/utils/workbench.test.mjs src/utils/tags.test.mjs src/utils/quickCapture.test.mjs src/utils/weekAllDayLayout.test.mjs src/utils/weekOverlapLayout.test.mjs src/utils/floatingWeek.test.mjs src/utils/insightsBoard.test.mjs src/utils/workspaceViewState.test.mjs src/utils/settingsScrollSpy.test.mjs src/utils/overdueRollover.test.mjs src/utils/recurring.test.mjs src/utils/markdownNote.test.mjs src/utils/mermaidRenderer.test.mjs src/utils/subtaskSchedule.test.mjs src/calendar-data.test.mjs src/official-holiday-calendar.test.mjs src/logo-assets.test.mjs",
+    "test:frontend": "node --experimental-strip-types --test src/utils/platform.test.mjs src/utils/workbench.test.mjs src/utils/tags.test.mjs src/utils/quickCapture.test.mjs src/utils/weekAllDayLayout.test.mjs src/utils/weekOverlapLayout.test.mjs src/utils/floatingWeek.test.mjs src/utils/insightsBoard.test.mjs src/utils/workspaceViewState.test.mjs src/utils/settingsScrollSpy.test.mjs src/utils/overdueRollover.test.mjs src/utils/recurring.test.mjs src/utils/markdownNote.test.mjs src/utils/mermaidRenderer.test.mjs src/utils/subtaskSchedule.test.mjs src/calendar-data.test.mjs src/official-holiday-calendar.test.mjs src/logo-assets.test.mjs",
     "test:interactions": "node scripts/test-interactions.cjs core && node scripts/test-interactions.cjs calendar && node scripts/test-interactions.cjs trash && node scripts/test-interactions.cjs consistency && node scripts/test-interactions.cjs subtasks && node scripts/test-interactions.cjs updates && node scripts/test-interactions.cjs navigation && node scripts/test-interactions.cjs overdue && node scripts/test-interactions.cjs backup",
-    "test:rust": "set \"PATH=%USERPROFILE%\\.cargo\\bin;%PATH%\" && cd src-tauri && cargo test",
-    "tauri": "tauri",
-    "tauri:dev": "set \"PATH=%USERPROFILE%\\.cargo\\bin;%PATH%\" && tauri dev",
-    "tauri:build": "set \"PATH=%USERPROFILE%\\.cargo\\bin;%PATH%\" && tauri build"
+    "test:rust": "node scripts/run-cargo-cli.mjs cargo test",
+    "tauri": "node scripts/run-cargo-cli.mjs tauri",
+    "tauri:dev": "node scripts/run-cargo-cli.mjs tauri dev",
+    "tauri:build": "node scripts/run-cargo-cli.mjs tauri build",
+    "tauri:build:mac:x64": "node scripts/build-macos-dmg.mjs --target x86_64-apple-darwin",
+    "tauri:build:mac:arm64": "node scripts/build-macos-dmg.mjs --target aarch64-apple-darwin"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

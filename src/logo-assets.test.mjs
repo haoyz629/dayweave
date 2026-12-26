@@ -59,6 +59,24 @@ test("Windows ICO includes seven size-specific renders",()=>{
   }
   assert(asset("src-tauri/build.rs").includes('cargo:rerun-if-changed=icons/icon.ico'));
 });
+test("macOS ICNS and monochrome template tray assets are valid", () => {
+  const icns = bytes("src-tauri/icons/icon.icns");
+  assert.equal(icns.subarray(0, 4).toString("ascii"), "icns");
+  assert.equal(icns.readUInt32BE(4), icns.length);
+  const rgba = bytes("src-tauri/icons/tray-macos.rgba");
+  assert.equal(rgba.length, 44 * 44 * 4);
+  assert.equal(rgba[3], 0);
+  for (let i = 0; i < rgba.length; i += 4) {
+    assert.equal(rgba[i], 0);
+    assert.equal(rgba[i + 1], 0);
+    assert.equal(rgba[i + 2], 0);
+  }
+  const png = bytes("src-tauri/icons/tray-macos.png");
+  assert.deepEqual(png.subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  assert.equal(png.readUInt32BE(16), 44);
+  assert.equal(png.readUInt32BE(20), 44);
+  assert(asset("src-tauri/build.rs").includes('cargo:rerun-if-changed=icons/icon.icns'));
+});
 test("homepage uses the shared tile without a second CSS shadow or redundant bundled icons",()=>{
   const component=asset("src/logo.tsx"), css=asset("src/styles/shell.css");
   assert(component.includes('from "./assets/logo-light.svg"'));

@@ -63,6 +63,7 @@ import { FloatingShortcutSetting } from "./FloatingShortcutSetting";
 import { NewTaskShortcutSetting } from "./NewTaskShortcutSetting";
 import { ThemeModeIcon } from "./ThemeModeIcon";
 import { THEME_STYLE_DESCRIPTIONS, THEME_STYLE_LABELS, THEME_STYLE_ORDER } from "../utils/theme";
+import { formatShortcutDisplay, getOsDisplayName, isMacOS } from "../utils/platform";
 import { tip } from "./TooltipHost";
 
 interface SettingsNavItem {
@@ -287,6 +288,8 @@ export function SettingsView({
   pomodoroState,
   onRunPomodoro,
 }: SettingsViewProps) {
+  const mac = isMacOS();
+  const osName = getOsDisplayName(mac);
   const holidaySnapshot = useHolidayCalendar();
   const scrollBodyRef = useRef<HTMLDivElement>(null);
   const navListRef = useRef<HTMLDivElement>(null);
@@ -727,7 +730,9 @@ export function SettingsView({
         { label: "默认耗时", value: durationLabel },
         {
           label: "新建快捷键",
-          value: settings.newTaskShortcut || "未启用",
+          value: settings.newTaskShortcut
+            ? formatShortcutDisplay(settings.newTaskShortcut, mac, { localPrimary: true })
+            : "未启用",
           mono: Boolean(settings.newTaskShortcut),
           tone: settings.newTaskShortcut ? undefined : "muted",
         },
@@ -740,7 +745,10 @@ export function SettingsView({
         },
         {
           label: "快捷呼出",
-          value: floatingState.visible && floatingState.shortcut ? floatingState.shortcut : "未启用",
+          value:
+            floatingState.visible && floatingState.shortcut
+              ? formatShortcutDisplay(floatingState.shortcut, mac)
+              : "未启用",
           mono: Boolean(floatingState.visible && floatingState.shortcut),
           tone: floatingState.visible && floatingState.shortcut ? undefined : "muted",
         },
@@ -776,7 +784,7 @@ export function SettingsView({
       ],
       system: [
         { label: "开机启动", value: autostart ? "已开启" : "未开启", tone: autostart ? undefined : "muted" },
-        { label: "关闭窗口", value: settings.closeToTray ? "最小化到托盘" : "直接退出" },
+        { label: "关闭窗口", value: settings.closeToTray ? (mac ? "隐藏到后台" : "最小化到托盘") : "直接退出" },
       ],
       mcp: [
         {
@@ -1110,7 +1118,7 @@ export function SettingsView({
                       <div className="dw-settings-row-title">主应用外观</div>
                       <div className="dw-settings-row-sub">
                         {settings.themeMode === "system"
-                          ? `跟随 Windows 系统浅色与暗色外观（当前：${resolvedTheme === "dark" ? "暗色" : "浅色"}）`
+                          ? `跟随 ${osName} 系统浅色与暗色外观（当前：${resolvedTheme === "dark" ? "暗色" : "浅色"}）`
                           : settings.themeMode === "dark"
                             ? `固定使用「${THEME_STYLE_LABELS[settings.themeStyle]}」暗色外观，夜间排程舒适护眼`
                             : `固定使用「${THEME_STYLE_LABELS[settings.themeStyle]}」浅色外观`}
@@ -1945,7 +1953,9 @@ export function SettingsView({
                       <div className="dw-settings-row">
                         <div>
                           <div className="dw-settings-row-title">浮窗视图形态</div>
-                          <div className="dw-settings-row-sub">也可在浮窗顶部或系统托盘菜单随时切换</div>
+                          <div className="dw-settings-row-sub">
+                            {mac ? "也可在浮窗顶部或菜单栏图标随时切换" : "也可在浮窗顶部或系统托盘菜单随时切换"}
+                          </div>
                         </div>
                         <FluentSelect<FloatingView>
                           ariaLabel="浮窗视图形态"
@@ -2027,7 +2037,11 @@ export function SettingsView({
                       <div className="dw-settings-row">
                         <div>
                           <div className="dw-settings-row-title">显示层级</div>
-                          <div className="dw-settings-row-sub">置顶悬浮压在窗口上方；贴靠桌面留在壁纸层且 Win+D 保留</div>
+                          <div className="dw-settings-row-sub">
+                            {mac
+                              ? "置顶悬浮跨桌面置顶显示；贴靠桌面常驻壁纸层且不随窗口切换上浮"
+                              : "置顶悬浮压在窗口上方；贴靠桌面留在壁纸层且 Win+D 保留"}
+                          </div>
                         </div>
                         <div className="dw-theme-seg is-cols-2" role="group" aria-label="显示层级">
                           <span
@@ -2070,7 +2084,9 @@ export function SettingsView({
                         <div>
                           <div className="dw-settings-row-title">边缘吸附与自动收起</div>
                           <div className="dw-settings-row-sub">
-                            拖至无任务栏的屏幕外边缘（左 / 右 / 顶 / 底）自动吸附；置顶悬浮与贴靠桌面均支持自动收起为紧凑边缘标签，仅悬停或点击标签时平滑展开
+                            {mac
+                              ? "拖至工作区外边缘（左 / 右 / 顶 / 底）四边自动吸附，自动避让顶部菜单栏与程序坞（自动隐藏程序坞边缘除外）；置顶悬浮与贴靠桌面均支持自动收起为紧凑边缘标签，仅悬停或点击标签时平滑展开"
+                              : "拖至工作区外边缘（左 / 右 / 顶 / 底）四边自动吸附，自动避让系统任务栏及第三方顶栏/Dock（自动隐藏任务栏边缘除外）；置顶悬浮与贴靠桌面均支持自动收起为紧凑边缘标签，仅悬停或点击标签时平滑展开"}
                           </div>
                         </div>
                         <button
@@ -2150,7 +2166,9 @@ export function SettingsView({
                     <div>
                       <div className="dw-settings-row-title">任务桌面通知</div>
                       <div className="dw-settings-row-sub">
-                        关闭后不再弹出任务开始前、结束前及稍后提醒的 Windows 通知
+                        {mac
+                          ? "关闭后不再弹出任务开始前、结束前及稍后提醒的 macOS 通知"
+                          : "关闭后不再弹出任务开始前、结束前及稍后提醒的 Windows 通知"}
                       </div>
                     </div>
                     <button
@@ -2170,7 +2188,7 @@ export function SettingsView({
                       <div className="dw-settings-row-title">日程提前提醒</div>
                       <div className="dw-settings-row-sub">
                         {settings.reminderEnabled
-                          ? "已安排时间的普通任务、子任务和重复事项，都会在开始前和结束前触发 Windows 通知"
+                          ? `已安排时间的普通任务、子任务和重复事项，都会在开始前和结束前触发 ${osName} 通知`
                           : "已关闭任务桌面通知，重新开启后将恢复此提前时长"}
                       </div>
                     </div>
@@ -2221,7 +2239,7 @@ export function SettingsView({
                   <div className="dw-settings-row">
                     <div>
                       <div className="dw-settings-row-title">开机启动</div>
-                      <div className="dw-settings-row-sub">登录 Windows 后自动在后台运行</div>
+                      <div className="dw-settings-row-sub">登录 {osName} 后自动在后台运行</div>
                     </div>
                     <button
                       type="button"
@@ -2236,8 +2254,14 @@ export function SettingsView({
 
                   <div className="dw-settings-row">
                     <div>
-                      <div className="dw-settings-row-title">关闭窗口时最小化到托盘</div>
-                      <div className="dw-settings-row-sub">点击右上角关闭后驻留系统托盘以保持定时提醒</div>
+                      <div className="dw-settings-row-title">
+                        {mac ? "关闭窗口时隐藏到后台" : "关闭窗口时最小化到托盘"}
+                      </div>
+                      <div className="dw-settings-row-sub">
+                        {mac
+                          ? "点击左上角关闭后驻留菜单栏与程序坞以保持定时提醒"
+                          : "点击右上角关闭后驻留系统托盘以保持定时提醒"}
+                      </div>
                     </div>
                     <button
                       type="button"

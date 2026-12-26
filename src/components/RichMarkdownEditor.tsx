@@ -28,6 +28,7 @@ import CodeBlock from "@tiptap/extension-code-block";
 import Highlight from "@tiptap/extension-highlight";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import { Markdown } from "@tiptap/markdown";
+import { formatPrimaryShortcut, formatRedoShortcut } from "../utils/platform";
 import { TableKit } from "@tiptap/extension-table";
 import { Placeholder } from "@tiptap/extensions";
 import { openExternalUrl } from "../tauri";
@@ -970,7 +971,7 @@ function CodeBlockNodeView({ editor, node, updateAttributes, getPos }: NodeViewP
               <div
                 className="dw-rt-mermaid-zoom-body win-scroll"
                 onWheel={(e) => {
-                  if (!e.ctrlKey) return;
+                  if (!e.ctrlKey && !e.metaKey) return;
                   e.preventDefault();
                   const delta = e.deltaY < 0 ? 0.15 : -0.15;
                   setZoomScale((s) => Math.max(0.5, Math.min(3, Math.round((s + delta) * 100) / 100)));
@@ -1789,7 +1790,7 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
         <button
           type="button"
           className="dw-rt-tbtn"
-          title="撤销 (Ctrl+Z)"
+          title={`撤销 (${formatPrimaryShortcut("Z")})`}
           disabled={!editor.can().undo()}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => editor.chain().focus().undo().run()}
@@ -1802,7 +1803,7 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
         <button
           type="button"
           className="dw-rt-tbtn"
-          title="重做 (Ctrl+Y)"
+          title={`重做 (${formatRedoShortcut()})`}
           disabled={!editor.can().redo()}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => editor.chain().focus().redo().run()}
@@ -1921,7 +1922,7 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
               <button
                 type="button"
                 className={`dw-rt-tbtn is-text${editor.isActive("bold") ? " is-active" : ""}`}
-                title="加粗 (Ctrl+B)"
+                title={`加粗 (${formatPrimaryShortcut("B")})`}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => editor.chain().focus().toggleBold().run()}
               >
@@ -1930,7 +1931,7 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
               <button
                 type="button"
                 className={`dw-rt-tbtn is-text${editor.isActive("italic") ? " is-active" : ""}`}
-                title="斜体 (Ctrl+I)"
+                title={`斜体 (${formatPrimaryShortcut("I")})`}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => editor.chain().focus().toggleItalic().run()}
               >
@@ -1961,7 +1962,7 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
               <button
                 type="button"
                 className={`dw-rt-tbtn${editor.isActive("link") ? " is-active" : ""}`}
-                title="插入或编辑链接 (Ctrl+K)"
+                title={`插入或编辑链接 (${formatPrimaryShortcut("K")})`}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect();
@@ -2192,7 +2193,7 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
                   <button
                     type="button"
                     className={`dw-rt-bbtn${editor.isActive("link") ? " is-active" : ""}`}
-                    title="链接 (Ctrl+K)"
+                    title={`链接 (${formatPrimaryShortcut("K")})`}
                     onClick={() => {
                       setBubbleLinkUrl((editor.getAttributes("link").href as string | undefined) ?? "");
                       setBubbleLinkEditing(true);

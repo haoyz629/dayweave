@@ -16,6 +16,7 @@ import {
 } from "../utils/dateUtils";
 import { getTaskCancelBlockReason, isRestartTaskExpired } from "../utils/taskCancel";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
+import { formatPrimaryShortcut } from "../utils/platform";
 import { copyTextToClipboard } from "../utils/clipboard";
 import { CopyIcon } from "./CopyIcon";
 import { FluentDatePicker } from "./FluentDatePicker";
@@ -1123,7 +1124,7 @@ export function InspectorDrawer({
                   disabled={!isDirty || saving}
                   onClick={() => void handleSave()}
                   {...tip(isDirty ? "保存修改并生效" : "当前暂无改动", {
-                    shortcut: isDirty ? "Ctrl+S" : undefined,
+                    shortcut: isDirty ? formatPrimaryShortcut("S") : undefined,
                     side: "top",
                   })}
                 >

@@ -18,6 +18,7 @@
   height: 48px;
   padding: 0 8px 0 14px;
   background: var(--w-shell-bar);
+  -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
   display: flex;
   align-items: center;
@@ -27,6 +28,14 @@
   flex-shrink: 0;
   position: relative;
   z-index: var(--z-titlebar);
+}
+
+.dw-titlebar.is-mac {
+  padding: 0 14px 0 82px;
+}
+
+.dw-titlebar.is-mac.is-fullscreen {
+  padding-left: 14px;
 }
 
 .dw-brand {

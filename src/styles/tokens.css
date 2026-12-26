@@ -1025,6 +1025,8 @@ body,
   color: var(--w-text);
   background: var(--w-bg-base);
   -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
+  -webkit-user-select: none;
   user-select: none;
 }
 
@@ -1043,13 +1045,20 @@ button {
 
 input,
 textarea {
+  -webkit-user-select: text;
   user-select: text;
   caret-color: var(--w-accent-ink);
 }
 
-button:focus-visible,
-[role="button"]:focus-visible,
-[tabindex]:focus-visible {
+button:focus,
+[role="button"]:focus,
+[tabindex]:focus {
+  outline: none;
+}
+
+:root:not([data-focus-modality="pointer"]) button:focus-visible,
+:root:not([data-focus-modality="pointer"]) [role="button"]:focus-visible,
+:root:not([data-focus-modality="pointer"]) [tabindex]:focus-visible {
   outline: 2px solid var(--w-focus-outline);
   outline-offset: 2px;
 }
@@ -1548,6 +1557,7 @@ button:focus-visible,
   transform: translateY(3px);
   transition: opacity 130ms var(--w-ease), transform 130ms var(--w-ease);
   background: var(--w-surface-float);
+  -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   border: var(--w-card-border-w) solid var(--w-border-strong);
   border-radius: var(--w-radius-md);

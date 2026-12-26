@@ -53,3 +53,22 @@ fn windows_ico_contains_native_small_and_taskbar_png_frames() {
         );
     }
 }
+
+#[test]
+fn macos_icns_and_template_tray_icon_are_valid() {
+    let icns: &[u8] = include_bytes!("../icons/icon.icns");
+    assert!(icns.len() > 8);
+    assert_eq!(&icns[..4], b"icns");
+    let declared_len = u32::from_be_bytes([icns[4], icns[5], icns[6], icns[7]]) as usize;
+    assert_eq!(declared_len, icns.len());
+
+    let tray = super::tray_logo_macos();
+    assert_eq!((tray.width(), tray.height()), (44, 44));
+    assert_eq!(tray.rgba().len(), 44 * 44 * 4);
+    assert_eq!(tray.rgba()[3], 0, "outer corner stays transparent");
+    for pixel in tray.rgba().chunks_exact(4) {
+        assert_eq!([pixel[0], pixel[1], pixel[2]], [0, 0, 0], "template pixels stay pure black");
+    }
+    assert!(tray.rgba().chunks_exact(4).any(|p| p[3] == 255));
+    assert!(tray.rgba().chunks_exact(4).any(|p| p[3] > 0 && p[3] < 255));
+}

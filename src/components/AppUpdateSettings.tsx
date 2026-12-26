@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { useAppUpdate } from "../app-update";
 import type { AppSettings } from "../types/dayweave";
+import { isMacOS } from "../utils/platform";
 import { FluentSelect } from "./FluentSelect";
 
 const UPDATE_MODES = [
@@ -82,6 +83,7 @@ interface Props {
 }
 
 export function AppUpdateSettings({ update, autoCheck, disabled, hasUnsavedWork, onUpdateSetting }: Props) {
+  const mac = isMacOS();
   const { info, infoFailed, available, busy, value } = update;
   const confirmation = useRef<HTMLDialogElement>(null);
   const [confirming, setConfirming] = useState(false);
@@ -289,7 +291,9 @@ export function AppUpdateSettings({ update, autoCheck, disabled, hasUnsavedWork,
 
           <form method="dialog" className="dw-update-modal-form">
             <p id="dw-app-update-confirm" className="dw-update-modal-lead">
-              今序主窗口及桌面浮窗将退出，随后自动运行安装程序。
+              {mac
+                ? "今序将自动替换为新版本并重新启动。"
+                : "今序主窗口及桌面浮窗将退出，随后自动运行安装程序。"}
             </p>
             <div className="dw-update-modal-notes">
               <div className="dw-update-modal-note">

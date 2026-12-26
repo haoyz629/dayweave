@@ -50,6 +50,44 @@ fn wav(focus_done: bool) -> &'static [u8] {
     if focus_done { FOCUS.get_or_init(|| synth(FOCUS_DONE)) } else { BREAK.get_or_init(|| synth(BREAK_DONE)) }
 }
 
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::{
+        fs,
+        process::{Child, Command},
+        sync::{Mutex, OnceLock},
+    };
+
+    static ACTIVE_PLAYER: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
+
+    pub fn play(focus_done: bool, bytes: &[u8]) {
+        let filename = if focus_done {
+            "dayweave-chime-focus.wav"
+        } else {
+            "dayweave-chime-break.wav"
+        };
+        let path = std::env::temp_dir().join(filename);
+        let needs_write = fs::metadata(&path)
+            .map(|meta| !meta.is_file() || meta.len() as usize != bytes.len())
+            .unwrap_or(true);
+        if needs_write && fs::write(&path, bytes).is_err() {
+            return;
+        }
+        let lock = ACTIVE_PLAYER.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = lock.lock() {
+            if let Some(mut prev) = guard.take() {
+                if prev.try_wait().ok().flatten().is_none() {
+                    let _ = prev.kill();
+                    let _ = prev.wait();
+                }
+            }
+            if let Ok(child) = Command::new("/usr/bin/afplay").arg(&path).spawn() {
+                *guard = Some(child);
+            }
+        }
+    }
+}
+
 /// Plays asynchronously; a new chime replaces one that is still sounding.
 pub fn play(focus_done: bool) {
     #[cfg(windows)]
@@ -58,7 +96,11 @@ pub fn play(focus_done: bool) {
         // The static buffer outlives the asynchronous playback.
         unsafe { PlaySoundW(wav(focus_done).as_ptr().cast(), std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::play(focus_done, wav(focus_done));
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     let _ = wav(focus_done);
 }
 

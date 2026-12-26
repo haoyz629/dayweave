@@ -16,6 +16,7 @@
   bottom: 0;
   width: 360px;
   background: var(--w-surface-float);
+  -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
   border-left: 1px solid var(--w-border);
   box-shadow: var(--w-shadow-drawer);
@@ -31,6 +32,7 @@
   bottom: 0;
   width: 336px;
   background: var(--w-surface-float);
+  -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
   border-right: 1px solid var(--w-border);
   box-shadow: var(--w-shadow-drawer-right);
@@ -612,6 +614,10 @@ dialog.dw-modal {
   color: var(--w-text);
 }
 
+dialog.dw-modal:focus {
+  outline: none;
+}
+
 dialog.dw-modal:not([open]) {
   display: none;
 }
@@ -856,6 +862,7 @@ dialog.dw-modal::backdrop {
   border-radius: min(11px, var(--w-radius-card));
   border: 1px solid var(--w-border-strong);
   background: var(--w-surface-float);
+  -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   color: var(--w-text);
   font-size: 13px;
@@ -925,6 +932,7 @@ dialog.dw-modal::backdrop {
   place-items: center;
   padding: 16px;
   background: var(--w-scrim-modal);
+  -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
 }
 .dw-pomo-confirm-card {

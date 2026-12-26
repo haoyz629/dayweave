@@ -46,6 +46,7 @@
   border: 1px solid var(--w-border-strong);
   border-radius: min(12px, var(--w-radius-card));
   background: var(--w-surface-float);
+  -webkit-backdrop-filter: blur(18px);
   backdrop-filter: blur(18px);
   box-shadow: var(--w-shadow-float);
 }

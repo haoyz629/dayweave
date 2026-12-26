@@ -14,6 +14,7 @@ import {
 import { createPortal } from "react-dom";
 import type { Note, NoteGroup, NoteInput } from "../types/dayweave";
 import { copyTextToClipboard } from "../utils/clipboard";
+import { formatPrimaryShortcut } from "../utils/platform";
 import { formatDateShortCn, formatRelativeTimestamp, todayDateStr } from "../utils/dateUtils";
 import {
   applyMarkdownSnippet,
@@ -66,8 +67,8 @@ const SOURCE_SNIPPET_BUTTONS: { kind: MarkdownSnippetKind; label: string; title:
   { kind: "h1", label: "H1", title: "一级标题" },
   { kind: "h2", label: "H2", title: "二级标题" },
   { kind: "h3", label: "H3", title: "三级标题" },
-  { kind: "bold", label: "B", title: "加粗 (Ctrl+B)" },
-  { kind: "italic", label: "I", title: "斜体 (Ctrl+I)" },
+  { kind: "bold", label: "B", title: `加粗 (${formatPrimaryShortcut("B")})` },
+  { kind: "italic", label: "I", title: `斜体 (${formatPrimaryShortcut("I")})` },
   { kind: "strike", label: "S", title: "删除线" },
   { kind: "highlight", label: "高亮", title: "高亮 (==文字==)" },
   { kind: "check", label: "清单", title: "待办清单" },
@@ -75,7 +76,7 @@ const SOURCE_SNIPPET_BUTTONS: { kind: MarkdownSnippetKind; label: string; title:
   { kind: "quote", label: "引用", title: "引用块" },
   { kind: "code", label: "代码", title: "代码块" },
   { kind: "table", label: "表格", title: "Markdown 表格" },
-  { kind: "link", label: "链接", title: "插入链接 (Ctrl+K)" },
+  { kind: "link", label: "链接", title: `插入链接 (${formatPrimaryShortcut("K")})` },
   { kind: "hr", label: "分割线", title: "水平分割线" },
 ];
 

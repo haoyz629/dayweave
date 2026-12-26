@@ -10,7 +10,8 @@ const ACCELERATOR: &str = "https://gh-proxy.org/";
 const OFFICIAL_GRACE_AFTER_PROXY: Duration = Duration::from_secs(3);
 const VERSION_CHANGED: &str = "可用版本已变化，请重新检查更新";
 
-fn accepts_installer(url: &Url, version: &str) -> bool {
+fn accepts_installer_for_os(url: &Url, version: &str, is_macos: bool) -> bool {
+    let expected_ext = if is_macos { ".app.tar.gz" } else { ".exe" };
     url.scheme() == "https"
         && url.username().is_empty()
         && url.password().is_none()
@@ -19,7 +20,11 @@ fn accepts_installer(url: &Url, version: &str) -> bool {
         && url.query().is_none()
         && url.fragment().is_none()
         && url.path().strip_prefix(&format!("{GITHUB_RELEASE_PATH}v{version}/"))
-            .is_some_and(|name| !name.contains('/') && name.ends_with(".exe"))
+            .is_some_and(|name| !name.contains('/') && name.ends_with(expected_ext))
+}
+
+fn accepts_installer(url: &Url, version: &str) -> bool {
+    accepts_installer_for_os(url, version, cfg!(target_os = "macos"))
 }
 
 fn accelerated(url: &Url) -> Url {
@@ -41,7 +46,7 @@ pub(crate) struct AppUpdateInfo {
 }
 
 fn has_public_key(app: &AppHandle) -> bool {
-    cfg!(windows)
+    cfg!(any(windows, target_os = "macos"))
         && app.config().plugins.0.get("updater")
             .and_then(|config| config.get("pubkey"))
             .and_then(|key| key.as_str())
@@ -257,7 +262,13 @@ pub(crate) async fn install_app_update(
     let prepared = prepared.as_ref()
         .filter(|item| item.update.version == version)
         .ok_or("没有与此版本匹配的已校验安装包，请重新下载")?;
-    prepared.update.install(&prepared.bytes).map_err(|error| format!("无法启动安装程序：{error}"))
+    prepared.update.install(&prepared.bytes).map_err(|error| format!("无法启动安装程序：{error}"))?;
+    #[cfg(target_os = "macos")]
+    {
+        window.app_handle().restart();
+    }
+    #[cfg(not(target_os = "macos"))]
+    Ok(())
 }
 
 #[cfg(test)]
@@ -267,20 +278,37 @@ mod tests {
 
     #[test]
     fn only_official_installer_urls_for_the_announced_version_are_accepted() {
-        let valid = "https://github.com/haoyz629/dayweave/releases/download/v0.2.11/dayweave_0.2.11_x64-setup.exe";
-        let url = Url::parse(valid).unwrap();
-        assert!(accepts_installer(&url, "0.2.11"));
-        assert_eq!(accelerated(&url).as_str(), format!("{ACCELERATOR}{valid}"));
-        assert!(!accepts_installer(&url, "0.2.12"));
+        let valid_win = "https://github.com/haoyz629/dayweave/releases/download/v0.2.11/dayweave_0.2.11_x64-setup.exe";
+        let url_win = Url::parse(valid_win).unwrap();
+        assert!(accepts_installer_for_os(&url_win, "0.2.11", false));
+        assert!(!accepts_installer_for_os(&url_win, "0.2.11", true));
+        assert_eq!(accelerated(&url_win).as_str(), format!("{ACCELERATOR}{valid_win}"));
+        assert!(!accepts_installer_for_os(&url_win, "0.2.12", false));
+
+        let valid_mac = "https://github.com/haoyz629/dayweave/releases/download/v0.2.20/Dayweave_0.2.20_aarch64.app.tar.gz";
+        let url_mac = Url::parse(valid_mac).unwrap();
+        assert!(accepts_installer_for_os(&url_mac, "0.2.20", true));
+        assert!(!accepts_installer_for_os(&url_mac, "0.2.20", false));
+        assert!(!accepts_installer_for_os(&url_mac, "0.2.19", true));
+
         for invalid in [
-            valid.replace("https:", "http:"),
-            valid.replace("github.com", "github.com.example.org"),
-            valid.replace("github.com", "username@github.com"),
-            valid.replace("haoyz629", "another-owner"),
-            valid.replace("v0.2.11/", "v0.2.11/nested/"),
-            format!("{ACCELERATOR}{valid}"),
+            valid_win.replace("https:", "http:"),
+            valid_win.replace("github.com", "github.com.example.org"),
+            valid_win.replace("github.com", "username@github.com"),
+            valid_win.replace("haoyz629", "another-owner"),
+            valid_win.replace("v0.2.11/", "v0.2.11/nested/"),
+            format!("{ACCELERATOR}{valid_win}"),
         ] {
-            assert!(!accepts_installer(&Url::parse(&invalid).unwrap(), "0.2.11"));
+            assert!(!accepts_installer_for_os(&Url::parse(&invalid).unwrap(), "0.2.11", false));
+        }
+        for invalid in [
+            valid_mac.replace("https:", "http:"),
+            valid_mac.replace("github.com", "github.com.example.org"),
+            valid_mac.replace(".app.tar.gz", ".dmg"),
+            valid_mac.replace("v0.2.20/", "v0.2.20/nested/"),
+            format!("{ACCELERATOR}{valid_mac}"),
+        ] {
+            assert!(!accepts_installer_for_os(&Url::parse(&invalid).unwrap(), "0.2.20", true));
         }
     }
 

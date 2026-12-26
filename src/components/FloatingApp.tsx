@@ -53,6 +53,7 @@ import {
   updateTask,
 } from "../tauri";
 import { subtaskCompletionLabel } from "../utils/subtaskSchedule";
+import { isMacOS } from "../utils/platform";
 import type { FloatingResizeEdge } from "../tauri";
 import { DEFAULT_FLOATING_STATE, DEFAULT_SETTINGS, EVENT_COLOR_CSS, parseSettingsMap, resolveTaskColor, resolveTimedDuration } from "../types/dayweave";
 import type {
@@ -852,9 +853,10 @@ export function FloatingApp() {
 
       const elTarget = e.currentTarget;
       const pointerId = e.pointerId;
-      const startX = e.clientX;
-      const startY = e.clientY;
+      const startScreenX = e.screenX;
+      const startScreenY = e.screenY;
       let started = false;
+      let ended = false;
       let rafId: number | null = null;
       let pendingUpdate = false;
 
@@ -865,10 +867,11 @@ export function FloatingApp() {
       }
 
       const scheduleUpdate = () => {
-        if (pendingUpdate) return;
+        if (pendingUpdate || ended) return;
         pendingUpdate = true;
         rafId = window.requestAnimationFrame(() => {
           pendingUpdate = false;
+          if (ended) return;
           void updateFloatingDrag()
             .then((edge) => setSnapPreview(edge))
             .catch(() => {});
@@ -876,21 +879,31 @@ export function FloatingApp() {
       };
 
       const onMove = (ev: PointerEvent) => {
+        if (ended) return;
         if (!started) {
-          if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 3) return;
+          if (Math.hypot(ev.screenX - startScreenX, ev.screenY - startScreenY) < 3) return;
           started = true;
           suppressClickAfterDragRef.current = true;
           setInteracting(true);
-          void beginFloatingDrag().catch(() => {});
+          void beginFloatingDrag()
+            .then(() => {
+              if (!ended) scheduleUpdate();
+            })
+            .catch(() => {});
+          return;
         }
         scheduleUpdate();
       };
 
+      const mac = isMacOS();
       const cleanup = () => {
-        elTarget.removeEventListener("pointermove", onMove);
-        elTarget.removeEventListener("pointerup", cleanup);
-        elTarget.removeEventListener("pointercancel", cleanup);
-        elTarget.removeEventListener("lostpointercapture", cleanup);
+        if (ended) return;
+        ended = true;
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", cleanup);
+        window.removeEventListener("pointercancel", cleanup);
+        if (!mac) elTarget.removeEventListener("lostpointercapture", cleanup);
+        window.removeEventListener("blur", cleanup);
         if (rafId !== null) window.cancelAnimationFrame(rafId);
         try {
           if (elTarget.hasPointerCapture(pointerId)) elTarget.releasePointerCapture(pointerId);
@@ -908,10 +921,11 @@ export function FloatingApp() {
         }
       };
 
-      elTarget.addEventListener("pointermove", onMove);
-      elTarget.addEventListener("pointerup", cleanup);
-      elTarget.addEventListener("pointercancel", cleanup);
-      elTarget.addEventListener("lostpointercapture", cleanup);
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", cleanup);
+      window.addEventListener("pointercancel", cleanup);
+      if (!mac) elTarget.addEventListener("lostpointercapture", cleanup);
+      window.addEventListener("blur", cleanup);
     },
     [flState.locked],
   );
@@ -939,21 +953,24 @@ export function FloatingApp() {
       void beginFloatingResize(edge).catch(() => {});
 
       const onMove = () => {
-        if (pendingUpdate) return;
+        if (ended || pendingUpdate) return;
         pendingUpdate = true;
         rafId = window.requestAnimationFrame(() => {
           pendingUpdate = false;
+          if (ended) return;
           void updateFloatingResize().catch(() => {});
         });
       };
 
+      const mac = isMacOS();
       const cleanup = () => {
         if (ended) return;
         ended = true;
-        elTarget.removeEventListener("pointermove", onMove);
-        elTarget.removeEventListener("pointerup", cleanup);
-        elTarget.removeEventListener("pointercancel", cleanup);
-        elTarget.removeEventListener("lostpointercapture", cleanup);
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", cleanup);
+        window.removeEventListener("pointercancel", cleanup);
+        if (!mac) elTarget.removeEventListener("lostpointercapture", cleanup);
+        window.removeEventListener("blur", cleanup);
         if (rafId !== null) window.cancelAnimationFrame(rafId);
         try {
           if (elTarget.hasPointerCapture(pointerId)) elTarget.releasePointerCapture(pointerId);
@@ -964,10 +981,11 @@ export function FloatingApp() {
         void endFloatingResize().catch(() => {});
       };
 
-      elTarget.addEventListener("pointermove", onMove);
-      elTarget.addEventListener("pointerup", cleanup);
-      elTarget.addEventListener("pointercancel", cleanup);
-      elTarget.addEventListener("lostpointercapture", cleanup);
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", cleanup);
+      window.addEventListener("pointercancel", cleanup);
+      if (!mac) elTarget.addEventListener("lostpointercapture", cleanup);
+      window.addEventListener("blur", cleanup);
     },
     [flState.locked],
   );

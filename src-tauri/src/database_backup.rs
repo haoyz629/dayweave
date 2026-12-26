@@ -391,7 +391,11 @@ pub(crate) async fn export_workspace_backup(window: WebviewWindow) -> Result<Opt
         let Some(path) = app.dialog().file().set_parent(&window).set_title("导出今序备份")
             .set_file_name(format!("今序备份-{stamp}.{EXTENSION}"))
             .add_filter("今序备份", &[EXTENSION]).blocking_save_file() else { return Ok(None); };
-        let path = path.into_path().map_err(|e| e.to_string())?;
+        let mut path = path.into_path().map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        if path.extension().is_none() {
+            path.set_extension(EXTENSION);
+        }
         if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case(EXTENSION)) {
             return Err(format!("请将备份文件的扩展名设为 .{EXTENSION}"));
         }

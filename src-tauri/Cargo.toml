@@ -1,7 +1,7 @@
 [package]
 name = "dayweave"
 version = "0.2.20"
-description = "今序 · Dayweave — Windows 本地优先任务管理"
+description = "今序 · Dayweave — 本地优先任务排程与番茄专注"
 authors = ["今序开发者"]
 license = "MIT"
 edition = "2021"
@@ -24,7 +24,7 @@ rusqlite = { version = "0.32", features = ["bundled", "backup"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
@@ -51,6 +51,66 @@ windows-sys = { version = "0.61", features = [
 ] }
 tauri-winrt-notification = "0.7.3"
 winreg = "0.55"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = [
+  "NSArray",
+  "NSBundle",
+  "NSDictionary",
+  "NSError",
+  "NSGeometry",
+  "NSNotification",
+  "NSObject",
+  "NSOperation",
+  "NSSet",
+  "NSString",
+  "NSThread",
+  "NSValue",
+  "block2",
+] }
+objc2-app-kit = { version = "0.3", features = [
+  "NSAppearance",
+  "NSApplication",
+  "NSColor",
+  "NSEvent",
+  "NSGraphics",
+  "NSResponder",
+  "NSRunningApplication",
+  "NSScreen",
+  "NSUserInterfaceItemIdentification",
+  "NSView",
+  "NSVisualEffectView",
+  "NSWindow",
+  "NSWorkspace",
+  "block2",
+  "objc2-core-foundation",
+  "objc2-quartz-core",
+] }
+objc2-core-foundation = { version = "0.3", features = ["CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", features = [
+  "CGDirectDisplay",
+  "CGEvent",
+  "CGEventSource",
+  "CGEventTypes",
+  "CGRemoteOperation",
+  "CGWindowLevel",
+] }
+objc2-quartz-core = { version = "0.3", features = ["CALayer", "CATransaction", "objc2-core-foundation"] }
+objc2-user-notifications = { version = "0.3", features = [
+  "UNNotification",
+  "UNNotificationAction",
+  "UNNotificationCategory",
+  "UNNotificationContent",
+  "UNNotificationRequest",
+  "UNNotificationResponse",
+  "UNNotificationSettings",
+  "UNNotificationSound",
+  "UNNotificationTrigger",
+  "UNUserNotificationCenter",
+  "block2",
+] }
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

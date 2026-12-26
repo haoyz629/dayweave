@@ -1,6 +1,7 @@
 import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { openExternalUrl } from "../tauri";
 import { copyTextToClipboard } from "../utils/clipboard";
+import { formatPrimaryShortcut } from "../utils/platform";
 import {
   applyMarkdownSnippet,
   continueMarkdownListOnEnter,
@@ -258,15 +259,15 @@ interface MarkdownNoteFieldProps {
 
 const MODAL_SOURCE_SNIPPETS: { kind: MarkdownSnippetKind; label: string; title: string }[] = [
   { kind: "h2", label: "H2", title: "小节标题" },
-  { kind: "bold", label: "B", title: "加粗 (Ctrl+B)" },
-  { kind: "italic", label: "I", title: "斜体 (Ctrl+I)" },
+  { kind: "bold", label: "B", title: `加粗 (${formatPrimaryShortcut("B")})` },
+  { kind: "italic", label: "I", title: `斜体 (${formatPrimaryShortcut("I")})` },
   { kind: "strike", label: "S", title: "删除线" },
   { kind: "check", label: "清单", title: "待办清单" },
   { kind: "ul", label: "列表", title: "无序列表" },
   { kind: "quote", label: "引用", title: "引用块" },
   { kind: "code", label: "代码", title: "代码块" },
   { kind: "table", label: "表格", title: "表格" },
-  { kind: "link", label: "链接", title: "链接 (Ctrl+K)" },
+  { kind: "link", label: "链接", title: `链接 (${formatPrimaryShortcut("K")})` },
 ];
 
 export function MarkdownNoteField({

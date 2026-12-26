@@ -1780,6 +1780,8 @@ export const endPomodoroMiniResize = () => invokeDesktop<PomodoroWindowState>("e
 export const resetPomodoroMiniSize = () => invokeDesktop<PomodoroWindowState>("reset_pomodoro_mini_size");
 export const onPomodoroWindowState = (handler: (state: PomodoroWindowState) => void) =>
   listen<PomodoroWindowState>("pomodoro-window-state-updated", ({ payload }) => handler(payload));
+export const onPomodoroNativeHover = (handler: (hovered: boolean) => void) =>
+  listen<boolean>("pomodoro-native-hover", ({ payload }) => handler(Boolean(payload)));
 
 export async function setFloatingCapsuleQuickOpen(open: boolean, menu = false): Promise<void> {
   if (isDesktopRuntime()) return invokeDesktop<void>("set_floating_capsule_quick_open", { open, menu });
@@ -2004,6 +2006,13 @@ export interface MainFocusRequestPayload {
 export async function onMainFocusRequest(handler: (payload: MainFocusRequestPayload) => void): Promise<() => void> {
   if (isDesktopRuntime()) {
     return listen<MainFocusRequestPayload>("main-focus-request", (ev) => handler(ev.payload));
+  }
+  return () => {};
+}
+
+export async function onOpenSettings(handler: () => void): Promise<() => void> {
+  if (isDesktopRuntime()) {
+    return listen("open-settings", () => handler());
   }
   return () => {};
 }

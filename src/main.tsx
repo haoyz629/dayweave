@@ -148,6 +148,36 @@ window.addEventListener(
   true,
 );
 
+// Track pointer vs keyboard input modality so WebKit/WKWebView never draws a
+// focus-visible outline box around auto-focused confirmation dialog Cancel buttons
+// when opened by mouse/trackpad, while keeping full keyboard Tab/Arrow focus rings.
+const setFocusModality = (modality: "pointer" | "keyboard") => {
+  if (document.documentElement.dataset.focusModality !== modality) {
+    document.documentElement.dataset.focusModality = modality;
+  }
+};
+setFocusModality("pointer");
+window.addEventListener("pointerdown", () => setFocusModality("pointer"), true);
+window.addEventListener("mousedown", () => setFocusModality("pointer"), true);
+window.addEventListener(
+  "keydown",
+  (event) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (
+      event.key === "Tab" ||
+      event.key === "ArrowUp" ||
+      event.key === "ArrowDown" ||
+      event.key === "ArrowLeft" ||
+      event.key === "ArrowRight" ||
+      event.key === "Home" ||
+      event.key === "End"
+    ) {
+      setFocusModality("keyboard");
+    }
+  },
+  true,
+);
+
 if (windowKind === "floating" || windowKind === "pomodoro") {
   if (windowKind === "floating") {
     document.documentElement.removeAttribute("data-theme");

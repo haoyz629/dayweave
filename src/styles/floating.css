@@ -3595,6 +3595,7 @@ html.dw-floating-doc .dw-tooltip-sub {
   place-items: center;
   padding: 16px;
   background: var(--w-scrim-modal);
+  -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
 }
 .dw-fl-root .dw-pomo-confirm {

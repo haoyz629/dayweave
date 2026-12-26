@@ -132,7 +132,7 @@ interface PomodoroFinGeometry {
   chamferEdge: string;
 }
 
-function buildPomodoroFinGeometry(edge: "left" | "right" | "top"): PomodoroFinGeometry {
+function buildPomodoroFinGeometry(edge: "left" | "right" | "top" | "bottom"): PomodoroFinGeometry {
   if (edge === "top") {
     return {
       w: 108,
@@ -142,6 +142,17 @@ function buildPomodoroFinGeometry(edge: "left" | "right" | "top"): PomodoroFinGe
       organicRim: "M 15.5,7 L 92.5,7",
       chamferFill: "M 0,0 L 8,8 L 100,8 L 108,0 Z",
       chamferEdge: "M 0.6,0 L 8,8 L 100,8 L 107.4,0",
+    };
+  }
+  if (edge === "bottom") {
+    return {
+      w: 108,
+      h: 10,
+      organicFill: "M 0,10 C 5.5,10 8,2 15,2 L 93,2 C 100,2 102.5,10 108,10 Z",
+      organicEdge: "M 0.5,10 C 5.8,10 8.2,2 15,2 L 93,2 C 99.8,2 102.2,10 107.5,10",
+      organicRim: "M 15.5,3 L 92.5,3",
+      chamferFill: "M 0,10 L 8,2 L 100,2 L 108,10 Z",
+      chamferEdge: "M 0.6,10 L 8,2 L 100,2 L 107.4,10",
     };
   }
   const h = 84;
@@ -1728,7 +1739,7 @@ export function PomodoroWindowApp() {
 
     if (isSlimFin) {
       const fin = buildPomodoroFinGeometry(edge);
-      const isHorizontal = edge === "top";
+      const isHorizontal = edge === "top" || edge === "bottom";
       const finState = paused ? "paused" : "idle";
       const finProgress = Math.max(0.08, Math.min(1, progressRatio));
       const finAriaLabel = paused
@@ -1784,7 +1795,9 @@ export function PomodoroWindowApp() {
         : timerText(pomo.remainingSeconds);
     const collapsedPctDisplay = isFlow ? "心流" : `${progressPct}%`;
 
-    if (edge === "top") {
+    if (edge === "top" || edge === "bottom") {
+      const edgeName = edge === "top" ? "顶边" : "底边";
+      const outward = edge === "top" ? "向下" : "向上";
       return (
         <div className="dw-pw-root is-dock-tab" {...rootDataProps}>
           <div className="dw-pw-frame">
@@ -1793,7 +1806,7 @@ export function PomodoroWindowApp() {
                 type="button"
                 className="dw-pw-top-expand"
                 aria-label={`${statusText}，进度 ${progressPct}%，展开番茄时钟`}
-                title="悬停或点击向下展开番茄时钟"
+                title={`悬停或点击${outward}展开番茄时钟`}
                 {...expandHoverHandlers}
               >
                 <span className="dw-pw-top-time dw-pw-tabular">
@@ -1807,8 +1820,8 @@ export function PomodoroWindowApp() {
                 type="button"
                 className="dw-pw-top-drag"
                 data-drag-handle="true"
-                aria-label="按住沿顶边左右拖动调整位置"
-                title="按住左键沿顶边左右拖动，向下拉出取消吸附"
+                aria-label={`按住沿${edgeName}左右拖动调整位置`}
+                title={`按住左键沿${edgeName}左右拖动，${outward}拉出取消吸附`}
                 onPointerEnter={() => setHovered(false)}
                 onPointerDown={(e) => {
                   setHovered(false);
@@ -2012,9 +2025,11 @@ export function PomodoroWindowApp() {
   const dragHint =
     winState.dockedEdge === "top"
       ? "左右拖动调整位置，向下拖动取消吸附"
-      : docked
-        ? "上下拖动调整位置，向内拖动取消吸附"
-        : "拖动至屏幕左、右或顶部边缘即可自动吸附";
+      : winState.dockedEdge === "bottom"
+        ? "左右拖动调整位置，向上拖动取消吸附"
+        : docked
+          ? "上下拖动调整位置，向内拖动取消吸附"
+          : "拖动至屏幕左、右、顶部或底部边缘即可自动吸附";
   const toggleTasks = () => {
     clearConfirm();
     setView(view === "tasks" ? "timer" : "tasks");

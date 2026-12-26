@@ -1194,6 +1194,15 @@ struct ClampedSlideLayout {
     visible_rect_top_left: Option<(f64, f64, f64, f64)>,
 }
 
+impl ClampedSlideLayout {
+    /// Suppress AppKit's unmasked window shadow whenever the slide is OS-clamped (top menu bar)
+    /// or actively clipped against a work-area edge (bottom/left/right Dock) so no ghost shadow
+    /// bleeds over adjacent system bars; `clear_floating_clip_if_active` restores shadow on end.
+    fn suppress_shadow(self) -> bool {
+        self.clamped || self.visible_rect_top_left.is_some()
+    }
+}
+
 /// Pure geometry: when macOS `NSWindow::constrainFrameRect:toScreen:` clamps a borderless window
 /// (e.g. refusing to move above the menu bar on top-dock collapse/expand), translate the window's
 /// visual content by the clamped residual `(desired - actual)` and shift the clip rect into the
@@ -1334,7 +1343,7 @@ unsafe fn apply_slide_visuals(ns_win: &NSWindow, layout: ClampedSlideLayout) {
         }
     }
 
-    if layout.clamped {
+    if layout.suppress_shadow() {
         ns_win.setHasShadow(false);
     }
 
@@ -1506,6 +1515,7 @@ pub fn swap_window_rect_and_clip_sync(
             };
             CATransaction::begin();
             CATransaction::setDisableActions(true);
+            ns_win.setHasShadow(false);
             reset_slide_visuals(ns_win);
             if let Some(content_view) = ns_win.contentView() {
                 content_view.setWantsLayer(true);
@@ -2190,7 +2200,8 @@ mod tests {
         assert_eq!(almost.ty_top_left_pt, -539.0);
         assert_eq!(almost.visible_rect_top_left, Some((0.0, 0.0, 364.0, 1.0)));
 
-        // Unclamped side/bottom slide keeps original clip rect and zero translation.
+        // Unclamped side/bottom slide keeps original clip rect, zero translation, and suppresses
+        // native window shadow so no unmasked shadow bleeds over a bottom/side Dock.
         let side = compute_clamped_slide_layout(
             (1300.0, 100.0),
             (1300.0, 100.0),
@@ -2198,7 +2209,19 @@ mod tests {
             Some((0.0, 0.0, 140.0, 540.0)),
         );
         assert!(!side.clamped);
+        assert!(side.suppress_shadow());
         assert_eq!(side.visible_rect_top_left, Some((0.0, 0.0, 140.0, 540.0)));
+
+        // Fully visible unclipped frame keeps shadow enabled.
+        let full = compute_clamped_slide_layout(
+            (500.0, 25.0),
+            (500.0, 25.0),
+            (364.0, 540.0),
+            None,
+        );
+        assert!(!full.clamped);
+        assert!(!full.suppress_shadow());
+        assert_eq!(full.visible_rect_top_left, None);
     }
 
     #[test]

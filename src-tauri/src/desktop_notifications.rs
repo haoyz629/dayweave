@@ -11,6 +11,47 @@ pub struct ReminderTarget {
     pub task_id: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemNotificationStatus {
+    /// "authorized" | "denied" | "notDetermined" | "provisional" | "unbundled"
+    pub authorization: &'static str,
+    /// "alert" | "banner" | "none" | "unknown"
+    pub alert_style: &'static str,
+    pub alert_enabled: bool,
+    pub sound_enabled: bool,
+    /// Whether banners/alerts will visibly pop up on the desktop right now.
+    pub can_display_alert: bool,
+    /// Application display name as listed in system notification settings.
+    pub app_name: String,
+    /// Whether the OS supports jumping directly to system notification settings.
+    pub can_open_settings: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn delivery_block_reason(status: &SystemNotificationStatus) -> Option<String> {
+    let name = if status.app_name.trim().is_empty() {
+        "Dayweave"
+    } else {
+        status.app_name.trim()
+    };
+    match status.authorization {
+        "denied" => Some(format!(
+            "macOS 系统已关闭「{name}」的通知权限，请点击「打开系统通知设置」开启「允许通知」后重试"
+        )),
+        "notDetermined" => Some(format!(
+            "尚未完成 macOS 通知授权：请在屏幕右上角提示中点击「选项 → 允许」，或前往「系统设置 → 通知 → {name}」开启「允许通知」"
+        )),
+        "provisional" => Some(format!(
+            "「{name}」当前仅允许静默送达通知中心，请在「系统设置 → 通知 → {name}」开启「允许通知」并选择横幅或提醒样式"
+        )),
+        "authorized" if !status.can_display_alert => Some(format!(
+            "系统已允许「{name}」发送通知，但提醒样式当前设为「无」，桌面不会弹出横幅。请打开系统通知设置改为「横幅」或「提醒」"
+        )),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReminderAction {
@@ -311,7 +352,10 @@ mod windows {
 #[cfg(target_os = "macos")]
 mod macos {
     use std::path::Path;
-    use std::sync::{Mutex, OnceLock};
+    use std::process::Command;
+    use std::ptr::NonNull;
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::Duration;
 
     use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
@@ -322,16 +366,22 @@ mod macos {
         NSString,
     };
     use objc2_user_notifications::{
-        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationAction,
-        UNNotificationActionOptionNone, UNNotificationActionOptions, UNNotificationCategory,
-        UNNotificationCategoryOptions, UNNotificationPresentationOptions, UNNotificationRequest,
-        UNNotificationResponse, UNNotificationSound, UNUserNotificationCenter,
-        UNUserNotificationCenterDelegate, UNNotificationDefaultActionIdentifier,
-        UNNotificationDismissActionIdentifier,
+        UNAlertStyle, UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent,
+        UNNotification, UNNotificationAction, UNNotificationActionOptionNone,
+        UNNotificationActionOptions, UNNotificationCategory, UNNotificationCategoryOptions,
+        UNNotificationDefaultActionIdentifier, UNNotificationDismissActionIdentifier,
+        UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
+        UNNotificationSetting, UNNotificationSettings, UNNotificationSound,
+        UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
+    use tauri::Emitter;
+    use tokio::sync::oneshot;
 
     use crate::database::TaskBlockNotificationDto;
-    use super::{handle_activation, toast_buttons, AppHandle};
+    use super::{
+        delivery_block_reason, handle_activation, toast_buttons, AppHandle,
+        SystemNotificationStatus,
+    };
 
     const CAT_START: &str = "dayweave.reminder.start";
     const CAT_START_SNOOZED: &str = "dayweave.reminder.start.snoozed";
@@ -341,6 +391,7 @@ mod macos {
 
     const USERINFO_SILENT: &str = "dayweave_silent";
     const USERINFO_REMINDER: &str = "dayweave_reminder_json";
+    const PERMISSION_CHANGED_EVENT: &str = "notification-permission-changed";
 
     static APP_HANDLE: Mutex<Option<AppHandle>> = Mutex::new(None);
     static DELEGATE_HOLDER: OnceLock<SendDelegate> = OnceLock::new();
@@ -376,8 +427,61 @@ mod macos {
         }
     }
 
+    pub(crate) fn map_un_settings(
+        auth: UNAuthorizationStatus,
+        style: UNAlertStyle,
+        alert_setting: UNNotificationSetting,
+        sound_setting: UNNotificationSetting,
+        app_name: String,
+    ) -> SystemNotificationStatus {
+        let authorization = match auth {
+            UNAuthorizationStatus::Authorized | UNAuthorizationStatus::Ephemeral => "authorized",
+            UNAuthorizationStatus::Denied => "denied",
+            UNAuthorizationStatus::Provisional => "provisional",
+            _ => "notDetermined",
+        };
+        let alert_style = match style {
+            UNAlertStyle::Alert => "alert",
+            UNAlertStyle::Banner => "banner",
+            UNAlertStyle::None => "none",
+            _ => "unknown",
+        };
+        let alert_enabled = alert_setting == UNNotificationSetting::Enabled;
+        let sound_enabled = sound_setting == UNNotificationSetting::Enabled;
+        let can_display_alert =
+            authorization == "authorized" && alert_enabled && alert_style != "none";
+        SystemNotificationStatus {
+            authorization,
+            alert_style,
+            alert_enabled,
+            sound_enabled,
+            can_display_alert,
+            app_name,
+            can_open_settings: true,
+        }
+    }
+
     fn has_bundle_identifier() -> bool {
         NSBundle::mainBundle().bundleIdentifier().is_some()
+    }
+
+    fn bundle_display_name(app: &AppHandle) -> String {
+        if let Some(info) = NSBundle::mainBundle().infoDictionary() {
+            let raw: &NSDictionary = unsafe { &*(Retained::as_ptr(&info) as *const NSDictionary) };
+            for key in ["CFBundleDisplayName", "CFBundleName"] {
+                if let Some(name) = read_userinfo_string(raw, key) {
+                    let trimmed = name.trim();
+                    if !trimmed.is_empty() {
+                        return trimmed.to_string();
+                    }
+                }
+            }
+        }
+        app.config()
+            .product_name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "Dayweave".to_string())
     }
 
     fn read_userinfo_string(dict: &NSDictionary, key: &str) -> Option<String> {
@@ -497,6 +601,78 @@ mod macos {
         NSSet::from_retained_slice(&categories)
     }
 
+    fn build_request(
+        title: &str,
+        body: &str,
+        category: &str,
+        reminder_json: Option<&str>,
+        silent: bool,
+    ) -> Retained<UNNotificationRequest> {
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str(title));
+        content.setBody(&NSString::from_str(body));
+        content.setCategoryIdentifier(&NSString::from_str(category));
+        if !silent {
+            content.setSound(Some(&UNNotificationSound::defaultSound()));
+        }
+
+        let silent_val = if silent { ns_string!("1") } else { ns_string!("0") };
+        let silent_key = ns_string!("dayweave_silent");
+        if let Some(json) = reminder_json {
+            let rem_key = ns_string!("dayweave_reminder_json");
+            let rem_val = NSString::from_str(json);
+            let keys: [&NSString; 2] = [silent_key, rem_key];
+            let objs: [&AnyObject; 2] = [silent_val.as_ref(), rem_val.as_ref()];
+            let info = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &objs);
+            unsafe {
+                let raw: &NSDictionary = &*(Retained::as_ptr(&info) as *const NSDictionary);
+                content.setUserInfo(raw);
+            }
+        } else {
+            let keys: [&NSString; 1] = [silent_key];
+            let objs: [&AnyObject; 1] = [silent_val.as_ref()];
+            let info = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &objs);
+            unsafe {
+                let raw: &NSDictionary = &*(Retained::as_ptr(&info) as *const NSDictionary);
+                content.setUserInfo(raw);
+            }
+        }
+
+        let req_id = NSString::from_str(&uuid::Uuid::new_v4().to_string());
+        UNNotificationRequest::requestWithIdentifier_content_trigger(&req_id, &content, None)
+    }
+
+    fn trigger_authorization_prompt(
+        app: &AppHandle,
+    ) -> Result<oneshot::Receiver<Result<bool, String>>, String> {
+        let (tx, rx) = oneshot::channel();
+        let tx_holder = Arc::new(Mutex::new(Some(tx)));
+        let emit_app = app.clone();
+        app.run_on_main_thread(move || {
+            let center = UNUserNotificationCenter::currentNotificationCenter();
+            let auth_opts = UNAuthorizationOptions::Alert
+                | UNAuthorizationOptions::Sound
+                | UNAuthorizationOptions::Badge;
+            let auth_block = RcBlock::new(move |granted: Bool, error: *mut NSError| {
+                let result = if !error.is_null() {
+                    let err = unsafe { &*error };
+                    let msg = err.localizedDescription().to_string();
+                    eprintln!("macOS 通知授权请求失败：{msg}");
+                    Err(msg)
+                } else {
+                    Ok(granted.as_bool())
+                };
+                let _ = emit_app.emit(PERMISSION_CHANGED_EVENT, ());
+                if let Some(sender) = tx_holder.lock().ok().and_then(|mut g| g.take()) {
+                    let _ = sender.send(result);
+                }
+            });
+            center.requestAuthorizationWithOptions_completionHandler(auth_opts, &auth_block);
+        })
+        .map_err(|error| format!("macOS 通知授权调度失败：{error}"))?;
+        Ok(rx)
+    }
+
     pub fn initialize(app: &AppHandle, _directory: &Path) -> Result<(), String> {
         if let Ok(mut guard) = APP_HANDLE.lock() {
             *guard = Some(app.clone());
@@ -506,7 +682,8 @@ mod macos {
             // UNUserNotificationCenter would throw an ObjC exception, so defer to fallback.
             return Ok(());
         }
-        let _ = app.run_on_main_thread(|| {
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
             let center = UNUserNotificationCenter::currentNotificationCenter();
             let delegate = DELEGATE_HOLDER.get_or_init(|| {
                 SendDelegate(DayweaveNotificationDelegate::new())
@@ -515,18 +692,99 @@ mod macos {
             let categories = build_categories_set();
             center.setNotificationCategories(&categories);
 
-            let auth_opts = UNAuthorizationOptions::Alert
-                | UNAuthorizationOptions::Sound
-                | UNAuthorizationOptions::Badge;
-            let auth_block = RcBlock::new(|_granted: Bool, error: *mut NSError| {
-                if !error.is_null() {
-                    let err = unsafe { &*error };
-                    eprintln!("macOS 通知授权请求失败：{}", err.localizedDescription());
+            let check_app = app_clone.clone();
+            let settings_block = RcBlock::new(move |settings_ptr: NonNull<UNNotificationSettings>| {
+                let status = unsafe { settings_ptr.as_ref() }.authorizationStatus();
+                if status == UNAuthorizationStatus::NotDetermined {
+                    let _ = trigger_authorization_prompt(&check_app);
                 }
             });
-            center.requestAuthorizationWithOptions_completionHandler(auth_opts, &auth_block);
+            center.getNotificationSettingsWithCompletionHandler(&settings_block);
         });
         Ok(())
+    }
+
+    pub async fn get_status(app: &AppHandle) -> Result<SystemNotificationStatus, String> {
+        let app_name = bundle_display_name(app);
+        if !has_bundle_identifier() {
+            return Ok(SystemNotificationStatus {
+                authorization: "unbundled",
+                alert_style: "unknown",
+                alert_enabled: false,
+                sound_enabled: false,
+                can_display_alert: false,
+                app_name,
+                can_open_settings: true,
+            });
+        }
+
+        let (tx, rx) = oneshot::channel();
+        let tx_holder = Arc::new(Mutex::new(Some(tx)));
+        app.run_on_main_thread(move || {
+            let center = UNUserNotificationCenter::currentNotificationCenter();
+            let block = RcBlock::new(move |settings_ptr: NonNull<UNNotificationSettings>| {
+                let settings = unsafe { settings_ptr.as_ref() };
+                let status = map_un_settings(
+                    settings.authorizationStatus(),
+                    settings.alertStyle(),
+                    settings.alertSetting(),
+                    settings.soundSetting(),
+                    app_name.clone(),
+                );
+                if let Some(sender) = tx_holder.lock().ok().and_then(|mut g| g.take()) {
+                    let _ = sender.send(status);
+                }
+            });
+            center.getNotificationSettingsWithCompletionHandler(&block);
+        })
+        .map_err(|error| format!("读取 macOS 通知权限失败：{error}"))?;
+
+        tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .map_err(|_| "读取 macOS 通知权限超时".to_string())?
+            .map_err(|_| "读取 macOS 通知权限被中断".to_string())
+    }
+
+    pub async fn request_permission(app: &AppHandle) -> Result<SystemNotificationStatus, String> {
+        let current = get_status(app).await?;
+        if current.authorization != "notDetermined" && current.authorization != "provisional" {
+            return Ok(current);
+        }
+        let rx = trigger_authorization_prompt(app)?;
+        // macOS displays a non-blocking banner in the top-right corner and only invokes the
+        // completion handler once the user clicks an option (which may take seconds or never
+        // happen). Wait briefly in case macOS resolves immediately, then return fresh status.
+        let _ = tokio::time::timeout(Duration::from_millis(450), rx).await;
+        get_status(app).await
+    }
+
+    pub fn open_settings(app: &AppHandle) -> Result<(), String> {
+        let bundle_id = NSBundle::mainBundle()
+            .bundleIdentifier()
+            .map(|id| id.to_string())
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| app.config().identifier.clone());
+        let specific_url = format!(
+            "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={bundle_id}"
+        );
+        if Command::new("/usr/bin/open")
+            .arg(&specific_url)
+            .status()
+            .is_ok_and(|status| status.success())
+        {
+            return Ok(());
+        }
+        Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+            .status()
+            .map_err(|error| format!("无法打开 macOS 通知设置：{error}"))
+            .and_then(|status| {
+                if status.success() {
+                    Ok(())
+                } else {
+                    Err("无法打开 macOS 通知设置，请手动前往「系统设置 → 通知」".into())
+                }
+            })
     }
 
     pub fn show(
@@ -537,6 +795,48 @@ mod macos {
         is_snoozed: bool,
     ) -> Result<(), String> {
         show_toast(app, title, body, reminder, is_snoozed, false)
+    }
+
+    pub async fn show_verified(app: &AppHandle, title: &str, body: &str) -> Result<(), String> {
+        let mut status = get_status(app).await?;
+        if status.authorization == "unbundled" {
+            return show_toast(app, title, body, None, false, false);
+        }
+        if status.authorization == "notDetermined" || status.authorization == "provisional" {
+            status = request_permission(app).await?;
+        }
+        if let Some(reason) = delivery_block_reason(&status) {
+            return Err(reason);
+        }
+
+        let title = title.to_string();
+        let body = body.to_string();
+        let category = category_for(None, false);
+        let (tx, rx) = oneshot::channel();
+        let tx_holder = Arc::new(Mutex::new(Some(tx)));
+
+        app.run_on_main_thread(move || {
+            let center = UNUserNotificationCenter::currentNotificationCenter();
+            let request = build_request(&title, &body, category, None, false);
+            let add_block = RcBlock::new(move |error: *mut NSError| {
+                let result = if !error.is_null() {
+                    let err = unsafe { &*error };
+                    Err(format!("macOS 通知发送失败：{}", err.localizedDescription()))
+                } else {
+                    Ok(())
+                };
+                if let Some(sender) = tx_holder.lock().ok().and_then(|mut g| g.take()) {
+                    let _ = sender.send(result);
+                }
+            });
+            center.addNotificationRequest_withCompletionHandler(&request, Some(&add_block));
+        })
+        .map_err(|error| format!("macOS 通知调度失败：{error}"))?;
+
+        tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .map_err(|_| "macOS 通知发送超时".to_string())?
+            .map_err(|_| "macOS 通知发送被中断".to_string())?
     }
 
     pub(super) fn show_toast(
@@ -567,42 +867,7 @@ mod macos {
 
         app.run_on_main_thread(move || {
             let center = UNUserNotificationCenter::currentNotificationCenter();
-            let content = UNMutableNotificationContent::new();
-            content.setTitle(&NSString::from_str(&title));
-            content.setBody(&NSString::from_str(&body));
-            content.setCategoryIdentifier(&NSString::from_str(category));
-            if !silent {
-                content.setSound(Some(&UNNotificationSound::defaultSound()));
-            }
-
-            let silent_val = if silent { ns_string!("1") } else { ns_string!("0") };
-            let silent_key = ns_string!("dayweave_silent");
-            if let Some(json) = reminder_json {
-                let rem_key = ns_string!("dayweave_reminder_json");
-                let rem_val = NSString::from_str(&json);
-                let keys: [&NSString; 2] = [silent_key, rem_key];
-                let objs: [&AnyObject; 2] = [silent_val.as_ref(), rem_val.as_ref()];
-                let info = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &objs);
-                unsafe {
-                    let raw: &NSDictionary = &*(Retained::as_ptr(&info) as *const NSDictionary);
-                    content.setUserInfo(raw);
-                }
-            } else {
-                let keys: [&NSString; 1] = [silent_key];
-                let objs: [&AnyObject; 1] = [silent_val.as_ref()];
-                let info = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &objs);
-                unsafe {
-                    let raw: &NSDictionary = &*(Retained::as_ptr(&info) as *const NSDictionary);
-                    content.setUserInfo(raw);
-                }
-            }
-
-            let req_id = NSString::from_str(&uuid::Uuid::new_v4().to_string());
-            let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
-                &req_id,
-                &content,
-                None,
-            );
+            let request = build_request(&title, &body, category, reminder_json.as_deref(), silent);
             let add_block = RcBlock::new(|error: *mut NSError| {
                 if !error.is_null() {
                     let err = unsafe { &*error };
@@ -619,7 +884,53 @@ mod macos {
 pub use windows::{initialize, show};
 
 #[cfg(target_os = "macos")]
-pub use macos::{initialize, show};
+pub use macos::{get_status, initialize, open_settings, request_permission, show, show_verified};
+
+#[cfg(not(target_os = "macos"))]
+pub async fn get_status(app: &AppHandle) -> Result<SystemNotificationStatus, String> {
+    let app_name = app
+        .config()
+        .product_name
+        .clone()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "今序 · dayweave".to_string());
+    Ok(SystemNotificationStatus {
+        authorization: "authorized",
+        alert_style: "banner",
+        alert_enabled: true,
+        sound_enabled: true,
+        can_display_alert: true,
+        app_name,
+        can_open_settings: cfg!(windows),
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub async fn request_permission(app: &AppHandle) -> Result<SystemNotificationStatus, String> {
+    get_status(app).await
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn open_settings(app: &AppHandle) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        return app
+            .opener()
+            .open_url("ms-settings:notifications", None::<&str>)
+            .map_err(|error| format!("无法打开 Windows 通知设置：{error}"));
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Err("当前系统暂不支持直接跳转通知设置".into())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub async fn show_verified(app: &AppHandle, title: &str, body: &str) -> Result<(), String> {
+    show(app, title, body, None, false)
+}
 
 pub fn pomodoro_completed(
     app: &AppHandle,
@@ -752,6 +1063,59 @@ mod tests {
         assert_eq!(macos::map_macos_action_identifier("snooze").as_deref(), Some("snooze"));
         assert_eq!(macos::map_macos_action_identifier("complete").as_deref(), Some("complete"));
         assert_eq!(macos::map_macos_action_identifier("dismiss").as_deref(), Some("dismiss"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_notification_settings_mapping_and_block_reasons() {
+        use objc2_user_notifications::{UNAlertStyle, UNAuthorizationStatus, UNNotificationSetting};
+
+        let denied = macos::map_un_settings(
+            UNAuthorizationStatus::Denied,
+            UNAlertStyle::Banner,
+            UNNotificationSetting::Disabled,
+            UNNotificationSetting::Enabled,
+            "Dayweave".into(),
+        );
+        assert_eq!(denied.authorization, "denied");
+        assert!(!denied.can_display_alert);
+        assert!(delivery_block_reason(&denied).unwrap().contains("允许通知"));
+
+        let no_banner = macos::map_un_settings(
+            UNAuthorizationStatus::Authorized,
+            UNAlertStyle::None,
+            UNNotificationSetting::Enabled,
+            UNNotificationSetting::Enabled,
+            "Dayweave".into(),
+        );
+        assert_eq!(no_banner.authorization, "authorized");
+        assert_eq!(no_banner.alert_style, "none");
+        assert!(!no_banner.can_display_alert);
+        assert!(delivery_block_reason(&no_banner).unwrap().contains("横幅"));
+
+        let banner_ok = macos::map_un_settings(
+            UNAuthorizationStatus::Authorized,
+            UNAlertStyle::Banner,
+            UNNotificationSetting::Enabled,
+            UNNotificationSetting::Enabled,
+            "Dayweave".into(),
+        );
+        assert_eq!(banner_ok.authorization, "authorized");
+        assert_eq!(banner_ok.alert_style, "banner");
+        assert!(banner_ok.can_display_alert);
+        assert!(banner_ok.sound_enabled);
+        assert!(delivery_block_reason(&banner_ok).is_none());
+
+        let not_determined = macos::map_un_settings(
+            UNAuthorizationStatus::NotDetermined,
+            UNAlertStyle::None,
+            UNNotificationSetting::NotSupported,
+            UNNotificationSetting::NotSupported,
+            "Dayweave".into(),
+        );
+        assert_eq!(not_determined.authorization, "notDetermined");
+        assert!(!not_determined.can_display_alert);
+        assert!(delivery_block_reason(&not_determined).unwrap().contains("选项 → 允许"));
     }
 
     #[test]

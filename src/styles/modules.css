@@ -2809,6 +2809,65 @@ dialog.dw-modal.dw-update-modal {
   overflow-wrap: anywhere;
 }
 
+/* macOS System Notification Permission Row */
+.dw-notif-permission-row {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.dw-notif-permission-meta {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.dw-notif-permission-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dw-notif-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--w-radius-pill);
+  border: 1px solid var(--w-border);
+  background: var(--w-subtle);
+  color: var(--w-text-2);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.dw-notif-status-pill.is-ok {
+  background: var(--w-success-soft);
+  border-color: var(--w-success-border);
+  color: var(--w-success-text);
+}
+
+.dw-notif-status-pill.is-warn {
+  background: var(--w-amber-soft);
+  border-color: var(--w-amber-border);
+  color: var(--w-amber-text);
+}
+
+.dw-notif-status-pill.is-error {
+  background: var(--w-rose-soft);
+  border-color: var(--w-rose-border);
+  color: var(--w-rose-text);
+}
+
+.dw-notif-permission-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
 .dw-mcp-panel {
   display: flex;
   flex-direction: column;

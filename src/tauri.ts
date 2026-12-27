@@ -525,6 +525,15 @@ function resolveDevOccurrence(record: DevOccurrenceRecord): RecurringOccurrence 
 
 export type ReminderTarget = { date: string; blockId: string; taskId: string };
 export type ReminderAction = { target: ReminderTarget; action: "open" | "completed" };
+export type SystemNotificationStatus = {
+  authorization: "authorized" | "denied" | "notDetermined" | "provisional" | "unbundled";
+  alertStyle: "alert" | "banner" | "none" | "unknown";
+  alertEnabled: boolean;
+  soundEnabled: boolean;
+  canDisplayAlert: boolean;
+  appName: string;
+  canOpenSettings: boolean;
+};
 
 export function setAppWindowTitle(title: string): Promise<void> {
   document.title = title;
@@ -535,6 +544,11 @@ export function setAppWindowTitle(title: string): Promise<void> {
 export function onReminderActivated(handler: (event: ReminderAction) => void): Promise<() => void> {
   if (!isDesktopRuntime()) return Promise.resolve(() => {});
   return listen<ReminderAction>("reminder-activated", (event) => handler(event.payload));
+}
+
+export function onNotificationPermissionChanged(handler: () => void): Promise<() => void> {
+  if (!isDesktopRuntime()) return Promise.resolve(() => {});
+  return listen<void>("notification-permission-changed", () => handler());
 }
 
 export async function getWorkspaceSnapshot(): Promise<WorkspaceSnapshot> {
@@ -1572,6 +1586,32 @@ export async function setAutostartEnabled(enabled: boolean): Promise<boolean> {
   s.autostart = enabled;
   writeDevStore(s);
   return enabled;
+}
+
+export async function getNotificationStatus(): Promise<SystemNotificationStatus> {
+  if (isDesktopRuntime()) {
+    return invokeDesktop<SystemNotificationStatus>("get_notification_status");
+  }
+  return {
+    authorization: "authorized",
+    alertStyle: "banner",
+    alertEnabled: true,
+    soundEnabled: true,
+    canDisplayAlert: true,
+    appName: "Dayweave",
+    canOpenSettings: false,
+  };
+}
+
+export async function requestNotificationPermission(): Promise<SystemNotificationStatus> {
+  if (isDesktopRuntime()) {
+    return invokeDesktop<SystemNotificationStatus>("request_notification_permission");
+  }
+  return getNotificationStatus();
+}
+
+export async function openNotificationSettings(): Promise<void> {
+  if (isDesktopRuntime()) return invokeDesktop<void>("open_notification_settings");
 }
 
 export async function sendTestNotification(): Promise<void> {

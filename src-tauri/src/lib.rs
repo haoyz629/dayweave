@@ -1061,14 +1061,32 @@ fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> 
 }
 
 #[tauri::command]
-fn send_test_notification(app: AppHandle) -> Result<(), String> {
-    desktop_notifications::show(
+async fn get_notification_status(
+    app: AppHandle,
+) -> Result<desktop_notifications::SystemNotificationStatus, String> {
+    desktop_notifications::get_status(&app).await
+}
+
+#[tauri::command]
+async fn request_notification_permission(
+    app: AppHandle,
+) -> Result<desktop_notifications::SystemNotificationStatus, String> {
+    desktop_notifications::request_permission(&app).await
+}
+
+#[tauri::command]
+fn open_notification_settings(app: AppHandle) -> Result<(), String> {
+    desktop_notifications::open_settings(&app)
+}
+
+#[tauri::command]
+async fn send_test_notification(app: AppHandle) -> Result<(), String> {
+    desktop_notifications::show_verified(
         &app,
         "提醒已准备好",
         "之后的任务提醒会显示在这里。",
-        None,
-        false,
     )
+    .await
 }
 
 #[tauri::command]
@@ -1995,6 +2013,9 @@ pub fn run() {
             sync_main_window_theme,
             get_autostart_enabled,
             set_autostart_enabled,
+            get_notification_status,
+            request_notification_permission,
+            open_notification_settings,
             send_test_notification,
             set_app_window_title,
             export_text_to_downloads,

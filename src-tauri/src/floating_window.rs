@@ -2203,6 +2203,13 @@ fn sync_floating_native_backdrop(app: &AppHandle, win: &WebviewWindow) {
     apply_native_backdrop(win, state.opacity, effective_theme, collapsed);
 }
 
+#[cfg(target_os = "macos")]
+pub fn sync_native_backdrop_if_open(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+        sync_floating_native_backdrop(app, &win);
+    }
+}
+
 fn refresh_floating_window_surface(app: &AppHandle, win: &WebviewWindow) {
     force_window_repaint(win);
     let _ = app.emit_to(FLOATING_LABEL, "floating-surface-refresh", ());
@@ -3376,6 +3383,10 @@ pub fn set_edge_snap(app: &AppHandle, enabled: bool) -> Result<FloatingStateDto,
         } else if let Some(rt) = app.try_state::<FloatingRuntime>() {
             cancel_dock_animation(app);
             rt.dock_collapsed.store(false, Ordering::SeqCst);
+            #[cfg(target_os = "macos")]
+            if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+                sync_floating_native_backdrop(app, &win);
+            }
         }
         clear_remembered_expanded_rect(app);
     } else {
@@ -3891,6 +3902,8 @@ pub fn end_drag(app: &AppHandle) -> Result<(), String> {
                     move_window_direct(&win, clamped.0, clamped.1);
                 }
                 save_window_position(app, clamped.0, clamped.1);
+                #[cfg(target_os = "macos")]
+                sync_floating_native_backdrop(app, &win);
                 emit_floating_state(app);
             }
         }

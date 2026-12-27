@@ -53,7 +53,7 @@ import {
   updateTask,
 } from "../tauri";
 import { subtaskCompletionLabel } from "../utils/subtaskSchedule";
-import { isMacOS } from "../utils/platform";
+import { computeFloatingSurfaceAlphas, isMacOS } from "../utils/platform";
 import type { FloatingResizeEdge } from "../tauri";
 import { DEFAULT_FLOATING_STATE, DEFAULT_SETTINGS, EVENT_COLOR_CSS, parseSettingsMap, resolveTaskColor, resolveTimedDuration } from "../types/dayweave";
 import type {
@@ -1605,30 +1605,22 @@ export function FloatingApp() {
     void syncMainWindowTheme(mainResolvedTheme).catch(() => {});
   }, [settingsLoaded, flState.theme, mainResolvedTheme]);
 
-  // On desktop, native Windows SWCA Acrylic directly controls real frosted blur;
-  // layer a delicate veil that scales with opacity so both light and dark modes stay crisp over any wallpaper.
+  const macPlatform = useMemo(() => isMacOS(), []);
+
+  // On desktop, Windows uses SWCA Acrylic while macOS uses full-alpha NSVisualEffectView (HUDWindow);
+  // layer a calibrated CSS veil that scales with opacity so both platforms keep crisp frosted glass.
   const rootStyle = useMemo(() => {
-    const desktop = isDesktopRuntime();
-    const isDark = effectiveTheme === "dark";
-    const base = isDark
-      ? desktop
-        ? 0.34 + (flState.opacity / 75) * 0.34
-        : Math.min(0.96, 0.78 + (flState.opacity / 75) * 0.16)
-      : desktop
-        ? 0.10 + (flState.opacity / 100) * 0.26
-        : Math.max(0.32, flState.opacity / 100 + 0.16);
-    const hover = isDark
-      ? desktop
-        ? Math.min(0.78, base + 0.12)
-        : Math.min(0.98, base + 0.06)
-      : desktop
-        ? Math.min(0.40, base + 0.14)
-        : Math.min(0.78, base + 0.16);
+    const { base, hover } = computeFloatingSurfaceAlphas(
+      flState.opacity,
+      effectiveTheme === "dark",
+      isDesktopRuntime(),
+      macPlatform,
+    );
     return {
       "--fl-base-alpha": base.toFixed(2),
       "--fl-hover-alpha": hover.toFixed(2),
     } as CSSProperties;
-  }, [flState.opacity, effectiveTheme]);
+  }, [flState.opacity, effectiveTheme, macPlatform]);
 
   // Compact month grid uses 5 rows if last row is entirely next month, else 6 rows
   const displayMonthCells = useMemo(() => {
@@ -2444,6 +2436,7 @@ export function FloatingApp() {
       <div
         className={`dw-fl-root${capsuleQuickOpen ? " is-popover-open" : ""}${interacting ? " is-interacting" : ""}`}
         style={rootStyle}
+        data-platform={macPlatform ? "macos" : undefined}
         data-theme={effectiveTheme}
         data-view="capsule"
         data-layer={flState.layer}
@@ -2793,6 +2786,7 @@ export function FloatingApp() {
     <div
       className={`dw-fl-root${popoverOpen ? " is-popover-open" : ""}${ctxMenu ? " is-ctx-open" : ""}${interacting ? " is-interacting" : ""}`}
       style={rootStyle}
+      data-platform={macPlatform ? "macos" : undefined}
       data-theme={effectiveTheme}
       data-view={flState.view}
       data-layer={flState.layer}

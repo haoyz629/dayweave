@@ -603,7 +603,12 @@ fn set_ui_setting(
     key: String,
     value: String,
 ) -> Result<(), String> {
-    with_database_emit(&app, &state, |db| db.set_ui_setting(&key, &value))
+    with_database_emit(&app, &state, |db| db.set_ui_setting(&key, &value))?;
+    #[cfg(target_os = "macos")]
+    if key == "ui.theme_style" {
+        floating_window::sync_native_backdrop_if_open(&app);
+    }
+    Ok(())
 }
 
 #[tauri::command]

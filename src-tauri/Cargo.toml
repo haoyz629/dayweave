@@ -69,13 +69,16 @@ objc2-foundation = { version = "0.3", features = [
   "NSThread",
   "NSValue",
   "block2",
+  "objc2-core-foundation",
 ] }
 objc2-app-kit = { version = "0.3", features = [
   "NSAppearance",
   "NSApplication",
+  "NSBezierPath",
   "NSColor",
   "NSEvent",
   "NSGraphics",
+  "NSImage",
   "NSResponder",
   "NSRunningApplication",
   "NSScreen",

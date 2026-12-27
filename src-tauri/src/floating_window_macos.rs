@@ -11,16 +11,16 @@ use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use objc2::runtime::{Bool, ProtocolObject};
 use objc2::MainThreadOnly;
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSApplication, NSApplicationActivationOptions,
-    NSApplicationDidChangeScreenParametersNotification, NSAutoresizingMaskOptions, NSColor,
-    NSRequestUserAttentionType, NSRunningApplication, NSScreen,
-    NSUserInterfaceItemIdentification, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowCollectionBehavior,
-    NSWindowOrderingMode, NSWorkspace, NSWorkspaceDidWakeNotification,
+    NSApplicationDidChangeScreenParametersNotification, NSAutoresizingMaskOptions, NSBezierPath,
+    NSColor, NSImage, NSImageResizingMode, NSRequestUserAttentionType, NSRunningApplication,
+    NSScreen, NSUserInterfaceItemIdentification, NSView, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
+    NSWindowCollectionBehavior, NSWindowOrderingMode, NSWorkspace, NSWorkspaceDidWakeNotification,
     NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
@@ -30,15 +30,18 @@ use objc2_core_graphics::{
     CGWindowLevelForKey, CGWindowLevelKey,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect,
-    NSSize, NSString,
+    MainThreadMarker, NSEdgeInsets, NSNotification, NSNotificationCenter, NSObjectProtocol,
+    NSPoint, NSRect, NSSize, NSString,
 };
 use objc2_quartz_core::{CALayer, CATransaction};
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
+use crate::AppState;
+
 use super::{
-    clamp_probe_to_monitor, dock_debug_log, handle_display_power_off, normalize_resolved_theme,
-    schedule_display_recovery, trigger_quick_capture, ParsedShortcut, FLOATING_LABEL,
+    clamp_probe_to_monitor, dock_debug_log, handle_display_power_off, normalize_docked_edge,
+    normalize_resolved_theme, schedule_display_recovery, trigger_quick_capture, ParsedShortcut,
+    FLOATING_LABEL, KEY_DOCKED_EDGE, KEY_EDGE_SNAP,
 };
 
 // =========================================================================
@@ -764,6 +767,98 @@ pub fn apply_main_window_chrome(win: &WebviewWindow, is_dark: bool) {
 }
 
 const VIBRANCY_VIEW_ID: &str = "dayweave-vibrancy-backdrop";
+const KEY_THEME_STYLE: &str = "ui.theme_style";
+// AppKit `NSImageResizingModeStretch` is 0 on macOS (opposite of UIKit's 1).
+const MACOS_IMAGE_RESIZING_MODE_STRETCH: NSImageResizingMode = NSImageResizingMode(0);
+
+fn floating_backdrop_corner_radius(theme_style: &str) -> f64 {
+    match theme_style.trim() {
+        "coral" => 10.0,
+        "terrazzo" => 0.0,
+        _ => 8.0,
+    }
+}
+
+fn floating_backdrop_material(_is_dark: bool) -> NSVisualEffectMaterial {
+    // `HUDWindow` delivers macOS's clearest native behind-window frosted glass blur in both
+    // light (~48% tint) and dark (~40% tint) appearances while the CSS veil scales frost density.
+    NSVisualEffectMaterial::HUDWindow
+}
+
+fn vibrancy_mask_square_rect(edge: f64, radius: f64, docked_edge: &str) -> Option<NSRect> {
+    if radius <= 0.0 || edge <= 0.0 {
+        return None;
+    }
+    let strip = radius.min(edge);
+    // `flipped = false` uses standard AppKit bottom-left coordinates (y = 0 at bottom).
+    match normalize_docked_edge(docked_edge) {
+        "left" => Some(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(strip, edge))),
+        "right" => Some(NSRect::new(
+            NSPoint::new(edge - strip, 0.0),
+            NSSize::new(strip, edge),
+        )),
+        "top" => Some(NSRect::new(
+            NSPoint::new(0.0, edge - strip),
+            NSSize::new(edge, strip),
+        )),
+        "bottom" => Some(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(edge, strip))),
+        _ => None,
+    }
+}
+
+fn create_vibrancy_mask_image(radius: f64, docked_edge: &str) -> Option<Retained<NSImage>> {
+    if radius <= 0.0 {
+        return None;
+    }
+    let edge = radius * 2.0 + 2.0;
+    let square_rect = vibrancy_mask_square_rect(edge, radius, docked_edge);
+    let handler = RcBlock::new(move |rect: NSRect| -> Bool {
+        NSColor::blackColor().setFill();
+        let rounded =
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, radius, radius);
+        rounded.fill();
+        if let Some(strip) = square_rect {
+            NSBezierPath::fillRect(strip);
+        }
+        Bool::YES
+    });
+    let img = NSImage::imageWithSize_flipped_drawingHandler(
+        NSSize::new(edge, edge),
+        false,
+        &handler,
+    );
+    img.setCapInsets(NSEdgeInsets {
+        top: radius,
+        left: radius,
+        bottom: radius,
+        right: radius,
+    });
+    img.setResizingMode(MACOS_IMAGE_RESIZING_MODE_STRETCH);
+    Some(img)
+}
+
+fn read_floating_backdrop_mask_spec(app: &AppHandle) -> (f64, String) {
+    let mut theme_style = String::from("skylight");
+    let mut edge_snap = true;
+    let mut docked_edge = String::from("none");
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(db) = state.database.lock() {
+            if let Ok(Some(v)) = db.get_ui_setting(KEY_THEME_STYLE) {
+                theme_style = v;
+            }
+            if let Ok(Some(v)) = db.get_ui_setting(KEY_EDGE_SNAP) {
+                edge_snap = v != "false";
+            }
+            if let Ok(Some(v)) = db.get_ui_setting(KEY_DOCKED_EDGE) {
+                docked_edge = normalize_docked_edge(&v).to_string();
+            }
+        }
+    }
+    if !edge_snap {
+        docked_edge = "none".to_string();
+    }
+    (floating_backdrop_corner_radius(&theme_style), docked_edge)
+}
 
 unsafe fn find_or_create_vibrancy_view(
     mtm: MainThreadMarker,
@@ -787,14 +882,19 @@ unsafe fn find_or_create_vibrancy_view(
     );
     vev.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
     vev.setState(NSVisualEffectState::Active);
-    vev.setWantsLayer(true);
     content_view.addSubview_positioned_relativeTo(&vev, NSWindowOrderingMode::Below, None);
     vev
 }
 
-pub fn apply_native_backdrop(win: &WebviewWindow, opacity: u8, theme: &str, collapsed: bool) {
-    remember_app_handle(win.app_handle());
+pub fn apply_native_backdrop(win: &WebviewWindow, _opacity: u8, theme: &str, collapsed: bool) {
+    let app = win.app_handle();
+    remember_app_handle(app);
     let is_dark = normalize_resolved_theme(theme) == "dark";
+    let (corner_radius, docked_edge) = if collapsed {
+        (0.0, String::from("none"))
+    } else {
+        read_floating_backdrop_mask_spec(app)
+    };
     let win_clone = win.clone();
     let _ = win.run_on_main_thread(move || {
         let Some(mtm) = MainThreadMarker::new() else {
@@ -818,29 +918,25 @@ pub fn apply_native_backdrop(win: &WebviewWindow, opacity: u8, theme: &str, coll
             let Some(content_view) = ns_win.contentView() else {
                 return;
             };
-            content_view.setWantsLayer(true);
             let vev = find_or_create_vibrancy_view(mtm, &content_view);
             vev.setFrame(content_view.bounds());
             if collapsed {
                 vev.setHidden(true);
+                vev.setMaskImage(None);
                 ns_win.setHasShadow(false);
             } else {
                 vev.setHidden(false);
                 vev.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
                 vev.setState(NSVisualEffectState::Active);
-                let material = if is_dark {
-                    NSVisualEffectMaterial::HUDWindow
-                } else {
-                    NSVisualEffectMaterial::Popover
-                };
-                vev.setMaterial(material);
-                let vev_alpha = (0.38 + (f64::from(opacity) / 100.0) * 0.62).clamp(0.38, 1.0);
-                vev.setAlphaValue(vev_alpha);
-                if let Some(layer) = vev.layer() {
-                    layer.setCornerRadius(10.0);
-                    layer.setMasksToBounds(true);
-                }
+                vev.setMaterial(floating_backdrop_material(is_dark));
+                // Keep NSVisualEffectView strictly at alphaValue = 1.0: any alpha < 1.0 forces
+                // group-opacity compositing over CABackdropLayer and destroys/washes out native blur.
+                // Frost density is controlled cleanly by the CSS surface veil above WKWebView.
+                vev.setAlphaValue(1.0);
+                let mask = create_vibrancy_mask_image(corner_radius, &docked_edge);
+                vev.setMaskImage(mask.as_deref());
                 ns_win.setHasShadow(true);
+                ns_win.invalidateShadow();
             }
         }
     });
@@ -1383,6 +1479,7 @@ unsafe fn reset_slide_visuals(ns_win: &NSWindow) {
     }
     if let Some(root_layer) = content_view.layer() {
         root_layer.setMask(None);
+        root_layer.setMasksToBounds(false);
     }
 }
 
@@ -2222,6 +2319,55 @@ mod tests {
         assert!(!full.clamped);
         assert!(!full.suppress_shadow());
         assert_eq!(full.visible_rect_top_left, None);
+    }
+
+    #[test]
+    fn floating_backdrop_radius_material_and_mask_geometry_match_themes_and_dock_edges() {
+        assert_eq!(floating_backdrop_corner_radius("skylight"), 8.0);
+        assert_eq!(floating_backdrop_corner_radius("coral"), 10.0);
+        assert_eq!(floating_backdrop_corner_radius("terrazzo"), 0.0);
+        assert_eq!(floating_backdrop_corner_radius("unknown"), 8.0);
+
+        assert_eq!(floating_backdrop_material(false), NSVisualEffectMaterial::HUDWindow);
+        assert_eq!(floating_backdrop_material(true), NSVisualEffectMaterial::HUDWindow);
+
+        assert_eq!(vibrancy_mask_square_rect(18.0, 8.0, "none"), None);
+        assert_eq!(vibrancy_mask_square_rect(0.0, 0.0, "left"), None);
+        assert_eq!(
+            vibrancy_mask_square_rect(18.0, 8.0, "left"),
+            Some(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(8.0, 18.0)))
+        );
+        assert_eq!(
+            vibrancy_mask_square_rect(18.0, 8.0, "right"),
+            Some(NSRect::new(NSPoint::new(10.0, 0.0), NSSize::new(8.0, 18.0)))
+        );
+        // AppKit flipped = false puts top edge at y = edge - radius and bottom edge at y = 0.
+        assert_eq!(
+            vibrancy_mask_square_rect(18.0, 8.0, "top"),
+            Some(NSRect::new(NSPoint::new(0.0, 10.0), NSSize::new(18.0, 8.0)))
+        );
+        assert_eq!(
+            vibrancy_mask_square_rect(18.0, 8.0, "bottom"),
+            Some(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(18.0, 8.0)))
+        );
+    }
+
+    #[test]
+    fn vibrancy_mask_image_creates_stretchable_9_slice_and_skips_square_theme() {
+        assert!(create_vibrancy_mask_image(0.0, "none").is_none());
+
+        let img = create_vibrancy_mask_image(8.0, "right").expect("rounded mask image");
+        assert_eq!(img.size(), NSSize::new(18.0, 18.0));
+        assert_eq!(
+            img.capInsets(),
+            NSEdgeInsets {
+                top: 8.0,
+                left: 8.0,
+                bottom: 8.0,
+                right: 8.0,
+            }
+        );
+        assert_eq!(img.resizingMode(), MACOS_IMAGE_RESIZING_MODE_STRETCH);
     }
 
     #[test]

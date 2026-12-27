@@ -3879,3 +3879,50 @@ html.dw-floating-doc .dw-tooltip-sub {
   color: var(--w-accent-on);
   box-shadow: none;
 }
+
+/* =========================================================================
+   macOS Native Vibrancy Calibration (Scoped strictly to data-platform="macos")
+   NSVisualEffectView (HUDWindow @ alpha 1.0) already provides full behind-window
+   Gaussian blur + native frost tint; lighten inner chrome/card veils on macOS
+   so the frosted glass breathes across header, body, and board views without
+   affecting Windows Acrylic styling.
+   ========================================================================= */
+:root[data-style="coral"] .dw-fl-root[data-platform="macos"]:not([data-theme="dark"]) {
+  --fl-chrome-bg: color-mix(in oklab, var(--w-shell-bar) 56%, transparent);
+  --fl-card-surface: color-mix(in oklab, var(--w-card) 68%, transparent);
+  --fl-well-bg: color-mix(in oklab, var(--w-input) 66%, transparent);
+}
+:root[data-style="terrazzo"] .dw-fl-root[data-platform="macos"]:not([data-theme="dark"]) {
+  --fl-chrome-bg: color-mix(in oklab, var(--w-shell-bar) 64%, transparent);
+  --fl-card-surface: color-mix(in oklab, var(--w-card) 74%, transparent);
+  --fl-well-bg: color-mix(in oklab, var(--w-input) 72%, transparent);
+}
+
+.dw-fl-root[data-platform="macos"][data-theme="dark"],
+:root[data-style] .dw-fl-root[data-platform="macos"][data-theme="dark"] {
+  --fl-chrome-bg: color-mix(in oklab, var(--w-shell-bar) 46%, transparent);
+  --fl-glass-control: color-mix(in oklab, var(--w-control-bg) 52%, transparent);
+  --fl-glass-control-hover: color-mix(in oklab, var(--w-subtle) 78%, transparent);
+  --fl-row-hover: color-mix(in oklab, var(--w-subtle) 48%, transparent);
+  --fl-card-surface: color-mix(in oklab, var(--w-card) 64%, transparent);
+  --fl-card-surface-hover: color-mix(in oklab, var(--w-card-hover) 78%, transparent);
+  --fl-well-bg: color-mix(in oklab, var(--w-input) 58%, transparent);
+  --fl-well-bg-hover: color-mix(in oklab, var(--w-card) 72%, transparent);
+  --fl-subtle-bg: color-mix(in oklab, var(--w-subtle) 64%, transparent);
+}
+
+.dw-fl-root[data-platform="macos"][data-theme="dark"].is-interacting:not([data-dock-collapsed="true"]) .dw-fl-surface {
+  background: color-mix(in oklab, var(--w-canvas) 62%, transparent);
+}
+.dw-fl-root[data-platform="macos"][data-theme="dark"] .dw-fl-board-cell:not(.is-today):not(.is-selected) {
+  background: color-mix(in oklab, var(--w-card) 46%, transparent);
+}
+.dw-fl-root[data-platform="macos"][data-theme="dark"] .dw-fl-board-cell.is-other:not(.is-selected) {
+  background: color-mix(in oklab, var(--w-bg-base) 30%, transparent);
+}
+.dw-fl-root[data-platform="macos"][data-theme="dark"] .dw-fl-wb-col:not(.is-today) {
+  background: color-mix(in oklab, var(--w-card) 44%, transparent);
+}
+.dw-fl-root[data-platform="macos"][data-theme="dark"] .dw-fl-wb-col.is-weekend:not(.is-today) {
+  background: color-mix(in oklab, var(--w-bg-base) 28%, transparent);
+}

@@ -406,12 +406,26 @@ export function WeekView({
     }
   }, [justWovenTaskId, weekDates, dayDataMap]);
 
+  const closeInlineCreate = useCallback(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.closest(".dw-inline-create")) {
+      active.blur();
+    }
+    const sel = window.getSelection();
+    const anchorEl =
+      sel?.anchorNode instanceof Element ? sel.anchorNode : sel?.anchorNode?.parentElement;
+    if (anchorEl?.closest(".dw-inline-create")) {
+      sel?.removeAllRanges();
+    }
+    setInlineRange(null);
+  }, []);
+
   // Close popovers when changing week or starting drag/select
   useEffect(() => {
     setSubPopover(null);
     setOverlapPopover(null);
-    setInlineRange(null);
-  }, [weekStart]);
+    closeInlineCreate();
+  }, [weekStart, closeInlineCreate]);
 
   useEffect(() => {
     if (dragState?.moved || selectState?.moved) {
@@ -461,12 +475,14 @@ export function WeekView({
   }, [overlapPopover]);
 
   useEffect(() => {
-    if (inlineRange) {
-      window.setTimeout(() => inlineInputRef.current?.focus(), 20);
-    }
+    if (!inlineRange) return;
+    const timer = window.setTimeout(() => {
+      inlineInputRef.current?.focus({ preventScroll: true });
+    }, 20);
+    return () => window.clearTimeout(timer);
   }, [inlineRange]);
 
-  // Dismiss empty inline create on outside click
+  // Dismiss inline create on Escape or outside click while empty
   useEffect(() => {
     if (!inlineRange) return;
     function onPointerDown(e: PointerEvent) {
@@ -474,11 +490,22 @@ export function WeekView({
       const target = e.target as HTMLElement | null;
       if (target?.closest(".dw-inline-create, .dw-fselect-menu")) return;
       if (target?.closest(".dw-week-col") && !target?.closest(".dw-wk-event, .dw-wk-overflow-card")) return;
-      setInlineRange(null);
+      closeInlineCreate();
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector("dialog[open]")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!pending.current) closeInlineCreate();
     }
     document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [inlineRange, inlineTitle, pending]);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [inlineRange, inlineTitle, pending, closeInlineCreate]);
 
   const handleOpenSubPopover = useCallback(
     (id: string, anchorEl: HTMLElement, kind: "task" | "occ") => {
@@ -881,7 +908,7 @@ export function WeekView({
     if (e.button !== 0) return;
     if (pending.current || (inlineRange && inlineTitle.trim())) return;
     if ((e.target as HTMLElement).closest(".dw-wk-event, .dw-wk-overflow-card, .dw-inline-create, button, input")) return;
-    setInlineRange(null);
+    if (inlineRange) closeInlineCreate();
     if (!settings.enableDragCreate) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const relY = Math.max(0, Math.min(TOTAL_MINS, e.clientY - rect.top));
@@ -955,7 +982,7 @@ export function WeekView({
       ),
     );
     if (!ok) return;
-    setInlineRange(null);
+    closeInlineCreate();
     setInlineTitle("");
     setInlinePriority("");
   }
@@ -2409,7 +2436,7 @@ export function WeekView({
                 type="button"
                 className="dw-drawer-close"
                 disabled={saving}
-                onClick={() => setInlineRange(null)}
+                onClick={closeInlineCreate}
                 aria-label="关闭快速创建"
                 {...tip("关闭", { shortcut: "Esc", side: "left" })}
               >
@@ -2424,9 +2451,10 @@ export function WeekView({
                 value={inlineTitle}
                 onChange={(e) => setInlineTitle(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Escape") {
+                  if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
                     e.stopPropagation();
-                    if (!pending.current) setInlineRange(null);
+                    if (!pending.current) closeInlineCreate();
                   }
                 }}
                 placeholder="输入安排标题，回车创建"
@@ -2448,7 +2476,7 @@ export function WeekView({
                   options={inlineTagOptions}
                   onChange={(nextTag) => {
                     setInlineTagId(nextTag);
-                    inlineInputRef.current?.focus();
+                    inlineInputRef.current?.focus({ preventScroll: true });
                   }}
                 />
               </div>
@@ -2461,7 +2489,7 @@ export function WeekView({
                   options={inlinePriorityOptions}
                   onChange={(nextPrio) => {
                     setInlinePriority(nextPrio);
-                    inlineInputRef.current?.focus();
+                    inlineInputRef.current?.focus({ preventScroll: true });
                   }}
                 />
               </div>

@@ -714,13 +714,33 @@ export function DayTimeline({
     });
   }, [justWovenTaskId, dayTasks, dayChildren, dayOccs]);
 
-  useEffect(() => {
-    if (inlineRange) {
-      window.setTimeout(() => inlineInputRef.current?.focus(), 20);
+  const closeInlineCreate = useCallback(() => {
+    // Blur any focused control inside the inline-create popover before unmounting it
+    // from `.dw-timeline-grid`. In WebKit/WKWebView, removing a focused <input> inside
+    // an overflow-y scroll container collapses the selection onto the parent grid and
+    // jumps `.dw-timeline-scroll` upward.
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.closest(".dw-inline-create")) {
+      active.blur();
     }
+    const sel = window.getSelection();
+    const anchorEl =
+      sel?.anchorNode instanceof Element ? sel.anchorNode : sel?.anchorNode?.parentElement;
+    if (anchorEl?.closest(".dw-inline-create")) {
+      sel?.removeAllRanges();
+    }
+    setInlineRange(null);
+  }, []);
+
+  useEffect(() => {
+    if (!inlineRange) return;
+    const timer = window.setTimeout(() => {
+      inlineInputRef.current?.focus({ preventScroll: true });
+    }, 20);
+    return () => window.clearTimeout(timer);
   }, [inlineRange]);
 
-  // Dismiss empty inline-create popover when clicking outside (or on an existing event block)
+  // Dismiss inline-create popover on Escape, or when clicking outside (or on an existing event block) while empty
   useEffect(() => {
     if (!inlineRange) return;
     function onPointerDown(e: PointerEvent) {
@@ -728,11 +748,22 @@ export function DayTimeline({
       const target = e.target as HTMLElement | null;
       if (target?.closest(".dw-inline-create, .dw-fselect-menu")) return;
       if (target?.closest(".dw-timeline-grid") && !target?.closest(".dw-event-block")) return;
-      setInlineRange(null);
+      closeInlineCreate();
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector("dialog[open]")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!pending.current) closeInlineCreate();
     }
     document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [inlineRange, inlineTitle, pending]);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [inlineRange, inlineTitle, pending, closeInlineCreate]);
 
   const interactionDepsRef = useRef({
     snapStep: settings.snapStep,
@@ -1074,11 +1105,11 @@ export function DayTimeline({
   const isToday = selectedDate === todayDate;
 
   function handleGridMouseDown(e: React.MouseEvent) {
-    if (!settings.enableDragCreate || e.button !== 0) return;
+    if (e.button !== 0) return;
     if (pending.current || (inlineRange && inlineTitle.trim())) return;
     if ((e.target as HTMLElement).closest(".dw-event-block, .dw-inline-create")) return;
-    if (!gridRef.current) return;
-    setInlineRange(null);
+    if (inlineRange) closeInlineCreate();
+    if (!settings.enableDragCreate || !gridRef.current) return;
     const rect = gridRef.current.getBoundingClientRect();
     const relY = Math.max(0, Math.min(TOTAL_MINS, e.clientY - rect.top));
     const step = e.altKey ? 5 : settings.snapStep;
@@ -1123,7 +1154,7 @@ export function DayTimeline({
     if (!inlineRange || pending.current) return;
     const raw = inlineTitle.trim();
     if (!raw) {
-      inlineInputRef.current?.focus();
+      inlineInputRef.current?.focus({ preventScroll: true });
       return;
     }
     const { tagId, cleaned } = extractTagFromText(raw, tags);
@@ -1139,7 +1170,7 @@ export function DayTimeline({
         ? "P2"
         : inlinePriority;
     if (!(await save(() => onInlineCreateTask(titleWithoutPrio || raw, resolvedTag, resolvedPrio, date, startMin, duration)))) return;
-    setInlineRange(null);
+    closeInlineCreate();
     setInlineTitle("");
     setInlinePriority("");
   }
@@ -2623,7 +2654,7 @@ export function DayTimeline({
                       type="button"
                       className="dw-drawer-close"
                       disabled={saving}
-                      onClick={() => setInlineRange(null)}
+                      onClick={closeInlineCreate}
                       aria-label="关闭快速创建"
                       {...tip("关闭", { shortcut: "Esc", side: "left" })}
                     >
@@ -2638,9 +2669,10 @@ export function DayTimeline({
                       value={inlineTitle}
                       onChange={(e) => setInlineTitle(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === "Escape") {
+                        if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+                          e.preventDefault();
                           e.stopPropagation();
-                          if (!pending.current) setInlineRange(null);
+                          if (!pending.current) closeInlineCreate();
                         }
                       }}
                       placeholder="输入安排标题，回车创建"
@@ -2662,7 +2694,7 @@ export function DayTimeline({
                         options={inlineTagOptions}
                         onChange={(nextTag) => {
                           setInlineTagId(nextTag);
-                          inlineInputRef.current?.focus();
+                          inlineInputRef.current?.focus({ preventScroll: true });
                         }}
                       />
                     </div>
@@ -2675,7 +2707,7 @@ export function DayTimeline({
                         options={inlinePriorityOptions}
                         onChange={(nextPrio) => {
                           setInlinePriority(nextPrio);
-                          inlineInputRef.current?.focus();
+                          inlineInputRef.current?.focus({ preventScroll: true });
                         }}
                       />
                     </div>

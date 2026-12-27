@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -12,6 +12,7 @@ import {
 import {
   archLabelForTarget,
   expandHomePath,
+  stageVersionedReleaseDir,
   updaterArtifactPaths,
 } from "./build-macos-dmg.mjs";
 
@@ -159,4 +160,49 @@ test("macOS build helpers produce non-colliding arch-specific updater filenames"
   assert.equal(path.basename(x64.tarball), "Dayweave_0.2.21_x64.app.tar.gz");
   assert.equal(path.basename(x64.sig), "Dayweave_0.2.21_x64.app.tar.gz.sig");
   assert.notEqual(path.basename(arm.tarball), path.basename(x64.tarball));
+});
+
+test("stageVersionedReleaseDir collects DMGs, tarballs, and merged latest.json into v<version>", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "dayweave-stage-test-"));
+  try {
+    const srcDir = path.join(dir, "src");
+    const releaseDir = path.join(dir, "artifacts", "v0.2.5");
+    writeFileSync(path.join(dir, "keep"), "");
+    const armDmg = path.join(dir, "Dayweave_0.2.5_aarch64.dmg");
+    const armTar = path.join(dir, "Dayweave_0.2.5_aarch64.app.tar.gz");
+    const x64Dmg = path.join(dir, "Dayweave_0.2.5_x64.dmg");
+    const x64Tar = path.join(dir, "Dayweave_0.2.5_x64.app.tar.gz");
+    for (const f of [armDmg, x64Dmg]) writeFileSync(f, Buffer.from("dmg-bytes"));
+    for (const f of [armTar, x64Tar]) {
+      writeFileSync(f, TEST_PAYLOAD);
+      writeFileSync(`${f}.sig`, TEST_SIGNATURE);
+    }
+
+    // Stage arm64 first, then x64 incrementally — both platforms must be preserved in latest.json.
+    stageVersionedReleaseDir({
+      version: "0.2.5",
+      pubkey: TEST_PUBLIC_KEY,
+      releaseDir,
+      withUpdate: true,
+      results: [{ target: "aarch64-apple-darwin", dmgPath: armDmg, tarballPath: armTar, sigPath: `${armTar}.sig` }],
+    });
+    const staged = stageVersionedReleaseDir({
+      version: "0.2.5",
+      pubkey: TEST_PUBLIC_KEY,
+      releaseDir,
+      withUpdate: true,
+      results: [{ target: "x86_64-apple-darwin", dmgPath: x64Dmg, tarballPath: x64Tar, sigPath: `${x64Tar}.sig` }],
+    });
+
+    assert.equal(staged.manifestPath, path.join(releaseDir, "latest.json"));
+    const manifest = JSON.parse(readFileSync(staged.manifestPath, "utf8"));
+    assert.deepEqual(Object.keys(manifest.platforms), ["darwin-aarch64", "darwin-x86_64"]);
+    assert.ok(existsSync(path.join(releaseDir, "Dayweave_0.2.5_aarch64.dmg")));
+    assert.ok(existsSync(path.join(releaseDir, "Dayweave_0.2.5_x64.dmg")));
+    assert.ok(existsSync(path.join(releaseDir, "Dayweave_0.2.5_aarch64.app.tar.gz")));
+    assert.ok(existsSync(path.join(releaseDir, "Dayweave_0.2.5_x64.app.tar.gz")));
+    void srcDir;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

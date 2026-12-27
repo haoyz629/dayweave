@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -15,6 +16,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  buildUpdateManifest,
   loadDefaultProjectUpdateConfig,
   verifyMinisignSignature,
 } from "./generate-update-manifest.mjs";
@@ -319,6 +321,66 @@ function buildSingleTarget({ target, version, pubkey, reuseApp, withUpdate, buil
   };
 }
 
+export function platformKeyForTarget(target) {
+  if (target === "aarch64-apple-darwin") return "darwin-aarch64";
+  if (target === "x86_64-apple-darwin") return "darwin-x86_64";
+  return null;
+}
+
+export function stageVersionedReleaseDir({
+  version,
+  pubkey,
+  results,
+  releaseDir,
+  withUpdate,
+}) {
+  mkdirSync(releaseDir, { recursive: true });
+
+  const stagedFiles = [];
+  const artifacts = {};
+  for (const item of results) {
+    if (item.dmgPath && existsSync(item.dmgPath)) {
+      const destDmg = path.join(releaseDir, path.basename(item.dmgPath));
+      copyFileSync(item.dmgPath, destDmg);
+      stagedFiles.push(destDmg);
+    }
+    if (withUpdate && item.tarballPath && existsSync(item.tarballPath)) {
+      const destTarball = path.join(releaseDir, path.basename(item.tarballPath));
+      copyFileSync(item.tarballPath, destTarball);
+      stagedFiles.push(destTarball);
+      const platformKey = platformKeyForTarget(item.target);
+      if (platformKey) {
+        artifacts[platformKey] = {
+          filePath: item.tarballPath,
+          sigPath: item.sigPath ?? `${item.tarballPath}.sig`,
+        };
+      }
+    }
+  }
+
+  let manifestPath = null;
+  if (withUpdate && Object.keys(artifacts).length > 0) {
+    manifestPath = path.join(releaseDir, "latest.json");
+    let baseManifest = null;
+    if (existsSync(manifestPath)) {
+      const existing = JSON.parse(readFileSync(manifestPath, "utf8"));
+      if (String(existing?.version ?? "").replace(/^v/, "") === String(version).replace(/^v/, "")) {
+        baseManifest = existing;
+      }
+    }
+    const manifest = buildUpdateManifest({
+      version,
+      pubkey,
+      baseManifest,
+      artifacts,
+    });
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+    stagedFiles.push(manifestPath);
+  }
+
+  return { releaseDir, stagedFiles, manifestPath };
+}
+
 async function runCli() {
   const args = process.argv.slice(2);
   const passthroughIdx = args.indexOf("--");
@@ -365,6 +427,19 @@ async function runCli() {
     );
   }
 
+  const releaseDirArg = getOption("--release-dir");
+  const releaseDir = releaseDirArg
+    ? path.resolve(expandHomePath(releaseDirArg))
+    : path.join(ROOT, "artifacts", `v${version}`);
+
+  const staged = stageVersionedReleaseDir({
+    version,
+    pubkey,
+    results,
+    releaseDir,
+    withUpdate,
+  });
+
   console.log("\n🎉 macOS 构建汇总：");
   for (const item of results) {
     console.log(`  - [${item.archLabel}] DMG: ${item.dmgPath}`);
@@ -373,9 +448,13 @@ async function runCli() {
       console.log(`  - [${item.archLabel}] 签名:   ${item.sigPath}`);
     }
   }
+  console.log(`\n📁 版本发布目录已整理：${staged.releaseDir}`);
+  for (const file of staged.stagedFiles) {
+    console.log(`  - ${path.basename(file)} (${formatMiB(statSync(file).size)})`);
+  }
   if (withUpdate) {
     console.log(
-      `\n💡 下一步可合并生成多平台 latest.json：\n   npm run update:manifest -- --base <Windows的latest.json> --auto-mac -o ./latest.json --force`,
+      `\n💡 下一步可合并 Windows 的 latest.json 到同一版本目录：\n   npm run update:manifest -- --base <Windows的latest.json> --auto-mac -o ${path.join(staged.releaseDir, "latest.json")} --force`,
     );
   }
 }

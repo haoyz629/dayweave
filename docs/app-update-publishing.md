@@ -39,11 +39,12 @@ npm run tauri:build:mac:release
 脚本会：
 1. 在编译前先用 1 秒预检私钥、密码（交互式无回显输入，不落 shell 历史）以及与 `tauri.update.conf.json` 公钥的匹配性；
 2. 依次编译并打包 `aarch64-apple-darwin`（Apple Silicon）和 `x86_64-apple-darwin`（Intel）；
-3. 校验 `.app` 整包签名，自动将更新产物重命名为不冲突的带架构文件名并完成 Minisign 验签，同时输出 `ULMO`（LZMA）压缩的 `.dmg`：
-   - `src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/Dayweave_<版本号>_aarch64.dmg`
-   - `src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Dayweave_<版本号>_aarch64.app.tar.gz`（及 `.sig`）
-   - `src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/Dayweave_<版本号>_x64.dmg`
-   - `src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Dayweave_<版本号>_x64.app.tar.gz`（及 `.sig`）
+3. 校验 `.app` 整包签名，自动将更新产物重命名为不冲突的带架构文件名并完成 Minisign 验签，输出 `ULMO`（LZMA）压缩的 `.dmg`，并自动将可直接上传的 5 个文件整理进版本目录 `artifacts/v<版本号>/`：
+   - `artifacts/v<版本号>/Dayweave_<版本号>_aarch64.dmg`
+   - `artifacts/v<版本号>/Dayweave_<版本号>_aarch64.app.tar.gz`
+   - `artifacts/v<版本号>/Dayweave_<版本号>_x64.dmg`
+   - `artifacts/v<版本号>/Dayweave_<版本号>_x64.app.tar.gz`
+   - `artifacts/v<版本号>/latest.json`（含 `darwin-aarch64`、`darwin-x86_64`）
 
 如需单独构建某一个架构，可运行：
 

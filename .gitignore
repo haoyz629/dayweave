@@ -31,3 +31,8 @@ docs/local-mcp-server-plan.md
 
 # Machine-specific Cargo mirror config
 .cargo/
+
+# macOS metadata & local updater signing keys
+.DS_Store
+Dayweave-Signing*
+*.key

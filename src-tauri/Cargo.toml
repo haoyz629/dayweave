@@ -117,3 +117,9 @@ objc2-user-notifications = { version = "0.3", features = [
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

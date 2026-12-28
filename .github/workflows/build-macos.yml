@@ -8,18 +8,7 @@ on:
 
 jobs:
   build-macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: aarch64
-            target: aarch64-apple-darwin
-            runner: macos-latest
-          - arch: x64
-            target: x86_64-apple-darwin
-            runner: macos-latest
-
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-latest
 
     steps:
       - uses: actions/checkout@v4
@@ -32,7 +21,7 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -46,21 +35,36 @@ jobs:
         run: npm run test:frontend
 
       - name: Run Rust tests (native host target)
-        if: matrix.arch == 'aarch64'
         run: npm run test:rust
 
-      - name: Build macOS DMG & updater (${{ matrix.arch }})
+      - name: Build macOS DMG & updater (aarch64)
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: node scripts/build-macos-dmg.mjs --target ${{ matrix.target }} --update
+        run: node scripts/build-macos-dmg.mjs --target aarch64-apple-darwin --update
 
-      - name: Upload DMG & updater artifacts
+      - name: Upload DMG & updater artifacts (aarch64)
         uses: actions/upload-artifact@v4
         with:
-          name: dayweave-macos-${{ matrix.arch }}
+          name: dayweave-macos-aarch64
           path: |
-            src-tauri/target/${{ matrix.target }}/release/bundle/dmg/Dayweave_*_${{ matrix.arch }}.dmg
-            src-tauri/target/${{ matrix.target }}/release/bundle/macos/Dayweave_*_${{ matrix.arch }}.app.tar.gz
-            src-tauri/target/${{ matrix.target }}/release/bundle/macos/Dayweave_*_${{ matrix.arch }}.app.tar.gz.sig
+            src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/Dayweave_*_aarch64.dmg
+            src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Dayweave_*_aarch64.app.tar.gz
+            src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Dayweave_*_aarch64.app.tar.gz.sig
+          if-no-files-found: error
+
+      - name: Build macOS DMG & updater (x64)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node scripts/build-macos-dmg.mjs --target x86_64-apple-darwin --update
+
+      - name: Upload DMG & updater artifacts (x64)
+        uses: actions/upload-artifact@v4
+        with:
+          name: dayweave-macos-x64
+          path: |
+            src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/Dayweave_*_x64.dmg
+            src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Dayweave_*_x64.app.tar.gz
+            src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Dayweave_*_x64.app.tar.gz.sig
           if-no-files-found: error

@@ -99,6 +99,8 @@
 
 ## 本地开发
 
+当前源码版本为 `v0.2.21`。
+
 技术栈：**Tauri v2 · React · TypeScript · Rust · SQLite**。在 Windows 上准备好 Node.js 22+、Rust 工具链和 [Tauri 构建依赖](https://v2.tauri.app/start/prerequisites/#windows)，然后在仓库根目录运行：
 
 ```powershell

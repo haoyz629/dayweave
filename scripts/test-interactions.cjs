@@ -387,6 +387,10 @@ function fixture(mode) {
       case 'set_floating_locked':
         state.floating = {...(state.floating ?? {theme:'dark', view:'today'}), locked: Boolean(args.locked)};
         return structuredClone(state.floating);
+      case 'set_floating_view':
+        state.floating = {...(state.floating ?? {theme:'dark', view:'today', locked:false}), view: args.view};
+        return structuredClone(state.floating);
+      case 'update_floating_drag': return 'none';
       case 'list_recurring_occurrences_range': return state.occurrences.filter(o=>o.occurrenceDate>=args.fromDate && o.occurrenceDate<=args.toDate);
       case 'set_ui_setting':
         state.snap.settings[args.key] = args.value;
@@ -397,6 +401,32 @@ function fixture(mode) {
       case 'check_app_update': return state.availableVersion ?? null;
       case 'download_app_update':
       case 'install_app_update': return null;
+      case 'create_tag_pair': {
+        const {parentName,name,color} = args;
+        if (state.snap.tags.some(t=>[parentName,name].includes(t.name))) throw '标签已存在';
+        const parent = {id:'parent-'+calls.length,name:parentName,color,parentId:''};
+        const child = {id:'child-'+calls.length,name,color,parentId:parent.id};
+        state.snap.tags.push(parent,child);
+        return [parent,child];
+      }
+      case 'create_tag': {
+        const clean = String(args.name ?? '').trim().replace(/^#/, '').trim();
+        if (!clean || [...clean].length > 24) throw '标签名称必须为 1 至 24 个字符';
+        if (state.snap.tags.some(t => t.name.toLowerCase() === clean.toLowerCase())) {
+          throw `标签「${clean}」已存在`;
+        }
+        const parentId = String(args.parentId ?? '').trim();
+        let color = args.color || 'blue';
+        if (parentId) {
+          const parent = state.snap.tags.find(t => t.id === parentId);
+          if (!parent) throw '找不到指定的父标签';
+          if (parent.parentId) throw '二级标签下不能再创建子标签';
+          color = parent.color;
+        }
+        const created = { id: 'tg-' + calls.length, name: clean, color, parentId };
+        state.snap.tags.push(created);
+        return created;
+      }
       case 'delete_tag': {
         state.snap.tags = state.snap.tags.filter(t=>t.id!==args.tagId);
         for (const d of state.snap.drafts) if (d.tagId===args.tagId) d.tagId='';
@@ -908,7 +938,7 @@ async function run() {
     const js=(fn,...args)=>evaluate(`(${fn})(${args.map(x=>JSON.stringify(x)).join(',')})`);
     const wait=async expression=>{for(let i=0;i<150;i++){if(await evaluate(`Boolean(${expression})`))return;await pause(40);}throw Error(`Wait timed out: ${expression}\n${JSON.stringify(errors)}\n${await evaluate('document.body.innerText.slice(0,1000)')}`);};
     const click=selector=>js(s=>document.querySelector(s).click(),selector);
-    const press=async (key,mods=0)=>{const code=key.length===1?'Key'+key.toUpperCase():key;const v={Escape:27,Tab:9,Enter:13,Backspace:8,ArrowUp:38,ArrowDown:40,a:65,n:78}[key];await rpc('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:v,modifiers:mods,...(key==='Enter'?{text:'\r',unmodifiedText:'\r'}:{})});await rpc('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:v,modifiers:mods});};
+    const press=async (key,mods=0)=>{const code=key.length===1?'Key'+key.toUpperCase():key;const v={Escape:27,Tab:9,Enter:13,Backspace:8,ArrowUp:38,ArrowDown:40,ArrowLeft:37,ArrowRight:39,a:65,n:78}[key];await rpc('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:v,modifiers:mods,...(key==='Enter'?{text:'\r',unmodifiedText:'\r'}:{})});await rpc('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:v,modifiers:mods});};
     const type=s=>rpc('Input.insertText',{text:s});
     const trace=()=>evaluate('audit.calls.map(x=>x.cmd)');
     const log=(name,data)=>console.log(name,JSON.stringify(data));
@@ -1356,6 +1386,130 @@ async function run() {
       assert.deepEqual(await js(() => [...document.querySelectorAll('.dw-history-nav button')].map(b => getComputedStyle(b).opacity)), ['0.4','1']);
       log('WORKSPACE_HISTORY',{layout:[960,1280],module:true,view:true,date:true,keyboard:true,disabledEdges:true,branchReset:true,unsavedProtection:true,navigationWrites:0});
 
+      await pointerByText('.dw-event-title','Audit initial');
+      await wait('document.querySelector(".dw-insp-title-input")');
+      const shortTitleState = await js(() => {
+        const el = document.querySelector('.dw-insp-title-input');
+        return {
+          tag: el.tagName,
+          value: el.value,
+          height: el.getBoundingClientRect().height,
+          clipped: el.scrollHeight > el.clientHeight + 1,
+          toggleCount: document.querySelectorAll('.dw-insp-title-toggle').length,
+        };
+      });
+      assert.equal(shortTitleState.tag, 'TEXTAREA');
+      assert.equal(shortTitleState.value, 'Audit initial');
+      assert.equal(shortTitleState.clipped, false);
+      assert.equal(shortTitleState.toggleCount, 0);
+
+      const longTitle = '完成 Q4 客户端架构评审文档编写并与前后端团队对齐接口变更与发布排期';
+      await js(() => { const el = document.querySelector('.dw-insp-title-input'); el.focus(); el.select(); });
+      await type(longTitle);
+      await wait('document.querySelector(".dw-insp-title-toggle")?.getAttribute("aria-expanded") === "true"');
+      await press('Enter');
+      const expandedTitleState = await js(() => {
+        const el = document.querySelector('.dw-insp-title-input');
+        const toggle = document.querySelector('.dw-insp-title-toggle');
+        const tr = toggle.getBoundingClientRect();
+        return {
+          value: el.value,
+          hasNewline: el.value.includes('\n'),
+          height: el.getBoundingClientRect().height,
+          clipped: el.scrollHeight > el.clientHeight + 1,
+          expanded: toggle.getAttribute('aria-expanded'),
+          label: toggle.getAttribute('aria-label'),
+          toggleLeft: tr.left,
+          toggleTop: tr.top,
+        };
+      });
+      assert.equal(expandedTitleState.value, longTitle);
+      assert.equal(expandedTitleState.hasNewline, false);
+      assert.ok(expandedTitleState.height >= shortTitleState.height + 18, `expected multiline height > single line (${expandedTitleState.height} vs ${shortTitleState.height})`);
+      assert.equal(expandedTitleState.clipped, false);
+      assert.equal(expandedTitleState.expanded, 'true');
+      assert.equal(expandedTitleState.label, '收起标题');
+
+      await click('.dw-insp-title-toggle');
+      await wait('document.querySelector(".dw-insp-title-collapsed") && !document.querySelector(".dw-insp-title-input")');
+      const collapsedTitleState = await js(() => {
+        const el = document.querySelector('.dw-insp-title-collapsed');
+        const cs = getComputedStyle(el);
+        const toggle = document.querySelector('.dw-insp-title-toggle');
+        const tr = toggle.getBoundingClientRect();
+        return {
+          text: el.textContent,
+          height: el.getBoundingClientRect().height,
+          textOverflow: cs.textOverflow,
+          whiteSpace: cs.whiteSpace,
+          overflowX: cs.overflowX,
+          overflowing: el.scrollWidth > el.clientWidth,
+          expanded: toggle.getAttribute('aria-expanded'),
+          label: toggle.getAttribute('aria-label'),
+          toggleLeft: tr.left,
+          toggleTop: tr.top,
+        };
+      });
+      assert.equal(collapsedTitleState.text, longTitle);
+      assert.ok(Math.abs(collapsedTitleState.height - shortTitleState.height) <= 1.5, `collapsed height should match 1 line (${collapsedTitleState.height} vs ${shortTitleState.height})`);
+      assert.equal(collapsedTitleState.textOverflow, 'ellipsis');
+      assert.equal(collapsedTitleState.whiteSpace, 'nowrap');
+      assert.equal(collapsedTitleState.overflowX, 'hidden');
+      assert.equal(collapsedTitleState.overflowing, true);
+      assert.equal(collapsedTitleState.expanded, 'false');
+      assert.equal(collapsedTitleState.label, '展开标题');
+      assert.ok(Math.abs(collapsedTitleState.toggleLeft - expandedTitleState.toggleLeft) <= 1, 'toggle X should stay fixed');
+      assert.ok(Math.abs(collapsedTitleState.toggleTop - expandedTitleState.toggleTop) <= 1, 'toggle Y should stay fixed');
+
+      await click('.dw-insp-title-toggle');
+      await wait('document.querySelector(".dw-insp-title-input") && !document.querySelector(".dw-insp-title-collapsed")');
+      assert.ok(Math.abs(await evaluate('document.querySelector(".dw-insp-title-input").getBoundingClientRect().height') - expandedTitleState.height) <= 1.5);
+
+      await click('.dw-insp-title-toggle');
+      await wait('document.querySelector(".dw-insp-title-collapsed")');
+      await click('.dw-insp-title-collapsed');
+      await wait('document.activeElement === document.querySelector(".dw-insp-title-input")');
+      assert.equal(await evaluate('document.querySelector(".dw-insp-title-input").selectionStart'), longTitle.length);
+
+      await js(() => { const el = document.querySelector('.dw-insp-title-input'); el.focus(); el.select(); });
+      await type('短标题');
+      await wait('!document.querySelector(".dw-insp-title-toggle")');
+      const shrunkHeight = await evaluate('document.querySelector(".dw-insp-title-input").getBoundingClientRect().height');
+      assert.ok(Math.abs(shrunkHeight - shortTitleState.height) <= 1.5, `shrunk height should match 1 line (${shrunkHeight} vs ${shortTitleState.height})`);
+
+      await js(() => { const el = document.querySelector('.dw-insp-title-input'); el.focus(); el.select(); });
+      await type(longTitle);
+      await wait('document.querySelector(".dw-insp-title-toggle[aria-expanded=true]")');
+      await byText('.dw-drawer-right button','保存');
+      await wait('!document.querySelector(".dw-drawer-right")');
+
+      await pointerByText('.dw-event-title', longTitle);
+      await wait('document.querySelector(".dw-insp-title-input")');
+      await pause(80);
+      const reopenedLongState = await js(() => {
+        const el = document.querySelector('.dw-insp-title-input');
+        const toggle = document.querySelector('.dw-insp-title-toggle');
+        return {
+          height: el?.getBoundingClientRect().height ?? 0,
+          expanded: toggle?.getAttribute('aria-expanded') ?? null,
+        };
+      });
+      assert.equal(reopenedLongState.expanded, 'true', 'reopening a saved long-title task must stay auto-expanded with toggle visible');
+      assert.ok(reopenedLongState.height >= shortTitleState.height + 18);
+
+      await click('.dw-insp-title-toggle');
+      await wait('document.querySelector(".dw-insp-title-collapsed")');
+      await press('Escape');
+      await wait('!document.querySelector(".dw-drawer-right")');
+      await pointerByText('.dw-event-title', longTitle);
+      await wait('document.querySelector(".dw-insp-title-input") && document.querySelector(".dw-insp-title-toggle[aria-expanded=true]")');
+
+      await js(() => { const el = document.querySelector('.dw-insp-title-input'); el.focus(); el.select(); });
+      await type('Audit initial');
+      await byText('.dw-drawer-right button','保存');
+      await wait('!document.querySelector(".dw-drawer-right")');
+      log('INSPECTOR_TITLE_ADAPTIVE',{shortSingleLine:true,autoExpandMultiline:true,noEnterNewline:true,collapseEllipsis:true,toggleStablePos:true,clickCollapsedFocuses:true,shrinksBack:true,reopenPersistedLong:true});
+
       await open('escape preserves draft');
       await click('.dw-modal button[aria-label="安排方式"]');
       await wait('!!document.querySelector("[role=listbox]")');
@@ -1655,7 +1809,7 @@ async function run() {
       await wait('!!document.querySelector(".dw-event-title")');
       await pointerByText('.dw-event-title','Audit initial');
       await wait('!!document.querySelector(".dw-drawer-right")');
-      await js(()=>{const input=document.querySelector('.dw-drawer-right input[type=text]');input.focus();});
+      await js(()=>{const input=document.querySelector('.dw-drawer-right .dw-insp-title-input');input.focus();});
       await type(' edited');
       await wait('!!document.querySelector(".dw-insp-dirty-badge")');
       await press('Escape');
@@ -2082,7 +2236,7 @@ async function run() {
       assert.deepEqual(await js(() => [...document.querySelectorAll('.dw-upcoming-title')].map(e => e.textContent)), ['Mini calendar drop', 'Month drop', 'send']);
       assert.deepEqual(await js(() => [...document.querySelectorAll('.dw-upcoming-when')].map(e => e.textContent)), ['明天 09:30', '后天 09:30', '2027/1/1 全天']);
       await click('.dw-upcoming-row');
-      await wait('document.querySelector(".dw-drawer-right input[placeholder=任务标题]")?.value === "Mini calendar drop"');
+      await wait('document.querySelector(".dw-drawer-right textarea[placeholder=任务标题]")?.value === "Mini calendar drop"');
       await wait('[...document.querySelectorAll(".dw-timeline-grid .dw-event-title")].some(el=>el.textContent === "Mini calendar drop")');
       assert.equal(await writes('update_task'), 6);
       await click('.dw-pool-tabs [role=tab]:nth-child(1)');
@@ -2129,6 +2283,230 @@ async function run() {
       await click('.dw-settings-pomo-chimes button');
       assert.equal(await evaluate('audit.calls.filter(x=>x.cmd==="play_pomodoro_chime").length'), 1);
       log('MAIN_POMODORO',{oneClickToggle:true,titleBar:true,blockEntry:true,switchConfirm:true,settingsChime:true});
+
+      const pointerOn = async selector => {
+        const {x,y} = await js(s=>{const r=document.querySelector(s).getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};},selector);
+        await rpc('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});
+        await rpc('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1});
+      };
+      // Quick capture: missing tag prompts user and waits for explicit confirmation (create / keep-text / tag-only / sub-tag / cancel)
+      const beforeTagWrites = await writes('create_tag');
+      const beforeTaskWrites = await writes('create_task');
+      await js(() => document.querySelector('.dw-quick-input').focus());
+      await type('明天 写方案 #新项目');
+      await wait('document.querySelector(".dw-qc-ac-item.is-create-tag")?.textContent?.includes("新建标签「新项目」")');
+      await wait('document.querySelector(".dw-quick-preview .dw-qc-chip.is-pending-tag")?.textContent?.includes("新项目")');
+      assert.equal(await writes('create_tag'), beforeTagWrites);
+      assert.equal(await writes('create_task'), beforeTaskWrites);
+      await press('Enter');
+      await wait('document.querySelector(".dw-top-capture .dw-qc-tag-confirm")');
+      assert.equal(await evaluate('document.querySelector(".dw-top-capture .dw-qc-tag-btn.is-primary")?.textContent?.trim()'), '新建并继续输入');
+      assert.equal(await count('.dw-top-capture .dw-qc-tag-btn.is-secondary'), 0);
+      assert.equal(await writes('create_tag'), beforeTagWrites, 'must wait for user confirmation before creating tag');
+      assert.equal(await writes('create_task'), beforeTaskWrites, 'must not create task before tag confirmation');
+      await press('Escape');
+      await wait('!document.querySelector(".dw-top-capture .dw-qc-tag-confirm") && document.activeElement.matches(".dw-quick-input")');
+      assert.equal(await evaluate('document.querySelector(".dw-quick-input").value'), '明天 写方案 #新项目');
+      assert.equal(await writes('create_tag'), beforeTagWrites);
+      await press('Enter');
+      await wait('document.querySelector(".dw-top-capture .dw-qc-tag-confirm")');
+      assert.equal(await evaluate('document.querySelector(".dw-top-capture .dw-qc-tag-btn.is-primary")?.textContent?.trim()'), '新建并创建任务');
+      await pointerOn('.dw-top-capture .dw-qc-tag-swatch[aria-label="翠绿"]');
+      await pointerOn('.dw-top-capture .dw-qc-tag-btn.is-primary');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_tag").length === ${beforeTagWrites + 1} && audit.calls.filter(x=>x.cmd==="create_task").length === ${beforeTaskWrites + 1} && !document.querySelector(".dw-top-capture .composer.opened")`);
+      const createdNewTag = await evaluate('audit.snap.tags.find(t=>t.name==="新项目")');
+      assert.ok(createdNewTag && createdNewTag.color === 'emerald' && !createdNewTag.parentId);
+      const createdNewTagTask = await evaluate('audit.snap.tasks.at(-1)');
+      assert.equal(createdNewTagTask.title, '写方案');
+      assert.equal(createdNewTagTask.tagId, createdNewTag.id);
+
+      // Direct submit after skipping autocomplete (#parent/child + space + content -> Enter -> Enter creates both tags and task)
+      await js(() => document.querySelector('.dw-quick-input').focus());
+      await type('#直通父/直通子 核对账单');
+      assert.equal(await count('.dw-top-capture .dw-qc-ac-pop'), 0);
+      await wait('document.querySelector(".dw-quick-preview .dw-qc-chip.is-pending-tag")?.textContent?.includes("直通子")');
+      await press('Enter');
+      await wait('document.activeElement.matches(".dw-top-capture .dw-qc-tag-btn.is-primary")');
+      assert.equal(await evaluate('document.querySelector(".dw-top-capture .dw-qc-tag-btn.is-primary")?.textContent?.trim()'), '新建并创建任务');
+      await press('Enter');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_tag_pair").length === 1 && audit.calls.filter(x=>x.cmd==="create_task").length === ${beforeTaskWrites + 2} && !document.querySelector(".dw-top-capture .composer.opened")`);
+      const directParentTag = await evaluate('audit.snap.tags.find(t=>t.name==="直通父")');
+      const directChildTag = await evaluate('audit.snap.tags.find(t=>t.name==="直通子")');
+      assert.ok(directParentTag && directChildTag && directChildTag.parentId === directParentTag.id);
+      const directTask = await evaluate('audit.snap.tasks.at(-1)');
+      assert.equal(directTask.title, '核对账单');
+      assert.equal(directTask.tagId, directChildTag.id);
+
+      // Failure recovery: tag created on submit but create_task fails -> replaces token & closes confirm so retry does not recreate tag
+      await js(() => document.querySelector('.dw-quick-input').focus());
+      await type('#容错标签 补单');
+      await press('Enter');
+      await wait('document.activeElement.matches(".dw-top-capture .dw-qc-tag-btn.is-primary")');
+      await fault('create_task', true);
+      await press('Enter');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_tag").length === ${beforeTagWrites + 2} && !document.querySelector(".dw-top-capture .dw-qc-tag-confirm") && document.activeElement.matches(".dw-quick-input") && document.activeElement.value === "#容错标签 补单"`);
+      assert.equal(await writes('create_task'), beforeTaskWrites + 3);
+      await fault('create_task', false);
+      await press('Enter');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_task").length === ${beforeTaskWrites + 4} && !document.querySelector(".dw-top-capture .composer.opened")`);
+      assert.equal(await writes('create_tag'), beforeTagWrites + 2, 'retry after task failure must not recreate tag');
+      const retryTask = await evaluate('audit.snap.tasks.at(-1)');
+      assert.equal(retryTask.title, '补单');
+      assert.equal(retryTask.tagId, await evaluate('audit.snap.tags.find(t=>t.name==="容错标签").id'));
+
+      // Keep as plain text without creating a tag
+      await js(() => document.querySelector('.dw-quick-input').focus());
+      await type('修复 #402 接口超时');
+      await press('Enter');
+      await wait('document.querySelector(".dw-top-capture .dw-qc-tag-confirm")');
+      await click('.dw-top-capture .dw-qc-tag-btn.is-secondary');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_task").length === ${beforeTaskWrites + 5} && !document.querySelector(".dw-top-capture .composer.opened")`);
+      assert.equal(await writes('create_tag'), beforeTagWrites + 2, 'keep-as-text must not create a tag');
+      const plainTextTask = await evaluate('audit.snap.tasks.at(-1)');
+      assert.equal(plainTextTask.title, '修复 #402 接口超时');
+      assert.equal(plainTextTask.tagId, '');
+
+      // Tag-only input creates the tag and keeps the input open for typing a title (both AC insert and submit with trailing space)
+      await js(() => document.querySelector('.dw-quick-input').focus());
+      await type('#仅建标签');
+      await press('Enter');
+      await wait('document.querySelector(".dw-top-capture .dw-qc-tag-btn.is-primary")?.textContent?.trim() === "新建并继续输入"');
+      await click('.dw-top-capture .dw-qc-tag-btn.is-primary');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_tag").length === ${beforeTagWrites + 3}`);
+      await wait('!document.querySelector(".dw-top-capture .dw-qc-tag-confirm") && document.querySelector(".dw-quick-input").value === "#仅建标签 "');
+      assert.equal(await writes('create_task'), beforeTaskWrites + 5, 'tag-only creation must not submit an empty task');
+      await js(() => {
+        const el = document.querySelector('.dw-quick-input');
+        el.focus();
+        el.setSelectionRange(0, el.value.length);
+      });
+      await press('Backspace');
+      await type('#仅建提交 ');
+      assert.equal(await count('.dw-top-capture .dw-qc-ac-pop'), 0);
+      await press('Enter');
+      await wait('document.activeElement.matches(".dw-top-capture .dw-qc-tag-btn.is-primary")');
+      assert.equal(await evaluate('document.querySelector(".dw-top-capture .dw-qc-tag-btn.is-primary")?.textContent?.trim()'), '新建并继续输入');
+      assert.equal(await count('.dw-top-capture .dw-qc-tag-btn.is-secondary'), 1);
+      await press('Enter');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_tag").length === ${beforeTagWrites + 4} && !document.querySelector(".dw-top-capture .dw-qc-tag-confirm") && document.activeElement.matches(".dw-quick-input") && document.activeElement.value === "#仅建提交 "`);
+      assert.equal(await writes('create_task'), beforeTaskWrites + 5, 'tag-only submit must still return to draft without creating an empty task');
+      await press('Escape');
+      await wait('!document.querySelector(".dw-top-capture .composer.opened")');
+
+      // Hierarchical 2nd-level tag creation under existing top-level tag (#workshop/联调子项)
+      await js(() => {
+        const el = document.querySelector('.dw-quick-input');
+        el.focus();
+        el.setSelectionRange(0, el.value.length);
+      });
+      await press('Backspace');
+      await wait('document.querySelector(".dw-quick-input").value === ""');
+      await type('接口联调 #workshop/联调子项');
+      await wait('document.querySelector(".dw-qc-ac-item.is-create-tag")');
+      await pointerOn('.dw-qc-ac-item.is-create-tag');
+      await wait('document.querySelector(".dw-top-capture .dw-qc-tag-confirm-inherit")?.textContent?.includes("沿用一级标签的颜色")');
+      assert.equal(await evaluate('document.querySelector(".dw-qc-tag-confirm-name").textContent'), '#workshop / 联调子项');
+      assert.equal(await count('.dw-top-capture .dw-qc-swatch-keys'), 0);
+      assert.equal(await count('.dw-top-capture .dw-qc-tag-swatch'), 0, 'sub-tag must inherit parent color');
+      await wait('document.activeElement.matches(".dw-top-capture .dw-qc-tag-btn.is-primary")');
+      await press('ArrowRight');
+      assert.equal(await count('.dw-top-capture .dw-qc-tag-swatch'), 0);
+      await pointerOn('.dw-top-capture .dw-qc-tag-btn.is-primary');
+      await wait('document.activeElement.matches(".dw-quick-input") && document.activeElement.value === "接口联调 #联调子项 "');
+      assert.equal(await writes('create_task'), beforeTaskWrites + 5);
+      await press('Enter');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_tag").length === ${beforeTagWrites + 5} && audit.calls.filter(x=>x.cmd==="create_task").length === ${beforeTaskWrites + 6}`);
+      const createdSubTag = await evaluate('audit.snap.tags.find(t=>t.name==="联调子项")');
+      assert.ok(createdSubTag && createdSubTag.parentId === 'shop' && createdSubTag.color === 'rose');
+      const createdSubTagTask = await evaluate('audit.snap.tasks.at(-1)');
+      assert.equal(createdSubTagTask.title, '接口联调');
+      assert.equal(createdSubTagTask.tagId, createdSubTag.id);
+
+      // ArrowDown / ArrowUp navigates through existing items onto the footer "+ 新建标签" option (#work -> workshop, workshop/联调子项, + 新建标签「work」)
+      await wait('!document.querySelector(".dw-top-capture .composer.opened")');
+      await js(() => document.querySelector('.dw-quick-input').focus());
+      await type('#work');
+      await wait('document.querySelector(".dw-qc-tag-tip")?.textContent.includes("#父标签/子标签")');
+      await wait('document.querySelector(".dw-qc-ac-list .dw-qc-ac-item.is-active")?.textContent?.includes("workshop") && document.querySelector(".dw-qc-ac-create-foot .dw-qc-ac-item")?.textContent?.includes("新建标签「work」")');
+      await press('ArrowDown');
+      await wait('document.querySelector(".dw-qc-ac-list .dw-qc-ac-item.is-active")?.textContent?.includes("联调子项")');
+      await press('ArrowDown');
+      await wait('document.querySelector(".dw-qc-ac-create-foot .dw-qc-ac-item.is-active")?.getAttribute("aria-selected") === "true"');
+      await press('ArrowUp');
+      await wait('document.querySelector(".dw-qc-ac-list .dw-qc-ac-item.is-active")?.textContent?.includes("联调子项")');
+      await press('ArrowUp');
+      await wait('document.querySelector(".dw-qc-ac-list .dw-qc-ac-item.is-active")?.textContent?.includes("#workshop")');
+      await press('ArrowUp');
+      await wait('document.querySelector(".dw-qc-ac-create-foot .dw-qc-ac-item.is-active")?.getAttribute("aria-selected") === "true"');
+      await press('Enter');
+      await wait('document.querySelector(".dw-top-capture .dw-qc-tag-confirm-name")?.textContent === "#work"');
+      assert.equal(await writes('create_tag'), beforeTagWrites + 5, 'selecting footer via keyboard must still wait for confirmation');
+      await press('Escape');
+      await wait('!document.querySelector(".dw-top-capture .dw-qc-tag-confirm") && document.activeElement.matches(".dw-quick-input")');
+      await press('Escape');
+      await wait('!document.querySelector(".dw-top-capture .composer.opened")');
+      await js(() => {
+        const el = document.querySelector('.dw-quick-input');
+        el.focus();
+        el.select();
+      });
+      await type('拟定 #周报草稿');
+      await wait('document.querySelector(".dw-qc-ac-item.is-create-tag")');
+      await press('Enter');
+      await wait('document.activeElement.matches(".dw-top-capture .dw-qc-tag-btn.is-primary")');
+      const selectedColor = () => evaluate(`document.activeElement.matches('.dw-qc-tag-swatch[aria-checked=true]') && document.activeElement.getAttribute("aria-label")`);
+      await press('ArrowLeft');
+      assert.equal(await selectedColor(), '玫红');
+      await press('ArrowRight');
+      assert.equal(await selectedColor(), '蓝色');
+      await press('ArrowRight');
+      assert.equal(await selectedColor(), '靛蓝');
+      assert.equal(await count('.dw-qc-swatch-keys kbd'), 2);
+      assert.equal(await evaluate('document.querySelector(".dw-qc-tag-confirm-color-label").textContent'), '靛蓝');
+      assert.ok(await js(() => {
+        const dot = document.querySelector('.dw-qc-tag-confirm-name .dw-qc-ac-dot');
+        const swatch = document.querySelector('.dw-qc-tag-swatch[aria-checked=true] > span');
+        return getComputedStyle(dot).backgroundColor === getComputedStyle(swatch).backgroundColor;
+      }));
+      assert.equal(await writes('create_tag'), beforeTagWrites + 5);
+      await press('Enter');
+      await wait('document.activeElement.matches(".dw-quick-input") && document.activeElement.value === "拟定 #周报草稿 "');
+      assert.equal(await writes('create_task'), beforeTaskWrites + 6);
+      assert.equal(await evaluate('audit.snap.tags.find(t=>t.name==="周报草稿").color'), 'indigo');
+      await type('第一版');
+      await pointerOn('.dw-top-capture button.commit');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_task").length === ${beforeTaskWrites + 7}`);
+      assert.equal(await writes('create_tag'), beforeTagWrites + 6);
+      assert.equal(await evaluate('audit.snap.tasks.at(-1).title'), '拟定 第一版');
+      assert.equal(await evaluate('audit.snap.tasks.at(-1).tagId'), await evaluate('audit.snap.tags.find(t=>t.name==="周报草稿").id'));
+      await wait('!document.querySelector(".dw-top-capture .composer.opened")');
+      await js(() => document.querySelector('.dw-quick-input').focus());
+      await type('整理需求 #新项目组/原型评审');
+      await wait('document.querySelector(".dw-qc-ac-item.is-create-tag")?.textContent.includes("同时新建两级标签")');
+      await press('Enter');
+      await wait('document.activeElement.matches(".dw-top-capture .dw-qc-tag-btn.is-primary")');
+      assert.equal(await evaluate('document.querySelector(".dw-qc-tag-confirm-msg").textContent'), '同时新建两级标签');
+      await press('ArrowLeft');
+      await press('Escape');
+      await wait('document.activeElement.matches(".dw-quick-input") && document.activeElement.value === "整理需求 #新项目组/原型评审"');
+      assert.equal(await writes('create_tag_pair'), 1);
+      await press('Enter');
+      await wait('document.activeElement.matches(".dw-top-capture .dw-qc-tag-btn.is-primary")');
+      await fault('create_tag_pair',true);
+      await press('ArrowLeft');
+      await press('Enter');
+      await wait('audit.calls.filter(x=>x.cmd==="create_tag_pair").length === 2 && document.querySelector(".dw-top-capture .dw-qc-tag-btn.is-primary:enabled")');
+      assert.equal(await evaluate('document.querySelector(".dw-quick-input").value'), '整理需求 #新项目组/原型评审');
+      assert.equal(await evaluate('audit.snap.tags.some(t=>t.name==="新项目组" || t.name==="原型评审")'), false);
+      assert.equal(await writes('create_task'), beforeTaskWrites + 7);
+      await fault('create_tag_pair',false);
+      await pointerOn('.dw-top-capture .dw-qc-tag-btn.is-primary');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_tag_pair").length === 3 && audit.calls.filter(x=>x.cmd==="create_task").length === ${beforeTaskWrites + 8} && !document.querySelector(".dw-top-capture .composer.opened")`);
+      assert.deepEqual(await evaluate('audit.calls.findLast(x=>x.cmd==="create_tag_pair").args'), {parentName:'新项目组',name:'原型评审',color:'rose'});
+      assert.equal(await evaluate('audit.snap.tasks.at(-1).tagId'),await evaluate('audit.snap.tags.find(t=>t.name==="原型评审").id'));
+      assert.equal(await evaluate('audit.snap.tasks.at(-1).title'), '整理需求');
+      log('QUICK_NEW_TAG_CONFIRM',{createPair:true,directSubmitPair:true,taskFailRetry:true,pairRetry:true,cancelEscape:true,createWithColor:true,keepPlainText:true,tagOnly:true,tagOnlySubmit:true,subTagInherit:true,arrowFooterSelect:true,colorArrows:true,resumeTyping:true});
+
       await rpc('Emulation.setFocusEmulationEnabled',{enabled:true});
       await rpc('Page.navigate',{url:`http://127.0.0.1:${port}/?window=floating&capsule`});
       const capInput = '.dw-fl-cap-quick input';
@@ -2136,11 +2514,6 @@ async function run() {
       const resize = 'set_floating_capsule_quick_open';
       const lastHold = 'audit.calls.filter(x=>x.cmd==="set_floating_dock_hold").at(-1)?.args.hold';
       const focused = `document.activeElement.matches(${JSON.stringify(capInput)})`;
-      const pointerOn = async selector => {
-        const {x,y} = await js(s=>{const r=document.querySelector(s).getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};},selector);
-        await rpc('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});
-        await rpc('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1});
-      };
       await wait('document.querySelector(".dw-fl-capsule") && [...audit.events.values()].includes("floating-quick-capture") && [...audit.events.values()].includes("floating-quick-capture-dismiss")');
       const hotkey = async () => {
         await js(()=>audit.emit('floating-quick-capture'));
@@ -2212,6 +2585,161 @@ async function run() {
       await js(()=>audit.emit('floating-state-updated',{view:'today',lastExpandedView:'today',visible:true,layer:'top',theme:'light',opacity:16,hoverClarify:true,locked:false,edgeSnap:true,dockedEdge:'left',dockCollapsed:true,shortcut:'Alt+Shift+Space',launchOnStart:true}));
       await wait(`!document.activeElement.matches('.dw-fl-quick-input') && ${lastHold} === false`);
       log('CAPSULE_QUICK_DISMISSAL',{autoFocus:true,hotkeyDismiss:true,dockCollapseBlur:true,windowBlur:true,outsideClick:true,focusRace:true,draft:true,tab:true,escape:true,noHideAction:true,clickSubmit:true,enterSubmit:true});
+
+      // Floating capsule & today quick capture new-tag confirmation
+      await rpc('Emulation.setDeviceMetricsOverride',{width:364,height:308,deviceScaleFactor:1,mobile:false});
+      await js(()=>audit.emit('floating-state-updated',{view:'capsule',lastExpandedView:'today',visible:true,layer:'top',theme:'light',opacity:16,hoverClarify:true,locked:false,edgeSnap:true,dockedEdge:'right',dockCollapsed:false,shortcut:'Alt+Shift+Space',launchOnStart:true}));
+      await wait('document.querySelector(".dw-fl-root[data-view=\\"capsule\\"]")');
+      const flTagBefore = await writes('create_tag');
+      const flTaskBefore = await writes('create_task');
+      await hotkey();
+      await type('胶囊任务 #');
+      await wait('document.querySelector(".dw-fl-cap-quick .dw-qc-tag-tip")');
+      const checkCapMenu = async () => {
+        const box = await js(() => {
+          const menu = document.querySelector('.dw-fl-cap-quick .dw-qc-ac-pop');
+          const rect = menu.getBoundingClientRect();
+          const foot = menu.querySelector('.dw-qc-ac-create-foot')?.getBoundingClientRect();
+          return { top: rect.top, bottom: rect.bottom, footBottom: foot?.bottom, height: innerHeight };
+        });
+        assert.ok(box.bottom <= box.height && box.top >= 0 && (!box.footBottom || box.footBottom <= box.bottom), JSON.stringify(box));
+      };
+      await checkCapMenu();
+      await type('wo');
+      await wait('document.querySelector(".dw-fl-cap-quick .dw-qc-ac-create-foot")');
+      await checkCapMenu();
+      await press('Backspace');
+      await press('Backspace');
+      await type('胶囊新签');
+      await press('Enter');
+      await wait('document.querySelector(".dw-fl-cap-quick .dw-qc-tag-confirm")');
+      await wait(`audit.calls.filter(x=>x.cmd===${JSON.stringify(resize)}).at(-1)?.args.menu === true && ${lastHold} === true`);
+      assert.equal(await writes('create_tag'), flTagBefore);
+      assert.equal(await writes('create_task'), flTaskBefore);
+      await press('Escape');
+      await wait(`!document.querySelector(".dw-fl-cap-quick .dw-qc-tag-confirm") && ${focused}`);
+      assert.equal(await evaluate(`document.querySelector(${JSON.stringify(capInput)}).value`), '胶囊任务 #胶囊新签');
+      await press('Enter');
+      await wait('document.querySelector(".dw-fl-cap-quick .dw-qc-tag-confirm") && document.activeElement.matches(".dw-qc-tag-btn.is-primary")');
+      assert.equal(await evaluate('document.querySelector(".dw-fl-cap-quick .dw-qc-tag-btn.is-primary")?.textContent?.trim()'), '新建并创建任务');
+      await press('Enter');
+      await closed();
+      await wait(`audit.calls.filter(x=>x.cmd==="create_tag").length === ${flTagBefore + 1} && audit.calls.filter(x=>x.cmd==="create_task").length === ${flTaskBefore + 1}`);
+      const capTag = await evaluate('audit.snap.tags.find(t=>t.name==="胶囊新签")');
+      const capTask = await evaluate('audit.snap.tasks.at(-1)');
+      assert.ok(capTag && capTask.title === '胶囊任务' && capTask.tagId === capTag.id);
+
+      // Capsule direct submit after skipping autocomplete (#parent/child + space + content)
+      await hotkey();
+      await type('#胶囊父/胶囊子 胶囊直通');
+      assert.equal(await count('.dw-fl-cap-quick .dw-qc-ac-pop'), 0);
+      await press('Enter');
+      await wait('document.querySelector(".dw-fl-cap-quick .dw-qc-tag-confirm") && document.activeElement.matches(".dw-qc-tag-btn.is-primary")');
+      assert.equal(await evaluate('document.querySelector(".dw-fl-cap-quick .dw-qc-tag-btn.is-primary")?.textContent?.trim()'), '新建并创建任务');
+      await press('Enter');
+      await closed();
+      await wait(`audit.calls.filter(x=>x.cmd==="create_tag_pair").length === 1 && audit.calls.filter(x=>x.cmd==="create_task").length === ${flTaskBefore + 2}`);
+      const capPairChild = await evaluate('audit.snap.tags.find(t=>t.name==="胶囊子")');
+      const capPairTask = await evaluate('audit.snap.tasks.at(-1)');
+      assert.ok(capPairChild && capPairTask.title === '胶囊直通' && capPairTask.tagId === capPairChild.id);
+
+      await rpc('Emulation.setDeviceMetricsOverride',{width:364,height:480,deviceScaleFactor:1,mobile:false});
+      await js(()=>audit.emit('floating-state-updated',{view:'today',lastExpandedView:'today',visible:true,layer:'top',theme:'dark',opacity:16,hoverClarify:true,locked:false,edgeSnap:true,dockedEdge:'left',dockCollapsed:false,shortcut:'Alt+Shift+Space',launchOnStart:true}));
+      await wait('document.documentElement.dataset.theme==="dark" && document.querySelector(".dw-fl-quick-input")');
+      await js(()=>document.querySelector('.dw-fl-quick-input').focus());
+      await type('浮窗事项 #浮窗暗签');
+      await press('Enter');
+      await wait('document.querySelector(".dw-fl-quick-wrap .dw-qc-tag-confirm.is-top")');
+      const flConfirmGeom = await js(() => {
+        const box = document.querySelector('.dw-fl-quick-wrap .dw-qc-tag-confirm.is-top').getBoundingClientRect();
+        const btns = [...document.querySelectorAll('.dw-fl-quick-wrap .dw-qc-tag-btn')].map(b => {
+          const r = b.getBoundingClientRect();
+          return { text: b.textContent.trim(), left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom), width: Math.round(r.width), height: Math.round(r.height) };
+        });
+        return { innerWidth, innerHeight, box: { left: Math.round(box.left), right: Math.round(box.right), top: Math.round(box.top), bottom: Math.round(box.bottom), width: Math.round(box.width), height: Math.round(box.height) }, btns };
+      });
+      assert.ok(
+        flConfirmGeom.box.left >= 0 && flConfirmGeom.box.right <= flConfirmGeom.innerWidth
+          && flConfirmGeom.box.top >= 0 && flConfirmGeom.box.bottom <= flConfirmGeom.innerHeight
+          && flConfirmGeom.btns.length === 2
+          && flConfirmGeom.btns.every(r => r.width > 20 && r.height > 18 && r.right <= flConfirmGeom.box.right + 1),
+        `floating dark confirm bar must fit within viewport without clipping: ${JSON.stringify(flConfirmGeom)}`,
+      );
+      await wait('document.activeElement.matches(".dw-fl-quick-wrap .dw-qc-tag-btn.is-primary")');
+      await press('ArrowRight');
+      await press('ArrowRight');
+      assert.equal(await selectedColor(), '翠绿');
+      await press('Enter');
+      await wait('document.activeElement.matches(".dw-fl-quick-input") && document.activeElement.value === "浮窗事项 #浮窗暗签 "');
+      assert.equal(await writes('create_task'), flTaskBefore + 2);
+      await type('补充');
+      await press('Enter');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_tag").length === ${flTagBefore + 2} && audit.calls.filter(x=>x.cmd==="create_task").length === ${flTaskBefore + 3}`);
+      const flTag = await evaluate('audit.snap.tags.find(t=>t.name==="浮窗暗签")');
+      const flTask = await evaluate('audit.snap.tasks.at(-1)');
+      assert.ok(flTag?.color === 'emerald' && flTask.title === '浮窗事项 补充' && flTask.tagId === flTag.id);
+
+      // Floating today dark submit flow (3 buttons fit within 364px and Enter creates tag + task in one step)
+      await js(()=>document.querySelector('.dw-fl-quick-input').focus());
+      await type('#浮窗直通 暗色提交');
+      await press('Enter');
+      await wait('document.querySelector(".dw-fl-quick-wrap .dw-qc-tag-confirm.is-top") && document.activeElement.matches(".dw-fl-quick-wrap .dw-qc-tag-btn.is-primary")');
+      const flSubmitGeom = await js(() => {
+        const box = document.querySelector('.dw-fl-quick-wrap .dw-qc-tag-confirm.is-top').getBoundingClientRect();
+        const btns = [...document.querySelectorAll('.dw-fl-quick-wrap .dw-qc-tag-btn')].map(b => {
+          const r = b.getBoundingClientRect();
+          return { text: b.textContent.trim(), left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom), width: Math.round(r.width), height: Math.round(r.height) };
+        });
+        return { innerWidth, innerHeight, box: { left: Math.round(box.left), right: Math.round(box.right), top: Math.round(box.top), bottom: Math.round(box.bottom), width: Math.round(box.width), height: Math.round(box.height) }, btns };
+      });
+      assert.ok(
+        flSubmitGeom.box.left >= 0 && flSubmitGeom.box.right <= flSubmitGeom.innerWidth
+          && flSubmitGeom.box.top >= 0 && flSubmitGeom.box.bottom <= flSubmitGeom.innerHeight
+          && flSubmitGeom.btns.length === 3
+          && flSubmitGeom.btns.at(-1).text === '新建并创建任务'
+          && flSubmitGeom.btns.every(r => r.width > 20 && r.height > 18 && r.right <= flSubmitGeom.box.right + 1),
+        `floating dark submit confirm bar (3 buttons) must fit within viewport without clipping: ${JSON.stringify(flSubmitGeom)}`,
+      );
+      await press('ArrowRight');
+      assert.equal(await selectedColor(), '靛蓝');
+      await press('Enter');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_tag").length === ${flTagBefore + 3} && audit.calls.filter(x=>x.cmd==="create_task").length === ${flTaskBefore + 4} && !document.querySelector(".dw-fl-quick-wrap .dw-qc-tag-confirm")`);
+      const flDirectTag = await evaluate('audit.snap.tags.find(t=>t.name==="浮窗直通")');
+      const flDirectTask = await evaluate('audit.snap.tasks.at(-1)');
+      assert.ok(flDirectTag?.color === 'indigo' && flDirectTask.title === '暗色提交' && flDirectTask.tagId === flDirectTag.id);
+
+      // Floating quick capture: ArrowDown selects footer "+ 新建标签" when partial tag matches (#浮窗 -> #浮窗暗签, #浮窗直通 + 新建标签「浮窗」)
+      await js(()=>document.querySelector('.dw-fl-quick-input').focus());
+      await type('#浮窗');
+      await wait('document.querySelector(".dw-fl-quick-wrap .dw-qc-ac-list .dw-qc-ac-item.is-active")?.textContent?.includes("浮窗暗签") && document.querySelector(".dw-fl-quick-wrap .dw-qc-ac-create-foot .dw-qc-ac-item")?.textContent?.includes("新建标签「浮窗」")');
+      await press('ArrowDown');
+      await press('ArrowDown');
+      await wait('document.querySelector(".dw-fl-quick-wrap .dw-qc-ac-create-foot .dw-qc-ac-item.is-active")?.getAttribute("aria-selected") === "true"');
+      await press('Enter');
+      await wait('document.querySelector(".dw-fl-quick-wrap .dw-qc-tag-confirm-name")?.textContent === "#浮窗"');
+      await press('Escape');
+      await wait('!document.querySelector(".dw-fl-quick-wrap .dw-qc-tag-confirm") && document.activeElement.matches(".dw-fl-quick-input")');
+      await press('Escape');
+      await wait('document.querySelector(".dw-fl-quick-input").value === ""');
+      await rpc('Emulation.setDeviceMetricsOverride',{width:760,height:520,deviceScaleFactor:1,mobile:false});
+      await js(()=>audit.emit('floating-state-updated',{...audit.floating,view:'week-board',visible:true,dockCollapsed:false}));
+      await wait('document.querySelector(".dw-fl-wb-add-btn")');
+      const boardDate = await evaluate('document.querySelector(".dw-fl-wb-col").dataset.colDate');
+      await click('.dw-fl-wb-add-btn');
+      await wait('document.activeElement.matches(".dw-fl-wb-inline-input")');
+      await type('跟进 #本周/周看板标签 客户');
+      await press('Enter');
+      await wait('document.activeElement.matches(".dw-qc-tag-btn.is-primary")');
+      assert.equal(await evaluate('document.querySelector(".dw-fl-wb-tag-confirm .dw-qc-tag-btn.is-primary")?.textContent?.trim()'), '新建并创建任务');
+      await press('Enter');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_tag_pair").length === 2 && audit.calls.filter(x=>x.cmd==="create_task").length === ${flTaskBefore + 5} && !document.querySelector(".dw-fl-wb-inline-input")`);
+      assert.equal(await evaluate('audit.snap.tags.find(t=>t.name==="周看板标签").parentId'), await evaluate('audit.snap.tags.find(t=>t.name==="本周").id'));
+      const boardTask = await evaluate('audit.snap.tasks.at(-1)');
+      assert.equal(boardTask.title, '跟进 客户');
+      assert.equal(boardTask.date, boardDate);
+      assert.equal(boardTask.tagId, await evaluate('audit.snap.tags.find(t=>t.name==="周看板标签").id'));
+      log('QUICK_NEW_TAG_CONFIRM_FLOATING',{capsuleTall:true,capsuleEscape:true,capsuleEnterConfirm:true,capsuleDirectPairSubmit:true,todayDarkFit:true,todayDarkSubmitFit:true,arrowFooterSelect:true,weekBoardDirectSubmit:true});
+
       // The timer lives in its own webview. Sidebar entry points must leave the clock alone.
       for (const theme of ['light','dark']) {
         for (const [view,width,height] of [['today',364,480],['week-compact',364,520],['week-board',760,520],['month-compact',364,540],['month-board',668,496],['capsule',364,46]]) {
@@ -2595,7 +3123,7 @@ async function run() {
       assert.deepEqual(headerMetrics.toolOrder, ['打开番茄浮窗','浮窗设置','收起为精简悬浮条']);
       assert.equal(headerMetrics.leftLockBadge, false);
       await click('.dw-fl-tools [aria-label="打开番茄浮窗"]');
-      assert.equal(await writes('open_pomodoro_window'),1);
+      assert.equal(await writes('toggle_pomodoro_window'),1);
       await click('.dw-fl-tools [aria-label="浮窗设置"]');
       await wait('document.querySelector(".dw-fl-popover")');
       assert.equal(await count('.dw-fl-popover [role=switch]'),2);
@@ -2615,8 +3143,53 @@ async function run() {
       assert.equal(await count('.dw-fl-title-btn[data-dw-tip-kbd]'),0);
       await click('.dw-fl-pop-close');
       await wait('!document.querySelector(".dw-fl-popover")');
-      await click('.dw-fl-title-btn');
-      assert.equal(await writes(openMain),1);
+      const pointerAction = async (selector, dx = 0, dy = 0) => {
+        const pt = await js(s => {
+          const el = document.querySelector(s);
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+        }, selector);
+        assert.ok(pt, `Expected element for pointer action: ${selector}`);
+        await rpc('Input.dispatchMouseEvent', {type:'mouseMoved', x:pt.x, y:pt.y});
+        await rpc('Input.dispatchMouseEvent', {type:'mousePressed', x:pt.x, y:pt.y, button:'left', buttons:1, clickCount:1});
+        if (dx || dy) {
+          await rpc('Input.dispatchMouseEvent', {type:'mouseMoved', x:pt.x + dx, y:pt.y + dy, button:'left', buttons:1});
+        }
+        await rpc('Input.dispatchMouseEvent', {type:'mouseReleased', x:pt.x + dx, y:pt.y + dy, button:'left', buttons:0, clickCount:1});
+      };
+      await pointerAction('.dw-fl-title-btn');
+      await wait(`audit.calls.filter(c=>c.cmd===${JSON.stringify(openMain)}).length===1`);
+      assert.equal(await writes('begin_floating_drag'),0,'clicking floating header title must not start drag');
+      assert.deepEqual(
+        await evaluate(`audit.calls.filter(c=>c.cmd===${JSON.stringify(openMain)}).at(-1).args`),
+        {date:'2026-10-01', taskId:null, calendarView:'day'},
+      );
+      await pointerAction('.dw-fl-title-btn', 2, 1);
+      await wait(`audit.calls.filter(c=>c.cmd===${JSON.stringify(openMain)}).length===2`);
+      assert.equal(await writes('begin_floating_drag'),0,'small pointer jitter on title must remain a click');
+      await pointerAction('.dw-fl-title-btn', 16, 0);
+      await wait('audit.calls.filter(c=>c.cmd==="end_floating_drag").length===1');
+      assert.equal(await writes('begin_floating_drag'),1,'dragging from passthrough title must still drag window');
+      assert.equal(await writes(openMain),2,'dragging from passthrough title must not open main window');
+      await pointerAction('.dw-fl-title-btn');
+      await wait(`audit.calls.filter(c=>c.cmd===${JSON.stringify(openMain)}).length===3`);
+      await click('.dw-fl-view-switch [role=tab]:nth-child(3)');
+      await wait('document.querySelector(".dw-fl-root").dataset.view==="month-compact"');
+      await click('.dw-fl-nav-seg[aria-label="下个月"]');
+      await pointerAction('.dw-fl-title-btn');
+      await wait(`audit.calls.filter(c=>c.cmd===${JSON.stringify(openMain)}).length===4`);
+      const monthFocusArgs = await evaluate(`audit.calls.filter(c=>c.cmd===${JSON.stringify(openMain)}).at(-1).args`);
+      assert.equal(monthFocusArgs.calendarView, 'month');
+      assert.match(monthFocusArgs.date, /^2026-11-/);
+      await click('.dw-fl-tools [aria-label="收起为精简悬浮条"]');
+      await wait('document.querySelector(".dw-fl-cap-title-btn")');
+      await pointerAction('.dw-fl-cap-title-btn');
+      await wait(`audit.calls.filter(c=>c.cmd===${JSON.stringify(openMain)}).length===5`);
+      await click('.dw-fl-cap-acts [aria-label^="展开"]');
+      await wait('document.querySelector(".dw-fl-view-switch")');
+      await click('.dw-fl-view-switch [role=tab]:nth-child(1)');
+      await wait('document.querySelector(".dw-fl-root").dataset.view==="today"');
       await js(() => document.querySelector('.dw-fl-head').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})));
       assert.doesNotMatch(await evaluate('document.querySelector(".dw-fl-ctx-menu").innerText'),/Ctrl\+M|隐藏/);
       await press('Escape');

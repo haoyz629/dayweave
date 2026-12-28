@@ -1,5 +1,5 @@
-import type { NoteGroup, Priority, ScheduleMode, Tag } from "../types/dayweave.ts";
-import { getParentTag, orderTagsHierarchically } from "./tags.ts";
+import type { NoteGroup, Priority, ScheduleMode, Tag, TagColor } from "../types/dayweave.ts";
+import { getParentTag, getTagParentId, orderTagsHierarchically } from "./tags.ts";
 
 export type QuickCaptureMode = "task" | "note";
 
@@ -10,6 +10,25 @@ export interface QuickCaptureOptions {
   todayDate?: string;
   /** Fallback date (YYYY-MM-DD) when no explicit date token is entered. */
   defaultDate?: string;
+}
+
+export interface PendingQuickTagCandidate {
+  /** Raw token in input, e.g. "#新项目" or "＃工作/后端". */
+  rawToken: string;
+  /** Clean new tag name (1..=24 chars), without leading # or parent prefix. */
+  name: string;
+  /** Existing top-level parent tag id when typed as #父标签/子标签, else "". */
+  parentId: string;
+  /** Parent name for a second-level tag. A name without an id means both tags are new. */
+  parentName: string;
+  /** Inherited parent color for 2nd-level tags, else null. */
+  inheritedColor: TagColor | null;
+  /** Start offset of rawToken in the source string. */
+  start: number;
+  /** End offset of rawToken in the source string. */
+  end: number;
+  /** Source string with rawToken removed. */
+  textWithoutToken: string;
 }
 
 export interface ParsedQuickCapture {
@@ -25,6 +44,9 @@ export interface ParsedQuickCapture {
   hasExplicitTime: boolean;
   hasExplicitDuration: boolean;
   isFlex: boolean;
+  pendingNewTag: PendingQuickTagCandidate | null;
+  titleWithoutPendingTag: string;
+  hasTitleWithoutPendingTag: boolean;
 }
 
 export interface ParsedQuickNoteCapture {
@@ -38,7 +60,7 @@ export interface ParsedQuickNoteCapture {
   linkedDate: string | null;
 }
 
-export type QuickAutocompleteCategory = "priority" | "mode" | "tag" | "group";
+export type QuickAutocompleteCategory = "priority" | "mode" | "tag" | "group" | "create-tag";
 
 export interface QuickAutocompleteItem {
   id: string;
@@ -50,6 +72,7 @@ export interface QuickAutocompleteItem {
   badgeTone?: "p1" | "p2" | "accent" | "neutral";
   dotColor?: string;
   keywords: string[];
+  createTag?: PendingQuickTagCandidate;
 }
 
 export interface QuickAutocompleteMatch {
@@ -57,6 +80,7 @@ export interface QuickAutocompleteMatch {
   triggerEnd: number;
   query: string;
   items: QuickAutocompleteItem[];
+  createTagCandidate?: PendingQuickTagCandidate | null;
 }
 
 const RELATIVE_DATE_OFFSETS: Record<string, number> = {
@@ -649,6 +673,129 @@ export function toggleQuickDirective(
 }
 
 const HASH_BOUNDARY_RE_PREFIX = "(^|\\s|[\\u4e00-\\u9fff\\u3000-\\u303f\\uff00-\\uffef])";
+const TAG_MEANINGFUL_CHAR_RE = /[\p{L}\p{N}\p{Extended_Pictographic}]/u;
+
+function isBuiltinHashDirective(rawBody: string): boolean {
+  const token = `#${rawBody}`;
+  return (
+    PRIORITY_P1_RE.test(token) ||
+    PRIORITY_P2_RE.test(token) ||
+    PRIORITY_CLEAR_RE.test(token) ||
+    FLEX_SINGLE_RE.test(token)
+  );
+}
+
+function hasTagNameCaseInsensitive(tags: Tag[], name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return tags.some((t) => t.name.trim().toLowerCase() === lower);
+}
+
+function isValidNewTagName(name: string): boolean {
+  const clean = name.trim();
+  if (!clean) return false;
+  const charCount = [...clean].length;
+  if (charCount < 1 || charCount > 24) return false;
+  return TAG_MEANINGFUL_CHAR_RE.test(clean);
+}
+
+function resolveNewTagSpec(
+  rawBody: string,
+  tags: Tag[],
+): {
+  name: string;
+  parentId: string;
+  parentName: string;
+  inheritedColor: TagColor | null;
+} | null {
+  const trimmed = rawBody.trim();
+  if (!trimmed || isBuiltinHashDirective(trimmed)) return null;
+
+  if (/[\/／]/.test(trimmed)) {
+    const parts = trimmed.split(/[\/／]/);
+    if (parts.length !== 2) return null;
+    const parentRaw = parts[0].trim();
+    const childRaw = parts[1].trim();
+    if (!parentRaw || !childRaw) return null;
+    const parent = tags.find((t) => t.name.trim().toLowerCase() === parentRaw.toLowerCase());
+    if (parent && getTagParentId(parent)) return null;
+    if (!parent && (!isValidNewTagName(parentRaw) || isBuiltinHashDirective(parentRaw))) return null;
+    if (!isValidNewTagName(childRaw) || isBuiltinHashDirective(childRaw)) return null;
+    if (parentRaw.toLowerCase() === childRaw.toLowerCase() || hasTagNameCaseInsensitive(tags, childRaw)) return null;
+    return {
+      name: childRaw,
+      parentId: parent?.id ?? "",
+      parentName: parent?.name ?? parentRaw,
+      inheritedColor: parent?.color ?? null,
+    };
+  }
+
+  if (!isValidNewTagName(trimmed)) return null;
+  if (hasTagNameCaseInsensitive(tags, trimmed)) return null;
+  return {
+    name: trimmed,
+    parentId: "",
+    parentName: "",
+    inheritedColor: null,
+  };
+}
+
+export function extractPendingNewTagFromText(rawInput: string, tags: Tag[]): PendingQuickTagCandidate | null {
+  if (!rawInput.trim()) return null;
+  if (extractTagFromText(rawInput, tags).tagId) return null;
+
+  const re = new RegExp(`${HASH_BOUNDARY_RE_PREFIX}([#＃])([^\\s#＃]+)(?=\\s|$)`, "g");
+  let found: RegExpExecArray | null;
+  while ((found = re.exec(rawInput)) !== null) {
+    const start = found.index + found[1].length;
+    if (start > 0 && (rawInput[start - 1] === "#" || rawInput[start - 1] === "＃")) continue;
+    const rawToken = found[2] + found[3];
+    const end = start + rawToken.length;
+    const spec = resolveNewTagSpec(found[3], tags);
+    if (!spec) continue;
+    const textWithoutToken = (rawInput.slice(0, start).replace(/[ \t]$/, "") + rawInput.slice(end))
+      .replace(/\s{2,}/g, " ")
+      .trim();
+    return {
+      rawToken,
+      ...spec,
+      start,
+      end,
+      textWithoutToken,
+    };
+  }
+  return null;
+}
+
+export function replacePendingQuickTagToken(
+  rawText: string,
+  candidate: PendingQuickTagCandidate,
+  createdTag: Pick<Tag, "name">,
+  caret?: number,
+): { value: string; nextCaret: number } {
+  let start = candidate.start;
+  let end = candidate.end;
+  if (rawText.slice(start, end) !== candidate.rawToken) {
+    const idx = rawText.indexOf(candidate.rawToken);
+    if (idx === -1) {
+      const trimmed = rawText.trimEnd();
+      const value = trimmed ? `${trimmed} #${createdTag.name} ` : `#${createdTag.name} `;
+      return { value, nextCaret: value.length };
+    }
+    start = idx;
+    end = idx + candidate.rawToken.length;
+  }
+  const before = rawText.slice(0, start);
+  const after = rawText.slice(end);
+  const needsLeadingSpace = before.length > 0 && !/\s$/.test(before);
+  const needsTrailingSpace = after.length === 0 || !/^\s/.test(after);
+  const insertion = `${needsLeadingSpace ? " " : ""}#${createdTag.name}${needsTrailingSpace ? " " : ""}`;
+  // Resume past the separator, preserving the cursor in any text already typed after the tag.
+  const offset = Math.max(needsTrailingSpace ? 0 : 1, (caret ?? end) - end);
+  return {
+    value: `${before}${insertion}${after}`,
+    nextCaret: before.length + insertion.length + Math.min(offset, after.length),
+  };
+}
 
 function extractNamedHashEntity<T extends { id: string; name: string }>(
   text: string,
@@ -750,6 +897,23 @@ export function parseQuickCapture(
   const hasTitle = strippedTitle.length > 0;
   const title = hasTitle ? strippedTitle : "新建事项";
 
+  const pendingNewTag = tagId ? null : extractPendingNewTagFromText(rawInput, tags);
+  let titleWithoutPendingTag = strippedTitle;
+  let hasTitleWithoutPendingTag = hasTitle;
+  if (pendingNewTag) {
+    const { cleaned: withoutDateNoPending } = extractDateFromText(pendingNewTag.textWithoutToken, options);
+    const remainingTitleTokens: string[] = [];
+    for (const tok of splitTokens(withoutDateNoPending)) {
+      if (parseSingleTimeToken(tok)) continue;
+      if (parseSingleDurationMinutes(tok) !== null) continue;
+      if (parseSinglePriorityToken(tok).matched) continue;
+      if (FLEX_SINGLE_RE.test(tok)) continue;
+      remainingTitleTokens.push(tok);
+    }
+    titleWithoutPendingTag = remainingTitleTokens.join(" ").trim();
+    hasTitleWithoutPendingTag = titleWithoutPendingTag.length > 0;
+  }
+
   let datePrefix = explicitDatePrefix;
   let targetDate = explicitDatePrefix
     ? explicitTargetDate
@@ -784,6 +948,9 @@ export function parseQuickCapture(
     hasExplicitTime: Boolean(parsedTime),
     hasExplicitDuration: parsedDurationMins !== null,
     isFlex,
+    pendingNewTag,
+    titleWithoutPendingTag,
+    hasTitleWithoutPendingTag,
   };
 }
 
@@ -883,6 +1050,48 @@ export interface QuickAutocompleteOptions {
   hasGroup?: boolean;
 }
 
+export function getQuickTagCreateLabel(candidate: PendingQuickTagCandidate): string {
+  if (!candidate.parentName) return `新建标签「${candidate.name}」`;
+  const action = candidate.parentId ? "新建二级标签" : "同时新建两级标签";
+  return `${action}「${candidate.parentName} / ${candidate.name}」`;
+}
+
+function buildCreateTagAutocompleteItem(candidate: PendingQuickTagCandidate): QuickAutocompleteItem {
+  return {
+    id: `create-tag:${candidate.parentId}:${candidate.name.toLowerCase()}`,
+    category: "create-tag",
+    label: getQuickTagCreateLabel(candidate),
+    hint: candidate.parentId ? "继承父标签颜色" : "选择颜色",
+    token: "确认新建",
+    badge: "+",
+    badgeTone: "accent",
+    dotColor: candidate.inheritedColor
+      ? (TAG_COLOR_CSS_MAP[candidate.inheritedColor] ?? TAG_COLOR_CSS_MAP.blue)
+      : undefined,
+    keywords: [candidate.name.toLowerCase()],
+    createTag: candidate,
+  };
+}
+
+export function getQuickAutocompleteOptionCount(match: QuickAutocompleteMatch | null): number {
+  if (!match) return 0;
+  const isCreateOnly = match.items.length === 1 && match.items[0].category === "create-tag";
+  return match.items.length + (!isCreateOnly && match.createTagCandidate ? 1 : 0);
+}
+
+export function getQuickAutocompleteOptionAt(
+  match: QuickAutocompleteMatch | null,
+  index: number,
+): QuickAutocompleteItem | null {
+  if (!match || index < 0) return null;
+  if (index < match.items.length) return match.items[index];
+  const isCreateOnly = match.items.length === 1 && match.items[0].category === "create-tag";
+  if (!isCreateOnly && match.createTagCandidate && index === match.items.length) {
+    return buildCreateTagAutocompleteItem(match.createTagCandidate);
+  }
+  return null;
+}
+
 export function getQuickCaptureAutocomplete(
   text: string,
   caret: number,
@@ -897,10 +1106,15 @@ export function getQuickCaptureAutocomplete(
   if (!match) return null;
 
   const triggerStart = safeCaret - match[1].length - match[2].length;
-  const query = match[2].trim().toLowerCase();
+  if (triggerStart > 0 && (text[triggerStart - 1] === "#" || text[triggerStart - 1] === "＃")) {
+    return null;
+  }
+  const rawQuery = match[2];
+  const query = rawQuery.trim().toLowerCase();
   const outsideText = `${text.slice(0, triggerStart)} ${text.slice(safeCaret)}`;
 
   let candidates: QuickAutocompleteItem[] = [];
+  let createTagCandidate: PendingQuickTagCandidate | null = null;
   if (mode === "task") {
     const outsideDate = extractDateFromText(outsideText);
     const outsideTag = extractTagFromText(outsideDate.cleaned, tags);
@@ -979,6 +1193,24 @@ export function getQuickCaptureAutocomplete(
           };
         }),
       );
+      if (rawQuery.length > 0) {
+        const spec = resolveNewTagSpec(rawQuery, tags);
+        if (spec) {
+          const rawToken = match[1] + rawQuery;
+          const textWithoutToken = (
+            text.slice(0, triggerStart).replace(/[ \t]$/, "") + text.slice(safeCaret)
+          )
+            .replace(/\s{2,}/g, " ")
+            .trim();
+          createTagCandidate = {
+            rawToken,
+            ...spec,
+            start: triggerStart,
+            end: safeCaret,
+            textWithoutToken,
+          };
+        }
+      }
     }
   } else {
     const outsideGroup = parseQuickNoteCapture(outsideText, noteGroups);
@@ -997,7 +1229,7 @@ export function getQuickCaptureAutocomplete(
     }
   }
 
-  if (candidates.length === 0) return null;
+  if (candidates.length === 0 && !createTagCandidate) return null;
 
   const items = query
     ? candidates.filter(
@@ -1008,9 +1240,17 @@ export function getQuickCaptureAutocomplete(
       )
     : candidates;
 
-  if (items.length === 0) return null;
+  if (items.length === 0) {
+    if (!createTagCandidate) return null;
+    return {
+      triggerStart,
+      triggerEnd: safeCaret,
+      query,
+      items: [buildCreateTagAutocompleteItem(createTagCandidate)],
+      createTagCandidate,
+    };
+  }
 
-  const rawQuery = match[2];
   const atTokenEnd = safeCaret === text.length || /\s/.test(text[safeCaret]);
   if (atTokenEnd && items.length === 1) {
     const only = items[0];
@@ -1022,11 +1262,15 @@ export function getQuickCaptureAutocomplete(
     if (alreadyExact) return null;
   }
 
+  const footerCreateCandidate =
+    createTagCandidate && items.some((i) => i.category === "tag") ? createTagCandidate : null;
+
   return {
     triggerStart,
     triggerEnd: safeCaret,
     query,
     items,
+    createTagCandidate: footerCreateCandidate,
   };
 }
 

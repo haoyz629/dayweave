@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   applyQuickAutocomplete,
+  extractPendingNewTagFromText,
   getActiveQuickDirectives,
+  getQuickAutocompleteOptionAt,
+  getQuickAutocompleteOptionCount,
   getQuickCaptureAutocomplete,
   parseQuickCapture,
   parseQuickNoteCapture,
+  replacePendingQuickTagToken,
   toggleQuickDirective,
 } from "./quickCapture.ts";
 
@@ -282,4 +286,149 @@ test("getActiveQuickDirectives and toggleQuickDirective stay consistent with Chi
 
   const toggledOff = toggleQuickDirective("写周报 高优", "priority", "#P1", TAGS);
   assert.equal(toggledOff, "写周报");
+});
+
+test("parseQuickCapture and autocomplete detect missing tags for confirmation without breaking existing semantics", () => {
+  const hierarchicalTags = [
+    ...TAGS,
+    { id: "sub-fe", name: "前端", color: "blue", parentId: "work" },
+  ];
+
+  // Missing top-level tag is exposed as pendingNewTag while keeping backward-compatible title/tagId
+  const missing = parseQuickCapture("明天 写方案 #新项目", hierarchicalTags, 0, 15, OPTS);
+  assert.equal(missing.tagId, "");
+  assert.equal(missing.title, "写方案 #新项目");
+  assert.ok(missing.pendingNewTag);
+  assert.equal(missing.pendingNewTag.name, "新项目");
+  assert.equal(missing.pendingNewTag.parentId, "");
+  assert.equal(missing.pendingNewTag.rawToken, "#新项目");
+  assert.equal(missing.titleWithoutPendingTag, "写方案");
+  assert.equal(missing.hasTitleWithoutPendingTag, true);
+
+  // CJK-tight missing tag and full-width hash
+  const tightMissing = parseQuickCapture("整理资料＃副业", hierarchicalTags, 0, 15, OPTS);
+  assert.ok(tightMissing.pendingNewTag);
+  assert.equal(tightMissing.pendingNewTag.name, "副业");
+  assert.equal(tightMissing.pendingNewTag.rawToken, "＃副业");
+  assert.equal(tightMissing.titleWithoutPendingTag, "整理资料");
+  assert.equal(tightMissing.hasTitleWithoutPendingTag, true);
+
+  // Built-in hash directives are skipped when scanning for missing tags
+  const withPrio = parseQuickCapture("明天 #P1 #新项目 写周报", hierarchicalTags, 0, 15, OPTS);
+  assert.equal(withPrio.priority, "P1");
+  assert.ok(withPrio.pendingNewTag);
+  assert.equal(withPrio.pendingNewTag.name, "新项目");
+  assert.equal(withPrio.titleWithoutPendingTag, "写周报");
+  assert.equal(withPrio.hasTitleWithoutPendingTag, true);
+
+  // Tag-only or date+tag-only input reports hasTitleWithoutPendingTag === false
+  const tagOnly = parseQuickCapture("#新项目", hierarchicalTags, 0, 15, OPTS);
+  assert.ok(tagOnly.pendingNewTag);
+  assert.equal(tagOnly.hasTitleWithoutPendingTag, false);
+  const dateTagOnly = parseQuickCapture("明天 #新项目", hierarchicalTags, 0, 15, OPTS);
+  assert.ok(dateTagOnly.pendingNewTag);
+  assert.equal(dateTagOnly.hasTitleWithoutPendingTag, false);
+
+  // Already has a valid tag -> suppresses pendingNewTag (single tag per task)
+  const alreadyTagged = parseQuickCapture("评审 #工作 #另一个", hierarchicalTags, 0, 15, OPTS);
+  assert.equal(alreadyTagged.tagId, "work");
+  assert.equal(alreadyTagged.pendingNewTag, null);
+
+  // Case-insensitive existing tag must NOT be proposed as new
+  const caseTags = [{ id: "cap", name: "Capital", color: "emerald" }];
+  assert.equal(extractPendingNewTagFromText("send #capital", caseTags), null);
+
+  // Hierarchical 2nd-level tag under existing top-level tag inherits parentId and color
+  const subMissing = parseQuickCapture("重构接口 #工作/后端", hierarchicalTags, 0, 15, OPTS);
+  assert.ok(subMissing.pendingNewTag);
+  assert.equal(subMissing.pendingNewTag.name, "后端");
+  assert.equal(subMissing.pendingNewTag.parentId, "work");
+  assert.equal(subMissing.pendingNewTag.parentName, "工作");
+  assert.equal(subMissing.pendingNewTag.inheritedColor, "blue");
+  assert.equal(subMissing.titleWithoutPendingTag, "重构接口");
+
+  // Full-width slash and case-insensitive parent match
+  const subCase = extractPendingNewTagFromText("deploy #capital／api", caseTags);
+  assert.ok(subCase);
+  assert.equal(subCase.name, "api");
+  assert.equal(subCase.parentId, "cap");
+  assert.equal(subCase.parentName, "Capital");
+  assert.equal(subCase.inheritedColor, "emerald");
+
+  const pair = parseQuickCapture("任务 #新项目/子项", hierarchicalTags, 0, 15, OPTS);
+  assert.equal(pair.pendingNewTag.parentName, "新项目");
+  assert.equal(pair.pendingNewTag.parentId, "");
+  assert.equal(pair.pendingNewTag.name, "子项");
+  assert.equal(pair.pendingNewTag.inheritedColor, null);
+  assert.equal(pair.titleWithoutPendingTag, "任务");
+  const pairAc = getQuickCaptureAutocomplete("#新项目／子项", 7, "task", hierarchicalTags, NOTE_GROUPS);
+  assert.equal(pairAc.items[0].label, "同时新建两级标签「新项目 / 子项」");
+  assert.equal(extractPendingNewTagFromText("任务 #开发/开发", hierarchicalTags), null);
+  assert.equal(extractPendingNewTagFromText("任务 #开发/学习", hierarchicalTags), null);
+  assert.equal(extractPendingNewTagFromText("任务 #/子项", hierarchicalTags), null);
+  assert.equal(extractPendingNewTagFromText("任务 #P1/子项", hierarchicalTags), null);
+
+  // Reject 3rd-level tag, globally duplicate child, empty child, markdown headings, URLs, punctuation, >24 chars
+  assert.equal(extractPendingNewTagFromText("任务 #前端/子子项", hierarchicalTags), null);
+  assert.equal(extractPendingNewTagFromText("任务 #工作/学习", hierarchicalTags), null);
+  assert.equal(extractPendingNewTagFromText("任务 #工作/", hierarchicalTags), null);
+  assert.equal(extractPendingNewTagFromText("查看 https://example.com#section", hierarchicalTags), null);
+  assert.equal(extractPendingNewTagFromText("## 标题", hierarchicalTags), null);
+  assert.equal(extractPendingNewTagFromText("＃＃标题", hierarchicalTags), null);
+  assert.equal(extractPendingNewTagFromText("学 C# 基础", hierarchicalTags), null);
+  assert.equal(extractPendingNewTagFromText("分隔 #--- 内容", hierarchicalTags), null);
+  assert.equal(extractPendingNewTagFromText(`超长 #${"a".repeat(25)}`, hierarchicalTags), null);
+
+  // Autocomplete proposes create-tag when no existing tag/directive matches
+  const acMissing = getQuickCaptureAutocomplete("写方案 #新项目", 8, "task", hierarchicalTags, NOTE_GROUPS);
+  assert.ok(acMissing);
+  assert.equal(acMissing.items.length, 1);
+  assert.equal(acMissing.items[0].category, "create-tag");
+  assert.equal(acMissing.items[0].createTag?.name, "新项目");
+  assert.equal(acMissing.createTagCandidate?.name, "新项目");
+
+  // Autocomplete proposes 2nd-level tag creation under existing parent
+  const acSubMissing = getQuickCaptureAutocomplete("写接口 #工作/后端", 10, "task", hierarchicalTags, NOTE_GROUPS);
+  assert.ok(acSubMissing);
+  assert.equal(acSubMissing.items[0].category, "create-tag");
+  assert.equal(acSubMissing.items[0].createTag?.parentId, "work");
+  assert.equal(acSubMissing.items[0].createTag?.name, "后端");
+
+  // Partial tag match keeps existing items primary while exposing footer createTagCandidate as keyboard-selectable option
+  const acPartial = getQuickCaptureAutocomplete("写周报 #工", 6, "task", hierarchicalTags, NOTE_GROUPS);
+  assert.ok(acPartial);
+  assert.deepEqual(
+    acPartial.items.map((i) => i.token),
+    ["#工作", "#前端"],
+  );
+  assert.equal(acPartial.createTagCandidate?.name, "工");
+  assert.equal(getQuickAutocompleteOptionCount(acPartial), 3);
+  assert.equal(getQuickAutocompleteOptionAt(acPartial, 0)?.token, "#工作");
+  assert.equal(getQuickAutocompleteOptionAt(acPartial, 1)?.token, "#前端");
+  assert.equal(getQuickAutocompleteOptionAt(acPartial, 2)?.category, "create-tag");
+  assert.equal(getQuickAutocompleteOptionAt(acPartial, 2)?.createTag?.name, "工");
+  assert.equal(getQuickAutocompleteOptionCount(acMissing), 1);
+  assert.equal(getQuickAutocompleteOptionAt(acMissing, 0)?.category, "create-tag");
+
+  // Priority prefix keeps createTagCandidate null so #p is not noisy
+  const acPrio = getQuickCaptureAutocomplete("写周报 #p", 6, "task", hierarchicalTags, NOTE_GROUPS);
+  assert.ok(acPrio);
+  assert.equal(acPrio.createTagCandidate, null);
+
+  // Note mode never proposes create-tag
+  assert.equal(getQuickCaptureAutocomplete("随手记 #新分组", 8, "note", hierarchicalTags, NOTE_GROUPS), null);
+
+  // Token replacement normalizes CJK-tight, full-width, and parent/child tokens cleanly
+  const rep1 = replacePendingQuickTagToken("整理资料＃副业", tightMissing.pendingNewTag, { name: "副业" });
+  assert.equal(rep1.value, "整理资料 #副业 ");
+  assert.equal(rep1.nextCaret, rep1.value.length);
+
+  const rep2 = replacePendingQuickTagToken("重构接口 #工作/后端 明天", subMissing.pendingNewTag, { name: "后端" });
+  assert.equal(rep2.value, "重构接口 #后端 明天");
+  assert.equal(rep2.nextCaret, "重构接口 #后端 ".length);
+
+  const draft = "重构接口 #工作/后端 补充说明";
+  const rep3 = replacePendingQuickTagToken(draft, subMissing.pendingNewTag, { name: "后端" }, draft.length);
+  assert.equal(rep3.value, "重构接口 #后端 补充说明");
+  assert.equal(rep3.nextCaret, rep3.value.length);
 });

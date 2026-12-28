@@ -1,25 +1,34 @@
 import { useState, useRef, useEffect, useLayoutEffect, useMemo, type KeyboardEvent } from "react";
-import { TAG_COLOR_CSS, type AppModule, type Draft, type Note, type NoteGroup, type NoteInput, type Tag } from "../types/dayweave";
+import { TAG_COLOR_CSS, type AppModule, type Draft, type Note, type NoteGroup, type NoteInput, type Tag, type TagColor } from "../types/dayweave";
 import { getTagFullPath, orderTagsHierarchically } from "../utils/tags";
 import { CaptureIcon, CaptureModes } from "./CaptureModes";
 import { tip } from "./TooltipHost";
 import { snapMinutes } from "../utils/timelineLayout";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
-import type { QuickCaptureMode, QuickAutocompleteItem, QuickDirectiveKind } from "../utils/quickCapture";
+import type {
+  PendingQuickTagCandidate,
+  QuickAutocompleteItem,
+  QuickCaptureMode,
+  QuickDirectiveKind,
+} from "../utils/quickCapture";
 import { getNoteDisplayTitle } from "../utils/markdownNote";
 import { NoteGroupPicker } from "./NoteGroupPicker";
 import { FluentDatePicker } from "./FluentDatePicker";
-import { QuickCaptureAutocompleteMenu } from "./QuickCaptureAutocomplete";
+import { QuickCaptureAutocompleteMenu, QuickTagCreateConfirm } from "./QuickCaptureAutocomplete";
 import {
   parseQuickNoteCapture,
   getActiveQuickDirectives,
   parseQuickCapture,
   applyQuickAutocomplete,
+  getQuickAutocompleteOptionAt,
+  getQuickAutocompleteOptionCount,
   getQuickCaptureAutocomplete,
+  replacePendingQuickTagToken,
   toggleQuickDirective,
   toggleQuickDatePrefix,
 } from "../utils/quickCapture";
 import { formatDateShortCn, fmtMinutes } from "../utils/dateUtils";
+import { formatShortcutDisplay, isMacOS } from "../utils/platform";
 
 export interface TopQuickCaptureProps {
   activeModule: AppModule;
@@ -37,8 +46,15 @@ export interface TopQuickCaptureProps {
   onQuickTextChange: (text: string) => void;
   onNoteDraftChange: (dirty: boolean) => void;
   getNotesContext: () => { groupFilter?: string; selectedNoteId: string | null } | undefined;
-  onQuickCapture: (rawText: string) => Promise<boolean>;
+  onQuickCapture: (rawText: string, extraTags?: Tag[]) => Promise<boolean>;
   onQuickCaptureNote: (input: NoteInput, targetId: string) => Promise<boolean>;
+  onCreateTag: (
+    name: string,
+    color: TagColor,
+    parentId?: string,
+    parentName?: string,
+    options?: { silentSuccessToast?: boolean },
+  ) => Promise<Tag | null>;
   onCreateNoteGroup: (name: string) => Promise<NoteGroup | null>;
   onOpenCreateModal: (draft: Draft | null) => void;
 }
@@ -48,6 +64,7 @@ export function TopQuickCapture({
   tags,
   todayDate: today,
   notes,
+  onCreateTag,
   onCreateNoteGroup: createGroup,
   onQuickCaptureNote: saveNote,
   getNotesContext,
@@ -80,6 +97,12 @@ export function TopQuickCapture({
   const [pos, setPos] = useState(0);
   const [idx, highlight] = useState(0);
   const [dismissed, dismiss] = useState(true);
+  const [tagConfirm, setTagConfirm] = useState<{
+    candidate: PendingQuickTagCandidate;
+    intent: "submit" | "insert";
+    submitAfterCreate: boolean;
+    color: TagColor;
+  } | null>(null);
   const { pending, saving: busy, save } = useSaveAttempt();
   const box = useRef<HTMLDivElement>(null),
     editor = useRef<HTMLTextAreaElement>(null);
@@ -116,14 +139,18 @@ export function TopQuickCapture({
         " · " +
         time;
   const matchedTag = tags.find((t) => t.id === preview.tagId) ?? null;
+  const pendingTag = !matchedTag ? preview.pendingNewTag : null;
+  const previewHasTitle = pendingTag ? preview.hasTitleWithoutPendingTag : preview.hasTitle;
+  const previewDisplayTitle = pendingTag ? preview.titleWithoutPendingTag : preview.title;
   const ready = note ? !!(target ? dest && body.trim() : content || title.trim()) : !!(preview.hasTitle && task.trim());
   const ac =
-    open && !dismissed && !picker && (!note || !target)
+    open && !dismissed && !picker && !tagConfirm && (!note || !target)
       ? getQuickCaptureAutocomplete(value, pos, mode, tags, groups, {
           hasGroup: note && Boolean(groupDefault),
         })
       : null;
-  const choice = ac ? Math.min(idx, ac.items.length - 1) : 0;
+  const acOptionCount = getQuickAutocompleteOptionCount(ac);
+  const choice = acOptionCount > 0 ? Math.min(idx, acOptionCount - 1) : 0;
   const recent = useMemo(
     () =>
       picker
@@ -144,11 +171,31 @@ export function TopQuickCapture({
       e.focus();
       if (cursor != null) e.setSelectionRange(cursor, cursor);
     });
+  function openTagCreateConfirm(
+    candidate: PendingQuickTagCandidate,
+    intent: "submit" | "insert",
+    submitAfterCreate = false,
+  ) {
+    dismiss(true);
+    showDetails(false);
+    setTagConfirm({
+      candidate,
+      intent,
+      submitAfterCreate,
+      color: candidate.inheritedColor ?? "blue",
+    });
+  }
+  function cancelTagConfirm() {
+    const caret = tagConfirm?.candidate.end;
+    setTagConfirm(null);
+    focus(caret);
+  }
   function close() {
     setOpen(false);
     dismiss(true);
     pick(false);
     showDetails(false);
+    setTagConfirm(null);
     if (document.activeElement instanceof HTMLElement && box.current?.contains(document.activeElement))
       document.activeElement.blur();
   }
@@ -160,6 +207,7 @@ export function TopQuickCapture({
     pick(false);
     dismiss(true);
     showDetails(false);
+    setTagConfirm(null);
     focus(m === "note" ? body.length : task.length);
   }
   useEffect(() => {
@@ -183,7 +231,8 @@ export function TopQuickCapture({
     function esc(e: globalThis.KeyboardEvent) {
       if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
-      if (ac) dismiss(true);
+      if (tagConfirm) cancelTagConfirm();
+      else if (ac) dismiss(true);
       else if (picker) {
         pick(false);
         focus();
@@ -198,7 +247,7 @@ export function TopQuickCapture({
       document.removeEventListener("focusin", outside, true);
       document.removeEventListener("keydown", esc);
     };
-  }, [open, ac, picker, details]);
+  }, [open, tagConfirm, ac, picker, details]);
   useLayoutEffect(() => {
     const e = editor.current;
     if (!e || !wide) return;
@@ -207,6 +256,7 @@ export function TopQuickCapture({
   }, [wide, value]);
   function edit(next: string, pos: number) {
     if (note && folder === null && next.trim()) setFolder(groupDefault);
+    setTagConfirm(null);
     if (note) {
       setBody(next);
       if (!wide && next.includes("\n")) {
@@ -224,6 +274,10 @@ export function TopQuickCapture({
   }
   function select(item: QuickAutocompleteItem) {
     if (!ac) return;
+    if (item.category === "create-tag" && item.createTag) {
+      openTagCreateConfirm(item.createTag, "insert");
+      return;
+    }
     const next = applyQuickAutocomplete(value, ac.triggerStart, ac.triggerEnd, item);
     if (note) {
       const stripped = value.slice(0, ac.triggerStart) + value.slice(ac.triggerEnd);
@@ -231,6 +285,7 @@ export function TopQuickCapture({
       setBody(stripped.replace(/[ \t]+$/, ""));
       focus(ac.triggerStart);
     } else {
+      setTagConfirm(null);
       setTask(next.value);
       focus(next.nextCaret);
     }
@@ -242,8 +297,12 @@ export function TopQuickCapture({
     dismiss(true);
     focus();
   }
-  async function submit() {
+  async function submit(opts?: { allowUnmatchedTagAsText?: boolean }) {
     if (!ready || pending.current) return;
+    if (!note && !opts?.allowUnmatchedTagAsText && preview.pendingNewTag) {
+      openTagCreateConfirm(preview.pendingNewTag, "submit", preview.hasTitleWithoutPendingTag);
+      return;
+    }
     const ok = await save(() =>
       note
         ? saveNote(
@@ -268,8 +327,47 @@ export function TopQuickCapture({
       pin(false);
       setTarget("");
       expand(false);
-    } else setTask("");
+    } else {
+      setTask("");
+      setTagConfirm(null);
+    }
     close();
+  }
+  async function confirmTagCreate() {
+    if (!tagConfirm || pending.current) return;
+    const { candidate, color, submitAfterCreate } = tagConfirm;
+    await save(async () => {
+      const created = await onCreateTag(
+        candidate.name,
+        color,
+        candidate.parentId || undefined,
+        candidate.parentName,
+        submitAfterCreate ? { silentSuccessToast: true } : undefined,
+      );
+      if (!created) return false;
+      const replaced = replacePendingQuickTagToken(task, candidate, created, editor.current?.selectionStart);
+      if (submitAfterCreate) {
+        const ok = await onQuickCapture(replaced.value.trim(), [created]);
+        if (!ok) {
+          setTask(replaced.value);
+          setTagConfirm(null);
+          requestAnimationFrame(() => focus(replaced.nextCaret));
+          return false;
+        }
+        setTask("");
+        setTagConfirm(null);
+        close();
+        return true;
+      }
+      setTask(replaced.value);
+      setTagConfirm(null);
+      requestAnimationFrame(() => focus(replaced.nextCaret));
+      return true;
+    });
+  }
+  function keepPlainTextSubmit() {
+    setTagConfirm(null);
+    void submit({ allowUnmatchedTagAsText: true });
   }
   function keys(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (pending.current) return;
@@ -277,10 +375,14 @@ export function TopQuickCapture({
       if (e.key === "Enter") e.preventDefault();
       return;
     }
-    if (ac && ["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) {
+    if (ac && acOptionCount > 0 && ["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) {
       e.preventDefault();
-      if (e.key === "Enter") select(ac.items[choice]);
-      else highlight((choice + (e.key === "ArrowDown" ? 1 : -1) + ac.items.length) % ac.items.length);
+      if (e.key === "Enter") {
+        const chosen = getQuickAutocompleteOptionAt(ac, choice);
+        if (chosen) select(chosen);
+      } else {
+        highlight((choice + (e.key === "ArrowDown" ? 1 : -1) + acOptionCount) % acOptionCount);
+      }
       return;
     }
     if (e.key === "Tab" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
@@ -290,7 +392,7 @@ export function TopQuickCapture({
     }
     if (e.key === "Enter") {
       if (wide && !e.ctrlKey && !e.metaKey) return;
-      if (note && e.shiftKey && !e.ctrlKey) {
+      if (note && e.shiftKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         const { selectionStart: a, selectionEnd: b } = e.currentTarget;
         edit(body.slice(0, a) + "\n" + body.slice(b), a + 1);
@@ -320,6 +422,7 @@ export function TopQuickCapture({
   }
   function directive(kind: QuickDirectiveKind | "date", token: string) {
     const next = kind === "date" ? toggleQuickDatePrefix(task, token) : toggleQuickDirective(task, kind, token, tags);
+    setTagConfirm(null);
     setTask(next);
     focus(next.length);
     dismiss(true);
@@ -354,6 +457,7 @@ export function TopQuickCapture({
           dateEnd: date,
         }
       : null;
+    setTagConfirm(null);
     setOpen(false);
     onOpenCreateModal(input);
   }
@@ -395,7 +499,7 @@ export function TopQuickCapture({
                 <span className="hotkeys">
                   Enter 换行
                   <span />
-                  Ctrl + Enter {target ? "追加" : "保存"}
+                  {isMacOS() ? "⌘" : "Ctrl"} + Enter {target ? "追加" : "保存"}
                 </span>
               )}
               {!open && Boolean(note ? draft : task) && <span className="switch-tip">草稿</span>}
@@ -434,7 +538,12 @@ export function TopQuickCapture({
                   type="button"
                   className="plain expand dw-quick-detail-btn"
                   aria-label="详细新建任务"
-                  {...tip("打开详细新建弹窗", { shortcut: newTaskShortcut || undefined, side: "bottom" })}
+                  {...tip("打开详细新建弹窗", {
+                    shortcut: newTaskShortcut
+                      ? formatShortcutDisplay(newTaskShortcut, isMacOS(), { localPrimary: true })
+                      : undefined,
+                    side: "bottom",
+                  })}
                   onClick={detailed}
                 >
                   <CaptureIcon name="expand" />
@@ -454,7 +563,7 @@ export function TopQuickCapture({
                       if (e.key === "Enter") {
                         e.preventDefault();
                         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                        if (e.ctrlKey) void submit();
+                        if (e.ctrlKey || e.metaKey) void submit();
                         else focus(0);
                       }
                     }}
@@ -535,7 +644,22 @@ export function TopQuickCapture({
                 </div>
               </div>
             )}
-            {open && (
+            {open && !note && tagConfirm ? (
+              <QuickTagCreateConfirm
+                candidate={tagConfirm.candidate}
+                allowKeepPlainText={tagConfirm.intent === "submit"}
+                submitAfterCreate={tagConfirm.submitAfterCreate}
+                color={tagConfirm.color}
+                busy={busy}
+                placement="inline"
+                onColorChange={(nextColor) =>
+                  setTagConfirm((prev) => (prev ? { ...prev, color: nextColor } : prev))
+                }
+                onConfirm={() => void confirmTagCreate()}
+                onKeepPlainText={keepPlainTextSubmit}
+                onCancel={cancelTagConfirm}
+              />
+            ) : open && (
               <div className="compose-bottom">
                 {note ? (
                   target ? (
@@ -588,7 +712,22 @@ export function TopQuickCapture({
                         <span className="dw-quick-preview-tag-name">{matchedTag.name}</span>
                       </span>
                     )}
-                    {preview.hasTitle && <b>{preview.title}</b>}
+                    {pendingTag && (
+                      <button
+                        type="button"
+                        className="dw-qc-chip is-pending-tag dw-quick-preview-tag"
+                        title={`标签「${pendingTag.parentName ? `${pendingTag.parentName} / ${pendingTag.name}` : pendingTag.name}」不存在，点击确认新建`}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => openTagCreateConfirm(pendingTag, "insert")}
+                      >
+                        <span className="dw-qc-pending-plus" aria-hidden="true">
+                          +
+                        </span>
+                        <span className="dw-quick-preview-tag-name">{pendingTag.name}</span>
+                        <span className="dw-qc-pending-badge">未建</span>
+                      </button>
+                    )}
+                    {previewHasTitle && <b>{previewDisplayTitle}</b>}
                   </div>
                 )}
                 <div className="capture-space" />
@@ -637,8 +776,10 @@ export function TopQuickCapture({
                 items={ac.items}
                 activeIndex={choice}
                 mode={mode}
+                createTagCandidate={ac.createTagCandidate}
                 onHover={highlight}
                 onSelect={select}
+                onRequestCreateTag={(cand) => openTagCreateConfirm(cand, "insert")}
               />
             )}
             {open && picker && (

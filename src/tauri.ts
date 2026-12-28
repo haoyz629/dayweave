@@ -577,8 +577,31 @@ export async function createTag(name: string, color: TagColor, parentId?: string
     });
   }
   const s = readDevStore();
+  const created = insertDevTag(s, name, color, parentId);
+  writeDevStore(s);
+  return created;
+}
+
+export async function createTagWithParent(name: string, color: TagColor, parentId?: string, parentName?: string) {
+  if (!parentName || parentId) {
+    const created = await createTag(name, color, parentId);
+    return { created, added: [created] };
+  }
+  let pair: [Tag, Tag];
+  if (isDesktopRuntime()) {
+    pair = await invokeDesktop<[Tag, Tag]>("create_tag_pair", { parentName, name, color });
+  } else {
+    const s = readDevStore();
+    const parent = insertDevTag(s, parentName, color);
+    pair = [parent, insertDevTag(s, name, color, parent.id)];
+    writeDevStore(s);
+  }
+  return { created: pair[1], added: pair };
+}
+
+function insertDevTag(s: DevStore, name: string, color: TagColor, parentId?: string): Tag {
   const clean = name.trim().replace(/^#/, "").trim();
-  if (!clean || clean.length > 24) throw new Error("标签名称必须为 1 至 24 个字符");
+  if (!clean || [...clean].length > 24) throw new Error("标签名称必须为 1 至 24 个字符");
   if (s.tags.some((t) => t.name.toLowerCase() === clean.toLowerCase())) {
     throw new Error(`标签「${clean}」已存在`);
   }
@@ -590,9 +613,8 @@ export async function createTag(name: string, color: TagColor, parentId?: string
     if (parent.parentId) throw new Error("二级标签下不能再创建子标签");
     resolvedColor = parent.color;
   }
-  const created: Tag = { id: `tg-${Date.now()}`, name: clean, color: resolvedColor, parentId: cleanParent };
+  const created: Tag = { id: `tg-${crypto.randomUUID()}`, name: clean, color: resolvedColor, parentId: cleanParent };
   s.tags.push(created);
-  writeDevStore(s);
   return created;
 }
 

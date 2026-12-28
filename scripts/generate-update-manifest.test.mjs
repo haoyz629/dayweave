@@ -149,7 +149,7 @@ test("validateInstallerUrl enforces official GitHub release paths and OS extensi
 test("macOS build helpers produce non-colliding arch-specific updater filenames", () => {
   assert.equal(archLabelForTarget("aarch64-apple-darwin"), "aarch64");
   assert.equal(archLabelForTarget("x86_64-apple-darwin"), "x64");
-  assert.equal(expandHomePath("~/keys/a.key", "/Users/demo"), "/Users/demo/keys/a.key");
+  assert.equal(expandHomePath("~/keys/a.key", "/Users/demo"), path.join("/Users/demo", "keys", "a.key"));
 
   const arm = updaterArtifactPaths("/tmp/bundle", "0.2.21", "aarch64-apple-darwin");
   const x64 = updaterArtifactPaths("/tmp/bundle", "0.2.21", "x86_64-apple-darwin");

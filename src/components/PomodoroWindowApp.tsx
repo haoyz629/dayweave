@@ -612,17 +612,19 @@ export function PomodoroWindowApp() {
         }
       }
     });
-    const unlistenNativeHover = onPomodoroNativeHover((nativeHovered) => {
-      if (disposed || dragActiveRef.current) return;
-      if (nativeHovered) {
-        if (performance.now() < suppressHoverUntilRef.current) return;
-        suppressHoverRef.current = false;
-        setHovered(true);
-      } else {
-        suppressHoverRef.current = false;
-        setHovered(false);
-      }
-    });
+    const unlistenNativeHover = isMacOS()
+      ? onPomodoroNativeHover((nativeHovered) => {
+          if (disposed || dragActiveRef.current) return;
+          if (nativeHovered) {
+            if (performance.now() < suppressHoverUntilRef.current) return;
+            suppressHoverRef.current = false;
+            setHovered(true);
+          } else {
+            suppressHoverRef.current = false;
+            setHovered(false);
+          }
+        })
+      : null;
     const unlistenTheme = onMainThemeSynced((isDark) => {
       if (!disposed) setLiveMainTheme(isDark ? "dark" : "light");
     });
@@ -649,7 +651,7 @@ export function PomodoroWindowApp() {
       disposed = true;
       window.clearInterval(dayTick);
       void unlistenWin.then((u) => u());
-      void unlistenNativeHover.then((u) => u());
+      void unlistenNativeHover?.then((u) => u());
       void unlistenTheme.then((u) => u());
       void unlistenWorkspace.then((u) => u());
       void unlistenCompleted.then((u) => u());

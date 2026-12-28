@@ -598,6 +598,25 @@ pub fn enum_monitors() -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
         .collect()
 }
 
+pub fn enum_monitors_fresh() -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
+    invalidate_dock_prefs_cache();
+    let snap = if let Some(mtm) = MainThreadMarker::new() {
+        capture_screens_on_main(mtm)
+    } else if let Some(app) = current_app_handle() {
+        run_on_main_sync(&app, 120, capture_screens_on_main).unwrap_or_else(current_screens)
+    } else {
+        current_screens()
+    };
+    snap.monitors
+        .into_iter()
+        .map(|m| (m.mon_phys, m.work_phys))
+        .collect()
+}
+
+pub fn invalidate_third_party_edge_bar_cache() {
+    invalidate_dock_prefs_cache();
+}
+
 pub fn monitor_rect_and_work(x: i32, y: i32) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
     let snap = current_screens();
     find_monitor_for_phys_point(&snap, x, y)
@@ -665,8 +684,18 @@ pub fn can_snap_outer_edges(
     )
 }
 
-pub fn is_taskbar_autohide_enabled() -> bool {
-    read_dock_prefs().autohide
+pub fn taskbar_autohide_state() -> (bool, Option<&'static str>) {
+    let prefs = read_dock_prefs();
+    let edge = match prefs.orientation {
+        DockOrientation::Left => "left",
+        DockOrientation::Right => "right",
+        DockOrientation::Bottom => "bottom",
+    };
+    (prefs.autohide, Some(edge))
+}
+
+pub fn clip_taskbar_rects() -> Vec<(i32, i32, i32, i32)> {
+    visible_taskbar_rects()
 }
 
 pub fn visible_taskbar_rects() -> Vec<(i32, i32, i32, i32)> {
@@ -886,6 +915,53 @@ unsafe fn find_or_create_vibrancy_view(
     vev
 }
 
+unsafe fn apply_native_backdrop_on_main(
+    mtm: MainThreadMarker,
+    win: &WebviewWindow,
+    is_dark: bool,
+    collapsed: bool,
+    corner_radius: f64,
+    docked_edge: &str,
+) {
+    let Some(ns_win) = ns_window_ref(win) else {
+        return;
+    };
+    ns_win.setOpaque(false);
+    ns_win.setBackgroundColor(Some(&NSColor::clearColor()));
+    ns_win.setAcceptsMouseMovedEvents(true);
+    let name = if is_dark {
+        NSAppearanceNameDarkAqua
+    } else {
+        NSAppearanceNameAqua
+    };
+    if let Some(appearance) = NSAppearance::appearanceNamed(name) {
+        ns_win.setAppearance(Some(&appearance));
+    }
+    let Some(content_view) = ns_win.contentView() else {
+        return;
+    };
+    let vev = find_or_create_vibrancy_view(mtm, &content_view);
+    vev.setFrame(content_view.bounds());
+    if collapsed {
+        vev.setHidden(true);
+        vev.setMaskImage(None);
+        ns_win.setHasShadow(false);
+    } else {
+        vev.setHidden(false);
+        vev.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        vev.setState(NSVisualEffectState::Active);
+        vev.setMaterial(floating_backdrop_material(is_dark));
+        // Keep NSVisualEffectView strictly at alphaValue = 1.0: any alpha < 1.0 forces
+        // group-opacity compositing over CABackdropLayer and destroys/washes out native blur.
+        // Frost density is controlled cleanly by the CSS surface veil above WKWebView.
+        vev.setAlphaValue(1.0);
+        let mask = create_vibrancy_mask_image(corner_radius, docked_edge);
+        vev.setMaskImage(mask.as_deref());
+        ns_win.setHasShadow(true);
+        ns_win.invalidateShadow();
+    }
+}
+
 pub fn apply_native_backdrop(win: &WebviewWindow, _opacity: u8, theme: &str, collapsed: bool) {
     let app = win.app_handle();
     remember_app_handle(app);
@@ -901,45 +977,62 @@ pub fn apply_native_backdrop(win: &WebviewWindow, _opacity: u8, theme: &str, col
             return;
         };
         unsafe {
-            let Some(ns_win) = ns_window_ref(&win_clone) else {
-                return;
-            };
-            ns_win.setOpaque(false);
-            ns_win.setBackgroundColor(Some(&NSColor::clearColor()));
-            ns_win.setAcceptsMouseMovedEvents(true);
-            let name = if is_dark {
-                NSAppearanceNameDarkAqua
-            } else {
-                NSAppearanceNameAqua
-            };
-            if let Some(appearance) = NSAppearance::appearanceNamed(name) {
-                ns_win.setAppearance(Some(&appearance));
-            }
-            let Some(content_view) = ns_win.contentView() else {
-                return;
-            };
-            let vev = find_or_create_vibrancy_view(mtm, &content_view);
-            vev.setFrame(content_view.bounds());
-            if collapsed {
-                vev.setHidden(true);
-                vev.setMaskImage(None);
-                ns_win.setHasShadow(false);
-            } else {
-                vev.setHidden(false);
-                vev.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-                vev.setState(NSVisualEffectState::Active);
-                vev.setMaterial(floating_backdrop_material(is_dark));
-                // Keep NSVisualEffectView strictly at alphaValue = 1.0: any alpha < 1.0 forces
-                // group-opacity compositing over CABackdropLayer and destroys/washes out native blur.
-                // Frost density is controlled cleanly by the CSS surface veil above WKWebView.
-                vev.setAlphaValue(1.0);
-                let mask = create_vibrancy_mask_image(corner_radius, &docked_edge);
-                vev.setMaskImage(mask.as_deref());
-                ns_win.setHasShadow(true);
-                ns_win.invalidateShadow();
-            }
+            apply_native_backdrop_on_main(
+                mtm,
+                &win_clone,
+                is_dark,
+                collapsed,
+                corner_radius,
+                &docked_edge,
+            );
         }
     });
+}
+
+pub fn apply_native_backdrop_sync(win: &WebviewWindow, _opacity: u8, theme: &str, collapsed: bool) {
+    let app = win.app_handle();
+    remember_app_handle(app);
+    let is_dark = normalize_resolved_theme(theme) == "dark";
+    let (corner_radius, docked_edge) = if collapsed {
+        (0.0, String::from("none"))
+    } else {
+        read_floating_backdrop_mask_spec(app)
+    };
+    let win_clone = win.clone();
+    let _ = run_win_on_main_sync(win, 250, move |mtm, _w| unsafe {
+        apply_native_backdrop_on_main(
+            mtm,
+            &win_clone,
+            is_dark,
+            collapsed,
+            corner_radius,
+            &docked_edge,
+        );
+    });
+}
+
+pub fn set_window_cloaked_sync(win: &WebviewWindow, cloaked: bool) -> bool {
+    set_window_cloaked_if(win, cloaked, || true)
+}
+
+pub fn set_window_cloaked_if<F>(win: &WebviewWindow, cloaked: bool, should_apply: F) -> bool
+where
+    F: FnOnce() -> bool + Send + 'static,
+{
+    let win_clone = win.clone();
+    run_win_on_main_sync(win, 200, move |_mtm, _w| {
+        if !should_apply() {
+            return false;
+        }
+        unsafe {
+            let Some(ns_win) = ns_window_ref(&win_clone) else {
+                return false;
+            };
+            ns_win.setAlphaValue(if cloaked { 0.0 } else { 1.0 });
+            true
+        }
+    })
+    .unwrap_or(false)
 }
 
 pub fn configure_pomodoro_window(win: &WebviewWindow, always_on_top: bool) {
@@ -1139,6 +1232,26 @@ pub fn verify_and_restore_topmost(win: &WebviewWindow) -> bool {
     .unwrap_or(false)
 }
 
+pub fn verify_and_restore_window_topmost(win: &WebviewWindow) -> bool {
+    let win_clone = win.clone();
+    let target_level = floating_window_level();
+    run_win_on_main_sync(win, 120, move |_mtm, _w| unsafe {
+        let Some(ns_win) = ns_window_ref(&win_clone) else {
+            return false;
+        };
+        if !ns_win.isVisible() {
+            return false;
+        }
+        if ns_win.level() < target_level {
+            ns_win.setLevel(target_level);
+            ns_win.orderFrontRegardless();
+            return true;
+        }
+        false
+    })
+    .unwrap_or(false)
+}
+
 pub fn lift_for_quick_capture(win: &WebviewWindow, layer: &str) {
     let is_desktop = layer == "desktop";
     let win_clone = win.clone();
@@ -1185,6 +1298,23 @@ pub fn show_window_no_activate(win: &WebviewWindow) {
     let win_clone = win.clone();
     let _ = win.run_on_main_thread(move || unsafe {
         if let Some(ns_win) = ns_window_ref(&win_clone) {
+            ns_win.orderFrontRegardless();
+        }
+    });
+}
+
+pub fn raise_visible_window_no_activate(win: &WebviewWindow, always_on_top: bool) {
+    let win_clone = win.clone();
+    let _ = run_win_on_main_sync(win, 250, move |_mtm, _w| unsafe {
+        if let Some(ns_win) = ns_window_ref(&win_clone) {
+            if !ns_win.isVisible() {
+                return;
+            }
+            ns_win.setLevel(if always_on_top {
+                floating_window_level()
+            } else {
+                normal_window_level()
+            });
             ns_win.orderFrontRegardless();
         }
     });
@@ -1552,16 +1682,28 @@ pub fn move_window_hwnd_sync(hwnd_raw: isize, x: i32, y: i32) {
     });
 }
 
-pub fn clear_window_clip_rgn_sync(win: &WebviewWindow, _redraw: bool) {
+pub fn clear_window_clip_rgn_guarded_sync(
+    win: &WebviewWindow,
+    _redraw: bool,
+    should_apply: impl FnOnce() -> bool + Send + 'static,
+) -> bool {
     let win_clone = win.clone();
-    let _ = run_win_on_main_sync(win, 200, move |_mtm, _w| unsafe {
-        if let Some(ns_win) = ns_window_ref(&win_clone) {
-            CATransaction::begin();
-            CATransaction::setDisableActions(true);
-            reset_slide_visuals(ns_win);
-            CATransaction::commit();
+    run_win_on_main_sync(win, 200, move |_mtm, _w| {
+        if !should_apply() {
+            return false;
         }
-    });
+        unsafe {
+            if let Some(ns_win) = ns_window_ref(&win_clone) {
+                CATransaction::begin();
+                CATransaction::setDisableActions(true);
+                reset_slide_visuals(ns_win);
+                CATransaction::commit();
+                return true;
+            }
+        }
+        false
+    })
+    .unwrap_or(false)
 }
 
 pub fn move_and_clip_window_sync(

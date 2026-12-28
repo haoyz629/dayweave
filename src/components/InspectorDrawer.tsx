@@ -1,7 +1,7 @@
 import { isDesktopRuntime, pomodoroStart } from "../tauri";
 import { TaskFocusHistory } from "./FocusHistory";
 import type { FocusTarget } from "./FloatingPomodoro";
-import { type CSSProperties, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { applyTimeWheelSelection } from "../time-range-control";
 import { TAG_COLOR_CSS, UNTAGGED_COLOR_CSS } from "../types/dayweave";
 import { buildTagGroups, getParentTag, getTagEffectiveColor, getTagFullPath } from "../utils/tags";
@@ -79,6 +79,8 @@ export function hasTaskChanges(orig: Task, draft: Task): boolean {
   return false;
 }
 
+const TITLE_MAX_HEIGHT = 160;
+
 const CloseIcon = ({ size = 15 }: { size?: number }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
     <path strokeLinecap="round" d="M6 6l12 12M18 6L6 18" />
@@ -123,7 +125,14 @@ export function InspectorDrawer({
     conflicts: Subtask[];
   } | null>(null);
   const trashAttempt = useSaveAttempt();
-  const titleInputRef = useRef<HTMLInputElement>(null);
+  const titleInputRef = useRef<HTMLTextAreaElement>(null);
+  const titleWrapRef = useRef<HTMLDivElement>(null);
+  const titleMirrorRef = useRef<HTMLDivElement>(null);
+  const pendingFocusTitleRef = useRef(false);
+  const [titleMultiline, setTitleMultiline] = useState(false);
+  const [titleCollapsed, setTitleCollapsed] = useState(false);
+  const [titleWrapWidth, setTitleWrapWidth] = useState(0);
+  const [fontReadyTick, setFontReadyTick] = useState(0);
 
   useEffect(() => {
     setNewSubText("");
@@ -137,6 +146,37 @@ export function InspectorDrawer({
       window.clearTimeout(noteCopyTimerRef.current);
       noteCopyTimerRef.current = null;
     }
+  }, [task?.id]);
+
+  useLayoutEffect(() => {
+    setTitleCollapsed(false);
+    pendingFocusTitleRef.current = false;
+  }, [task?.id]);
+
+  useEffect(() => {
+    let active = true;
+    const fonts = typeof document !== "undefined" ? document.fonts : undefined;
+    if (!fonts?.ready) return;
+    void fonts.ready.then(() => {
+      if (active) setFontReadyTick((n) => n + 1);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const wrap = titleWrapRef.current;
+    if (!task || !wrap) return;
+    const updateWidth = () => {
+      const nextWidth = Math.round(wrap.getBoundingClientRect().width);
+      setTitleWrapWidth((prev) => (prev === nextWidth ? prev : nextWidth));
+    };
+    updateWidth();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updateWidth);
+    ro.observe(wrap);
+    return () => ro.disconnect();
   }, [task?.id]);
 
   useEffect(() => {
@@ -169,10 +209,82 @@ export function InspectorDrawer({
 
   const draft = previewTask ?? task;
   const isCancelled = Boolean(task?.cancelledAt);
+  const locked = saving || isCancelled;
+  const isTitleCollapsed = titleMultiline && titleCollapsed;
   const isDirty = useMemo(
     () => (task && draft && !task.cancelledAt ? hasTaskChanges(task, draft) : false),
     [task, draft],
   );
+
+  useLayoutEffect(() => {
+    if (!task || !draft) {
+      setTitleMultiline(false);
+      return;
+    }
+    const mirror = titleMirrorRef.current;
+    if (!mirror) return;
+    if (!draft.title) {
+      setTitleMultiline(false);
+      setTitleCollapsed(false);
+      return;
+    }
+    const cs = window.getComputedStyle(mirror);
+    const fontSize = parseFloat(cs.fontSize) || 15;
+    const lineHeight = parseFloat(cs.lineHeight) || fontSize * 1.45;
+    const padTop = parseFloat(cs.paddingTop) || 0;
+    const padBottom = parseFloat(cs.paddingBottom) || 0;
+    const borderTop = parseFloat(cs.borderTopWidth) || 0;
+    const borderBottom = parseFloat(cs.borderBottomWidth) || 0;
+    const singleLineHeight = lineHeight + padTop + padBottom + borderTop + borderBottom;
+    const measuredHeight = mirror.getBoundingClientRect().height;
+    const nextMultiline = measuredHeight > singleLineHeight + lineHeight * 0.45;
+    setTitleMultiline(nextMultiline);
+    if (!nextMultiline) {
+      setTitleCollapsed(false);
+    }
+  }, [task?.id, draft?.title, titleWrapWidth, fontReadyTick]);
+
+  useLayoutEffect(() => {
+    const el = titleInputRef.current;
+    if (!task || !draft || !el || isTitleCollapsed) return;
+    const prevScrollTop = el.scrollTop;
+    el.style.height = "0px";
+    const cs = window.getComputedStyle(el);
+    const fontSize = parseFloat(cs.fontSize) || 15;
+    const lineHeight = parseFloat(cs.lineHeight) || fontSize * 1.45;
+    const padTop = parseFloat(cs.paddingTop) || 0;
+    const padBottom = parseFloat(cs.paddingBottom) || 0;
+    const borderTop = parseFloat(cs.borderTopWidth) || 0;
+    const borderBottom = parseFloat(cs.borderBottomWidth) || 0;
+    const minHeight = Math.ceil(lineHeight + padTop + padBottom + borderTop + borderBottom);
+    const contentHeight = Math.ceil(el.scrollHeight + borderTop + borderBottom);
+    const nextHeight = Math.min(TITLE_MAX_HEIGHT, Math.max(minHeight, contentHeight));
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = contentHeight > TITLE_MAX_HEIGHT ? "auto" : "hidden";
+    if (contentHeight > TITLE_MAX_HEIGHT) {
+      el.scrollTop = prevScrollTop;
+    }
+  }, [task?.id, draft?.title, titleMultiline, isTitleCollapsed, titleWrapWidth, fontReadyTick]);
+
+  useEffect(() => {
+    if (isTitleCollapsed || !pendingFocusTitleRef.current) return;
+    pendingFocusTitleRef.current = false;
+    if (locked) return;
+    const el = titleInputRef.current;
+    if (!el) return;
+    el.focus();
+    const end = el.value.length;
+    el.setSelectionRange(end, end);
+  }, [isTitleCollapsed, locked]);
+
+  const focusTitleInput = useCallback(() => {
+    if (titleInputRef.current) {
+      titleInputRef.current.focus();
+      return;
+    }
+    pendingFocusTitleRef.current = true;
+    setTitleCollapsed(false);
+  }, []);
 
   const handleCopyNote = useCallback(async () => {
     const text = draft?.note.trim() ?? "";
@@ -195,7 +307,7 @@ export function InspectorDrawer({
     if (!task || !draft || task.cancelledAt || pending.current || !isDirty) return;
     if (!draft.title.trim()) {
       onNotify("请先填写任务标题", true);
-      titleInputRef.current?.focus();
+      focusTitleInput();
       return;
     }
     const nextTask = { ...draft, title: draft.title.trim() };
@@ -205,7 +317,7 @@ export function InspectorDrawer({
       return;
     }
     await save(() => onSaveTask(nextTask));
-  }, [task, draft, pending, isDirty, onNotify, save, onSaveTask]);
+  }, [task, draft, pending, isDirty, onNotify, focusTitleInput, save, onSaveTask]);
 
   useEffect(() => {
     if (!task) return;
@@ -222,7 +334,6 @@ export function InspectorDrawer({
 
   if (!task || !draft) return null;
 
-  const locked = saving || isCancelled;
   const cancelBlockReason = getTaskCancelBlockReason(draft, activeFocusTaskId);
   const restartTip = isRestartTaskExpired(task, todayDate)
     ? "原排期已过，重启后将放入待安排"
@@ -357,7 +468,7 @@ export function InspectorDrawer({
             <input
               type="checkbox"
               className="dw-checkbox"
-              style={{ marginTop: 4 }}
+              style={{ marginTop: 3 }}
               disabled={locked}
               checked={draft.done}
               onChange={(e) => {
@@ -368,15 +479,75 @@ export function InspectorDrawer({
                 });
               }}
             />
-            <input
-              ref={titleInputRef}
-              type="text"
-              className="dw-insp-title-input"
-              disabled={locked}
-              value={draft.title}
-              onChange={(e) => applyPatch({ title: e.target.value })}
-              placeholder="任务标题"
-            />
+            <div ref={titleWrapRef} className="dw-insp-title-wrap">
+              <div ref={titleMirrorRef} className="dw-insp-title-mirror" aria-hidden="true">
+                {draft.title.endsWith("\n") ? `${draft.title}\u200b` : draft.title}
+              </div>
+              <div className="dw-insp-title-field-row">
+                {isTitleCollapsed ? (
+                  <button
+                    type="button"
+                    className={`dw-insp-title-collapsed${locked ? " is-locked" : ""}`}
+                    aria-label={locked ? `展开标题：${draft.title}` : `展开并编辑标题：${draft.title}`}
+                    onClick={() => {
+                      if (!locked) {
+                        pendingFocusTitleRef.current = true;
+                      }
+                      setTitleCollapsed(false);
+                    }}
+                    {...tip(draft.title, {
+                      sub: locked ? "点击展开完整标题" : "点击展开并编辑标题",
+                      side: "bottom",
+                    })}
+                  >
+                    {draft.title}
+                  </button>
+                ) : (
+                  <textarea
+                    ref={titleInputRef}
+                    rows={1}
+                    className="dw-insp-title-input win-scroll"
+                    aria-label="任务标题"
+                    disabled={locked}
+                    value={draft.title}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                      }
+                    }}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      const normalized = /[\r\n]/.test(raw) ? raw.replace(/[\r\n]+/g, " ") : raw;
+                      applyPatch({ title: normalized });
+                    }}
+                    placeholder="任务标题"
+                  />
+                )}
+                {titleMultiline && (
+                  <button
+                    type="button"
+                    className={`dw-insp-title-toggle${isTitleCollapsed ? " is-collapsed" : ""}`}
+                    aria-expanded={!isTitleCollapsed}
+                    aria-label={isTitleCollapsed ? "展开标题" : "收起标题"}
+                    onClick={() => setTitleCollapsed((v) => !v)}
+                    {...tip(isTitleCollapsed ? "展开完整标题" : "收起标题", { side: "left" })}
+                  >
+                    <svg
+                      className="dw-insp-title-toggle-chev"
+                      width="12"
+                      height="12"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.9"
+                      aria-hidden="true"
+                    >
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M4.25 6.25L8 10l3.75-3.75" />
+                    </svg>
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
 
           <TaskFocusHistory key={task.id} taskId={task.id} />
@@ -1266,7 +1437,7 @@ export function InspectorDrawer({
                       leaveDialogRef.current?.close();
                       onCancelLeave?.();
                       onNotify("请先填写任务标题", true);
-                      titleInputRef.current?.focus();
+                      focusTitleInput();
                       return;
                     }
                     const nextTask = { ...draft, title: draft.title.trim() };

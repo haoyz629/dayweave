@@ -1,6 +1,6 @@
 [package]
 name = "dayweave"
-version = "0.2.20"
+version = "0.2.21"
 description = "今序 · Dayweave — 本地优先任务排程与番茄专注"
 authors = ["今序开发者"]
 license = "MIT"
@@ -119,6 +119,7 @@ objc2-user-notifications = { version = "0.3", features = [
 tauri = { version = "2", features = ["test"] }
 
 [profile.release]
+# Keep default `panic = "unwind"` so the dock watcher's `catch_unwind` guard remains active.
 codegen-units = 1
 lto = true
 opt-level = "s"

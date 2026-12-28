@@ -603,6 +603,21 @@ pub fn compute_resize_anchor_pos(
     (raw_x.clamp(wl, max_x), cur_y.clamp(wt, max_y))
 }
 
+/// Compute a physical monitor-probe point near the center of an anchored window at `(x, y)` using
+/// the monitor's scale factor at `(x, y)` (so physical origin + physical half-size never mix units).
+fn probe_point_for_anchor(
+    win: &WebviewWindow,
+    x: i32,
+    y: i32,
+    w_log: f64,
+    h_log: f64,
+) -> (i32, i32) {
+    let est_scale = floating_window::win_monitor_scale_factor(win, x, y);
+    let est_work = floating_window::win_monitor_work_rect(x, y);
+    let (est_w, est_h) = fit_pomodoro_size_to_work_rect(w_log, h_log, est_scale, est_work);
+    (x + est_w / 2, y + est_h / 2)
+}
+
 fn active_probe_point(app: &AppHandle) -> (i32, i32) {
     if let Some((ax, ay)) = current_anchor_position(app) {
         if floating_window::win_is_point_on_any_monitor(ax, ay) {
@@ -737,9 +752,10 @@ fn ensure_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     let sidebar_rect = floating_window::active_sidebar_rect(app);
 
     let (anchor_x, anchor_y) = match current_anchor_position(app) {
-        Some((ax, ay)) if floating_window::win_is_point_on_any_monitor(ax, ay) => {
-            floating_window::win_clamp_to_work_area(ax, ay, w_phys, h_phys)
-        }
+        Some((ax, ay)) if floating_window::win_is_point_on_any_monitor(ax, ay) => (
+            ax.clamp(work_rect.0, (work_rect.2 - w_phys).max(work_rect.0)),
+            ay.clamp(work_rect.1, (work_rect.3 - h_phys).max(work_rect.1)),
+        ),
         _ => compute_default_pos(w_phys, h_phys, work_rect, sidebar_rect, gap_px),
     };
     save_anchor_position(app, anchor_x, anchor_y);
@@ -884,8 +900,7 @@ pub fn set_mini(app: &AppHandle, mini: bool) -> Result<PomodoroWindowStateDto, S
         if let Some((ax, ay)) = current_anchor_position(app).or_else(|| {
             win.outer_position().ok().map(|p| (p.x, p.y))
         }) {
-            let probe_x = ax + (prev_w_log / 2.0).round() as i32;
-            let probe_y = ay + 20;
+            let (probe_x, probe_y) = probe_point_for_anchor(&win, ax, ay, prev_w_log, prev_h_log);
             let work_rect = floating_window::win_monitor_work_rect(probe_x, probe_y);
             let scale = floating_window::win_monitor_scale_factor(&win, probe_x, probe_y);
             let (prev_w_phys, _) =
@@ -949,8 +964,7 @@ pub fn set_mini_width(app: &AppHandle, width: f64) -> Result<(), String> {
             if let Some((ax, ay)) = current_anchor_position(app).or_else(|| {
                 win.outer_position().ok().map(|p| (p.x, p.y))
             }) {
-                let probe_x = ax + (prev_width / 2.0).round() as i32;
-                let probe_y = ay + (cur_h / 2.0).round() as i32;
+                let (probe_x, probe_y) = probe_point_for_anchor(&win, ax, ay, prev_width, cur_h);
                 let work_rect = floating_window::win_monitor_work_rect(probe_x, probe_y);
                 let scale = floating_window::win_monitor_scale_factor(&win, probe_x, probe_y);
                 let (prev_w_phys, _) =
@@ -1172,8 +1186,7 @@ pub fn reset_mini_size(app: &AppHandle) -> Result<PomodoroWindowStateDto, String
             if let Some((ax, ay)) = current_anchor_position(app).or_else(|| {
                 win.outer_position().ok().map(|p| (p.x, p.y))
             }) {
-                let probe_x = ax + (prev_w / 2.0).round() as i32;
-                let probe_y = ay + (MINI_HEIGHT / 2.0).round() as i32;
+                let (probe_x, probe_y) = probe_point_for_anchor(&win, ax, ay, prev_w, MINI_HEIGHT);
                 let work_rect = floating_window::win_monitor_work_rect(probe_x, probe_y);
                 let scale = floating_window::win_monitor_scale_factor(&win, probe_x, probe_y);
                 let (prev_w_phys, _) =
@@ -1272,8 +1285,11 @@ fn sync_sidebar_avoidance_internal(app: &AppHandle, animate: bool) {
             .map(|p| (p.x, p.y))
             .or_else(|| current_anchor_position(app))
             .unwrap_or((120, 120));
-        let probe_x = raw_x + (w_log / 2.0).round() as i32;
-        let probe_y = raw_y + 20;
+        let (probe_x, probe_y) = win
+            .outer_size()
+            .ok()
+            .map(|s| (raw_x + (s.width as i32) / 2, raw_y + (s.height as i32) / 2))
+            .unwrap_or_else(|| probe_point_for_anchor(&win, raw_x, raw_y, w_log, h_log));
         let work = floating_window::win_monitor_work_rect(probe_x, probe_y);
         let scale = floating_window::win_monitor_scale_factor(&win, probe_x, probe_y);
         let (w_phys, h_phys) = fit_pomodoro_size_to_work_rect(w_log, h_log, scale, work);
@@ -1288,8 +1304,7 @@ fn sync_sidebar_avoidance_internal(app: &AppHandle, animate: bool) {
         else {
             return;
         };
-        let probe_x = x + (w_log / 2.0).round() as i32;
-        let probe_y = y + (h_log / 2.0).round() as i32;
+        let (probe_x, probe_y) = probe_point_for_anchor(&win, x, y, w_log, h_log);
         let work = floating_window::win_monitor_work_rect(probe_x, probe_y);
         let scale = floating_window::win_monitor_scale_factor(&win, probe_x, probe_y);
         let (w_phys, h_phys) = fit_pomodoro_size_to_work_rect(w_log, h_log, scale, work);
@@ -1465,9 +1480,23 @@ pub fn end_drag(app: &AppHandle) -> Result<(), String> {
     let size = win.outer_size().map_err(|e| e.to_string())?;
     let (w, h) = (size.width as i32, size.height as i32);
     let (x, y) = (s.start_win_x + dx, s.start_win_y + dy);
-    let allowed_edges = floating_window::win_can_snap_dock_edges(mon_rect, x + w / 2, y + h / 2);
     let previous = current_dock(app);
-    let mut edge = dock_edge_at(x, y, w, h, work, scale, previous.map(|d| d.edge), allowed_edges);
+    // Evaluate target-monitor snap edges using the fitted size for the destination monitor's DPI
+    // so dragging across mixed-DPI displays never false-snaps with stale source-DPI dimensions.
+    let (mode_w_log, mode_h_log) = logical_size_for_mode(app, read_mini(app));
+    let (eval_w, eval_h) = fit_pomodoro_size_to_work_rect(mode_w_log, mode_h_log, scale, work);
+    let allowed_edges =
+        floating_window::win_can_snap_dock_edges(mon_rect, x + eval_w / 2, y + eval_h / 2);
+    let mut edge = dock_edge_at(
+        x,
+        y,
+        eval_w,
+        eval_h,
+        work,
+        scale,
+        previous.map(|d| d.edge),
+        allowed_edges,
+    );
     if let Some(old) = previous {
         // Dragging along the docked edge (or pushing outward toward the edge / adjacent bar,
         // or sliding while temporarily avoiding the sidebar) stays docked until pulled inward
@@ -1494,7 +1523,7 @@ pub fn end_drag(app: &AppHandle) -> Result<(), String> {
                     x: anchor_x,
                     y: work.1,
                     center_x: anchor_x,
-                    center_y: (y + h / 2).clamp(work.1 + half, (work.3 - half).max(work.1 + half)),
+                    center_y: (y + eval_h / 2).clamp(work.1 + half, (work.3 - half).max(work.1 + half)),
                 }
             }
             DockEdge::Top => {
@@ -1503,7 +1532,7 @@ pub fn end_drag(app: &AppHandle) -> Result<(), String> {
                     edge,
                     x: work.0,
                     y: work.1,
-                    center_x: (x + w / 2).clamp(work.0 + half, (work.2 - half).max(work.0 + half)),
+                    center_x: (x + eval_w / 2).clamp(work.0 + half, (work.2 - half).max(work.0 + half)),
                     center_y: work.1,
                 }
             }
@@ -1514,7 +1543,7 @@ pub fn end_drag(app: &AppHandle) -> Result<(), String> {
                     edge,
                     x: work.0,
                     y: anchor_y,
-                    center_x: (x + w / 2).clamp(work.0 + half, (work.2 - half).max(work.0 + half)),
+                    center_x: (x + eval_w / 2).clamp(work.0 + half, (work.2 - half).max(work.0 + half)),
                     center_y: anchor_y,
                 }
             }
@@ -1964,6 +1993,23 @@ mod tests {
         assert_eq!(
             fit_pomodoro_size_to_work_rect(584.0, 520.0, 2.0, (0, 0, 1024, 720)),
             (1024, 720)
+        );
+    }
+
+    #[test]
+    fn dock_edge_at_with_fitted_target_size_avoids_false_cross_dpi_bottom_snap() {
+        // Dragging an expanded 368x420 Pomodoro card from a 150% display (stale 552x630) onto
+        // a 100% 1080p display at y=420: using target-DPI fitted size (368x420 -> bottom=840 << 1032)
+        // avoids falsely snapping to Bottom (which stale 630px height at y=420 -> 1050 would trigger).
+        let target_work = (0, 0, 1920, 1032);
+        let all = (true, true, true, true);
+        let (eval_w, eval_h) = fit_pomodoro_size_to_work_rect(368.0, 420.0, 1.0, target_work);
+        assert_eq!((eval_w, eval_h), (368, 420));
+        assert_eq!(dock_edge_at(600, 420, eval_w, eval_h, target_work, 1.0, None, all), None);
+        // Deliberately dragging near the bottom work edge still snaps cleanly to Bottom.
+        assert_eq!(
+            dock_edge_at(600, 1032 - eval_h - 10, eval_w, eval_h, target_work, 1.0, None, all),
+            Some(DockEdge::Bottom)
         );
     }
 }

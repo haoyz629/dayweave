@@ -4580,11 +4580,7 @@ pub fn open_main_with_focus(
     task_id: Option<String>,
     calendar_view: Option<String>,
 ) {
-    if let Some(main_win) = app.get_webview_window("main") {
-        let _ = main_win.unminimize();
-        let _ = main_win.show();
-        let _ = main_win.set_focus();
-    }
+    crate::show_main_window(app);
     if date.is_some() || task_id.is_some() || calendar_view.is_some() {
         let _ = app.emit_to(
             "main",

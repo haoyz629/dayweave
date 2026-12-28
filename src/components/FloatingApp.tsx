@@ -319,6 +319,7 @@ export function FloatingApp() {
   const refreshSeqRef = useRef(0);
   const dockHoldSeqRef = useRef(0);
   const suppressClickAfterDragRef = useRef(false);
+  const suppressClickTimerRef = useRef<number | null>(null);
   const quickInputRef = useRef<HTMLInputElement>(null);
   const capInputRef = useRef<HTMLInputElement>(null);
   const weekBoardAddInputRef = useRef<HTMLInputElement>(null);
@@ -601,6 +602,10 @@ export function FloatingApp() {
         window.cancelAnimationFrame(repaintRafRef.current);
         repaintRafRef.current = null;
       }
+      if (suppressClickTimerRef.current !== null) {
+        window.clearTimeout(suppressClickTimerRef.current);
+        suppressClickTimerRef.current = null;
+      }
       if (timer) window.clearTimeout(timer);
       window.removeEventListener("storage", onStorage);
       stopWorkspace?.();
@@ -850,46 +855,42 @@ export function FloatingApp() {
       if (targetEl.closest("button:not([data-fl-drag-passthrough]), input, form, [role='tablist']")) return;
       if (!isDesktopRuntime()) return;
 
+      if (suppressClickTimerRef.current !== null) {
+        window.clearTimeout(suppressClickTimerRef.current);
+        suppressClickTimerRef.current = null;
+      }
+      suppressClickAfterDragRef.current = false;
+
       const elTarget = e.currentTarget;
       const pointerId = e.pointerId;
       const startX = e.clientX;
       const startY = e.clientY;
       let started = false;
+      let cleanedUp = false;
       let rafId: number | null = null;
       let pendingUpdate = false;
 
-      try {
-        elTarget.setPointerCapture(pointerId);
-      } catch {
-        // ignore capture error
-      }
-
       const scheduleUpdate = () => {
-        if (pendingUpdate) return;
+        if (pendingUpdate || cleanedUp) return;
         pendingUpdate = true;
         rafId = window.requestAnimationFrame(() => {
           pendingUpdate = false;
+          if (cleanedUp) return;
           void updateFloatingDrag()
-            .then((edge) => setSnapPreview(edge))
+            .then((edge) => {
+              if (!cleanedUp) setSnapPreview(edge);
+            })
             .catch(() => {});
         });
       };
 
-      const onMove = (ev: PointerEvent) => {
-        if (!started) {
-          if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 3) return;
-          started = true;
-          suppressClickAfterDragRef.current = true;
-          setInteracting(true);
-          void beginFloatingDrag().catch(() => {});
-        }
-        scheduleUpdate();
-      };
-
       const cleanup = () => {
-        elTarget.removeEventListener("pointermove", onMove);
-        elTarget.removeEventListener("pointerup", cleanup);
-        elTarget.removeEventListener("pointercancel", cleanup);
+        if (cleanedUp) return;
+        cleanedUp = true;
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onPointerEnd);
+        window.removeEventListener("pointercancel", onPointerEnd);
+        window.removeEventListener("blur", cleanup);
         elTarget.removeEventListener("lostpointercapture", cleanup);
         if (rafId !== null) window.cancelAnimationFrame(rafId);
         try {
@@ -902,16 +903,46 @@ export function FloatingApp() {
           started = false;
           setInteracting(false);
           void endFloatingDrag().catch(() => {});
-          window.setTimeout(() => {
+          suppressClickTimerRef.current = window.setTimeout(() => {
+            suppressClickTimerRef.current = null;
             suppressClickAfterDragRef.current = false;
           }, 120);
         }
       };
 
-      elTarget.addEventListener("pointermove", onMove);
-      elTarget.addEventListener("pointerup", cleanup);
-      elTarget.addEventListener("pointercancel", cleanup);
-      elTarget.addEventListener("lostpointercapture", cleanup);
+      const onMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        if (ev.pointerType === "mouse" && (ev.buttons & 1) === 0) {
+          cleanup();
+          return;
+        }
+        if (!started) {
+          if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+          started = true;
+          suppressClickAfterDragRef.current = true;
+          setInteracting(true);
+          try {
+            // Capture only after crossing drag threshold so normal clicks on passthrough
+            // header/capsule buttons are never retargeted to the parent container.
+            elTarget.setPointerCapture(pointerId);
+            elTarget.addEventListener("lostpointercapture", cleanup);
+          } catch {
+            // ignore capture error
+          }
+          void beginFloatingDrag().catch(() => {});
+        }
+        scheduleUpdate();
+      };
+
+      const onPointerEnd = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        cleanup();
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onPointerEnd);
+      window.addEventListener("pointercancel", onPointerEnd);
+      window.addEventListener("blur", cleanup);
     },
     [flState.locked],
   );
@@ -1082,17 +1113,22 @@ export function FloatingApp() {
 
   const isSelectedDateCaptureView = flState.view === "month-compact" || flState.view === "week-compact";
   const activeTargetDate = isSelectedDateCaptureView ? selectedDate : clock.date;
+  const headerTargetDate = isMonthView
+    ? (selectedDate.slice(0, 7) === monthAnchor.slice(0, 7) ? selectedDate : monthAnchor)
+    : isWeekView
+      ? (weekDates.includes(selectedDate) ? selectedDate : weekAnchor)
+      : clock.date;
 
   const handleOpenMain = useCallback(async (taskId?: string, dateOverride?: string) => {
     setPopoverOpen(false);
     setCtxMenu(null);
     const viewTarget = isMonthView ? "month" : isWeekView ? "week" : "day";
     try {
-      await openMainWindowFocus(dateOverride ?? activeTargetDate, taskId, viewTarget);
+      await openMainWindowFocus(dateOverride ?? headerTargetDate, taskId, viewTarget);
     } catch {
       // ignore
     }
-  }, [activeTargetDate, isMonthView, isWeekView]);
+  }, [headerTargetDate, isMonthView, isWeekView]);
 
   const handleOpenCtxMenu = useCallback((e: ReactMouseEvent<HTMLElement>) => {
     e.preventDefault();
@@ -2459,9 +2495,9 @@ export function FloatingApp() {
                   return;
                 }
                 const entry = capEntry;
-                const taskId = entry?.kind === "task" ? entry.id : undefined;
+                const taskId = entry?.kind === "task" || entry?.kind === "subtask" ? entry.task?.id : undefined;
                 const targetDate =
-                  entry?.task?.mode === "flex"
+                  entry?.kind === "subtask" || entry?.task?.mode === "flex"
                     ? clock.date
                     : entry?.task?.date || entry?.occ?.occurrenceDate || clock.date;
                 void handleOpenMain(taskId, targetDate);

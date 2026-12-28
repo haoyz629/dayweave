@@ -378,6 +378,10 @@ function fixture(mode) {
       case 'set_floating_locked':
         state.floating = {...(state.floating ?? {theme:'dark', view:'today'}), locked: Boolean(args.locked)};
         return structuredClone(state.floating);
+      case 'set_floating_view':
+        state.floating = {...(state.floating ?? {theme:'dark', view:'today', locked:false}), view: args.view};
+        return structuredClone(state.floating);
+      case 'update_floating_drag': return 'none';
       case 'list_recurring_occurrences_range': return state.occurrences.filter(o=>o.occurrenceDate>=args.fromDate && o.occurrenceDate<=args.toDate);
       case 'set_ui_setting':
         state.snap.settings[args.key] = args.value;
@@ -2710,7 +2714,7 @@ async function run() {
       assert.deepEqual(headerMetrics.toolOrder, ['打开番茄浮窗','浮窗设置','收起为精简悬浮条']);
       assert.equal(headerMetrics.leftLockBadge, false);
       await click('.dw-fl-tools [aria-label="打开番茄浮窗"]');
-      assert.equal(await writes('open_pomodoro_window'),1);
+      assert.equal(await writes('toggle_pomodoro_window'),1);
       await click('.dw-fl-tools [aria-label="浮窗设置"]');
       await wait('document.querySelector(".dw-fl-popover")');
       assert.equal(await count('.dw-fl-popover [role=switch]'),2);
@@ -2730,8 +2734,53 @@ async function run() {
       assert.equal(await count('.dw-fl-title-btn[data-dw-tip-kbd]'),0);
       await click('.dw-fl-pop-close');
       await wait('!document.querySelector(".dw-fl-popover")');
-      await click('.dw-fl-title-btn');
-      assert.equal(await writes(openMain),1);
+      const pointerAction = async (selector, dx = 0, dy = 0) => {
+        const pt = await js(s => {
+          const el = document.querySelector(s);
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+        }, selector);
+        assert.ok(pt, `Expected element for pointer action: ${selector}`);
+        await rpc('Input.dispatchMouseEvent', {type:'mouseMoved', x:pt.x, y:pt.y});
+        await rpc('Input.dispatchMouseEvent', {type:'mousePressed', x:pt.x, y:pt.y, button:'left', buttons:1, clickCount:1});
+        if (dx || dy) {
+          await rpc('Input.dispatchMouseEvent', {type:'mouseMoved', x:pt.x + dx, y:pt.y + dy, button:'left', buttons:1});
+        }
+        await rpc('Input.dispatchMouseEvent', {type:'mouseReleased', x:pt.x + dx, y:pt.y + dy, button:'left', buttons:0, clickCount:1});
+      };
+      await pointerAction('.dw-fl-title-btn');
+      await wait(`audit.calls.filter(c=>c.cmd===${JSON.stringify(openMain)}).length===1`);
+      assert.equal(await writes('begin_floating_drag'),0,'clicking floating header title must not start drag');
+      assert.deepEqual(
+        await evaluate(`audit.calls.filter(c=>c.cmd===${JSON.stringify(openMain)}).at(-1).args`),
+        {date:'2026-10-01', taskId:null, calendarView:'day'},
+      );
+      await pointerAction('.dw-fl-title-btn', 2, 1);
+      await wait(`audit.calls.filter(c=>c.cmd===${JSON.stringify(openMain)}).length===2`);
+      assert.equal(await writes('begin_floating_drag'),0,'small pointer jitter on title must remain a click');
+      await pointerAction('.dw-fl-title-btn', 16, 0);
+      await wait('audit.calls.filter(c=>c.cmd==="end_floating_drag").length===1');
+      assert.equal(await writes('begin_floating_drag'),1,'dragging from passthrough title must still drag window');
+      assert.equal(await writes(openMain),2,'dragging from passthrough title must not open main window');
+      await pointerAction('.dw-fl-title-btn');
+      await wait(`audit.calls.filter(c=>c.cmd===${JSON.stringify(openMain)}).length===3`);
+      await click('.dw-fl-view-switch [role=tab]:nth-child(3)');
+      await wait('document.querySelector(".dw-fl-root").dataset.view==="month-compact"');
+      await click('.dw-fl-nav-seg[aria-label="下个月"]');
+      await pointerAction('.dw-fl-title-btn');
+      await wait(`audit.calls.filter(c=>c.cmd===${JSON.stringify(openMain)}).length===4`);
+      const monthFocusArgs = await evaluate(`audit.calls.filter(c=>c.cmd===${JSON.stringify(openMain)}).at(-1).args`);
+      assert.equal(monthFocusArgs.calendarView, 'month');
+      assert.match(monthFocusArgs.date, /^2026-11-/);
+      await click('.dw-fl-tools [aria-label="收起为精简悬浮条"]');
+      await wait('document.querySelector(".dw-fl-cap-title-btn")');
+      await pointerAction('.dw-fl-cap-title-btn');
+      await wait(`audit.calls.filter(c=>c.cmd===${JSON.stringify(openMain)}).length===5`);
+      await click('.dw-fl-cap-acts [aria-label^="展开"]');
+      await wait('document.querySelector(".dw-fl-view-switch")');
+      await click('.dw-fl-view-switch [role=tab]:nth-child(1)');
+      await wait('document.querySelector(".dw-fl-root").dataset.view==="today"');
       await js(() => document.querySelector('.dw-fl-head').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})));
       assert.doesNotMatch(await evaluate('document.querySelector(".dw-fl-ctx-menu").innerText'),/Ctrl\+M|隐藏/);
       await press('Escape');

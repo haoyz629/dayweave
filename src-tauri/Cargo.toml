@@ -54,3 +54,10 @@ winreg = "0.55"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
+
+[profile.release]
+# Keep default `panic = "unwind"` so the dock watcher's `catch_unwind` guard remains active.
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

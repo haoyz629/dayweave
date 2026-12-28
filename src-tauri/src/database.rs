@@ -894,9 +894,30 @@ impl Database {
         color: &str,
         parent_id: Option<&str>,
     ) -> AppResult<TagDto> {
+        Self::insert_tag(&self.connection, name, color, parent_id)
+    }
+
+    pub fn create_tag_pair(
+        &mut self,
+        parent_name: &str,
+        name: &str,
+        color: &str,
+    ) -> AppResult<(TagDto, TagDto)> {
+        let tx = self.connection.transaction()?;
+        let parent = Self::insert_tag(&tx, parent_name, color, None)?;
+        let child = Self::insert_tag(&tx, name, color, Some(&parent.id))?;
+        tx.commit()?;
+        Ok((parent, child))
+    }
+
+    fn insert_tag(
+        connection: &Connection,
+        name: &str,
+        color: &str,
+        parent_id: Option<&str>,
+    ) -> AppResult<TagDto> {
         let clean_name = validate_tag_name(name)?;
-        let exists: bool = self
-            .connection
+        let exists: bool = connection
             .query_row(
                 "SELECT 1 FROM tags WHERE LOWER(name) = LOWER(?1)",
                 [&clean_name],
@@ -910,8 +931,7 @@ impl Database {
 
         let clean_parent = parent_id.map(str::trim).unwrap_or("");
         let resolved_color = if !clean_parent.is_empty() {
-            let parent_row: Option<(String, String)> = self
-                .connection
+            let parent_row: Option<(String, String)> = connection
                 .query_row(
                     "SELECT parent_id, color FROM tags WHERE id = ?1",
                     [clean_parent],
@@ -929,13 +949,13 @@ impl Database {
             TagColor::parse(color)?.as_str().to_string()
         };
 
-        let next_order: i64 = self.connection.query_row(
+        let next_order: i64 = connection.query_row(
             "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM tags",
             [],
             |r| r.get(0),
         )?;
         let id = format!("tg-{}", Uuid::new_v4());
-        self.connection.execute(
+        connection.execute(
             "INSERT INTO tags (id, name, color, sort_order, created_at, parent_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![id, clean_name, resolved_color, next_order, now_rfc3339(), clean_parent],
         )?;
@@ -3010,6 +3030,27 @@ mod tests {
             db.delete_tag(&t.id).unwrap();
         }
         assert!(db.delete_tag(&remaining[0].id).is_err());
+    }
+
+    #[test]
+    fn quick_tag_pair_is_atomic_and_inherits_color() {
+        let mut db = Database::in_memory().unwrap();
+        let before = db.list_tags().unwrap();
+        assert!(db.create_tag_pair("新项目", "工作", "rose").is_err());
+        assert!(db.create_tag_pair("新项目", "新项目", "rose").is_err());
+        assert!(db.create_tag_pair("新项目", "", "rose").is_err());
+        assert_eq!(db.list_tags().unwrap(), before);
+
+        let (parent, child) = db.create_tag_pair("新项目", "联调", "emerald").unwrap();
+        assert!(parent.parent_id.is_empty());
+        assert_eq!(child.parent_id, parent.id);
+        assert_eq!(parent.color, "emerald");
+        assert_eq!(child.color, parent.color);
+        let tags = db.list_tags().unwrap();
+        assert_eq!(tags.len(), before.len() + 2);
+        assert!(tags.contains(&parent) && tags.contains(&child));
+        assert!(db.create_tag_pair("新项目", "其他", "blue").is_err());
+        assert_eq!(db.list_tags().unwrap(), tags);
     }
 
     #[test]

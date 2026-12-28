@@ -193,6 +193,9 @@
   max-width: 120px;
   line-height: normal;
 }
+.dw-top-capture .task-info .dw-quick-preview-tag.is-pending-tag {
+  max-width: 156px;
+}
 .dw-top-capture .task-info .dw-quick-preview-tag .dw-qc-ac-dot {
   width: 6px;
   height: 6px;

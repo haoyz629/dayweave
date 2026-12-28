@@ -938,7 +938,8 @@ html.dw-floating-doc .dw-tooltip-sub {
   padding: 6px 12px 8px;
   flex-shrink: 0;
 }
-.dw-fl-quick-wrap .dw-qc-ac-pop {
+.dw-fl-quick-wrap .dw-qc-ac-pop,
+.dw-fl-quick-wrap .dw-qc-tag-confirm.is-top {
   left: 12px;
   right: 12px;
 }
@@ -2448,6 +2449,17 @@ html.dw-floating-doc .dw-tooltip-sub {
 .dw-fl-cap-quick .dw-qc-ac-pop {
   left: 12px;
   right: 12px;
+  /* Leave room for the capsule and input, and scroll only the list of suggestions. */
+  max-height: calc(100vh - 132px);
+}
+.dw-fl-cap-quick .dw-qc-tag-confirm.is-inline,
+.dw-fl-wb-tag-confirm .dw-qc-tag-confirm.is-inline {
+  border: 1px solid var(--w-border);
+  border-radius: var(--w-radius-md);
+}
+.dw-fl-wb-tag-confirm {
+  padding: 0 12px 8px;
+  flex-shrink: 0;
 }
 .dw-fl-cap-quick-hint {
   display: flex;

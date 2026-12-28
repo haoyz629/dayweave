@@ -14,6 +14,7 @@ import {
   beginFloatingDrag,
   beginFloatingResize,
   createNote,
+  createTagWithParent,
   createTask,
   endFloatingDrag,
   endFloatingResize,
@@ -69,6 +70,7 @@ import type {
   ResolvedTheme,
   Subtask,
   Tag,
+  TagColor,
   Task,
   TaskInput,
 } from "../types/dayweave";
@@ -103,9 +105,13 @@ import {
 import { layoutWeekMultiDayBars } from "../utils/monthSpanLayout";
 import {
   applyQuickAutocomplete,
+  getQuickAutocompleteOptionAt,
+  getQuickAutocompleteOptionCount,
   getQuickCaptureAutocomplete,
   parseQuickCapture,
   parseQuickNoteCapture,
+  replacePendingQuickTagToken,
+  type PendingQuickTagCandidate,
   type QuickAutocompleteItem,
   type QuickCaptureMode,
 } from "../utils/quickCapture";
@@ -132,6 +138,7 @@ import {
   QuickCaptureAutocompleteMenu,
   QuickCaptureCompiledPreview,
   QuickCaptureModePill,
+  QuickTagCreateConfirm,
 } from "./QuickCaptureAutocomplete";
 import { taskTip, tip, TooltipHost } from "./TooltipHost";
 
@@ -307,6 +314,14 @@ export function FloatingApp() {
   const [quickCaret, setQuickCaret] = useState(0);
   const [quickAcIndex, setQuickAcIndex] = useState(0);
   const [quickAcDismissed, setQuickAcDismissed] = useState(false);
+  const [quickTagConfirm, setQuickTagConfirm] = useState<{
+    source: "quick" | "capsule" | "week-board";
+    colDate?: string;
+    candidate: PendingQuickTagCandidate;
+    intent: "submit" | "insert";
+    submitAfterCreate: boolean;
+    color: TagColor;
+  } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [interacting, setInteracting] = useState(false);
   const [snapPreview, setSnapPreview] = useState<FloatingDockEdge>("none");
@@ -325,6 +340,8 @@ export function FloatingApp() {
   const weekBoardAddInputRef = useRef<HTMLInputElement>(null);
   const floatingViewRef = useRef(flState.view);
   const capsuleQuickOpenRef = useRef(false);
+  const quickTagConfirmRef = useRef(quickTagConfirm);
+  quickTagConfirmRef.current = quickTagConfirm;
   const quickFocusTimerRef = useRef<number | null>(null);
   const capsuleResizeRef = useRef(Promise.resolve());
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -403,15 +420,16 @@ export function FloatingApp() {
   }, []);
 
   const quickAcMatch = useMemo(() => {
-    if (quickAcDismissed) return null;
+    if (quickAcDismissed || quickTagConfirm) return null;
     return getQuickCaptureAutocomplete(quickText, quickCaret, quickMode, tags, noteGroups);
-  }, [quickText, quickCaret, quickMode, tags, noteGroups, quickAcDismissed]);
-  const activeQuickAcIndex = quickAcMatch ? Math.min(quickAcIndex, Math.max(0, quickAcMatch.items.length - 1)) : 0;
+  }, [quickText, quickCaret, quickMode, tags, noteGroups, quickAcDismissed, quickTagConfirm]);
+  const quickAcOptionCount = getQuickAutocompleteOptionCount(quickAcMatch);
+  const activeQuickAcIndex = quickAcOptionCount > 0 ? Math.min(quickAcIndex, quickAcOptionCount - 1) : 0;
 
-  // The settings popover or capsule # autocomplete needs temporary native height in capsule mode.
+  // The settings popover, capsule # autocomplete, or new-tag confirmation needs temporary native height in capsule mode.
   const capsuleTall =
     flState.view === "capsule" &&
-    (popoverOpen || (capsuleQuickOpen && Boolean(quickAcMatch)));
+    (popoverOpen || (capsuleQuickOpen && (Boolean(quickAcMatch) || quickTagConfirm?.source === "capsule")));
   useEffect(() => {
     if (!capsuleTall) return;
     void resizeCapsuleQuick(true, true);
@@ -423,6 +441,7 @@ export function FloatingApp() {
 
   const closeCapsuleQuick = useCallback(() => {
     cancelQuickFocus();
+    setQuickTagConfirm((prev) => (prev?.source === "capsule" ? null : prev));
     if (!capsuleQuickOpenRef.current) return capsuleResizeRef.current;
     capsuleQuickOpenRef.current = false;
     capInputRef.current?.blur();
@@ -436,6 +455,7 @@ export function FloatingApp() {
     setPopoverOpen(false);
     setCtxMenu(null);
     setInputFocused(false);
+    setQuickTagConfirm(null);
     setWeekBoardAddDate(null);
     setWeekBoardAddText("");
     quickInputRef.current?.blur();
@@ -673,6 +693,7 @@ export function FloatingApp() {
     setInputFocused(false);
     setPopoverOpen(false);
     setCtxMenu(null);
+    setQuickTagConfirm(null);
     setWeekBoardAddDate(null);
     setWeekBoardAddText("");
   }, [flState.view]);
@@ -690,12 +711,26 @@ export function FloatingApp() {
       void closeCapsuleQuick();
     };
     const onClick = (e: MouseEvent) => {
-      if (!(e.target instanceof Element) || e.target.closest(".dw-fl-cap-quick, [data-fl-cap-quick-trigger]")) return;
+      // A tag confirmation can unmount before this click reaches the document.
+      if (e.composedPath().some((node) =>
+        node instanceof Element && node.matches(".dw-fl-cap-quick, [data-fl-cap-quick-trigger]"),
+      )) return;
       if (capsuleQuickOpenRef.current) void closeCapsuleQuick();
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || !capsuleQuickOpenRef.current) return;
       e.preventDefault();
+      if (quickTagConfirmRef.current?.source === "capsule") {
+        const caret = quickTagConfirmRef.current.candidate.end;
+        setQuickTagConfirm(null);
+        window.requestAnimationFrame(() => {
+          const el = capInputRef.current;
+          if (!el) return;
+          el.focus();
+          el.setSelectionRange(caret, caret);
+        });
+        return;
+      }
       setQuickText("");
       void closeCapsuleQuick();
     };
@@ -734,10 +769,11 @@ export function FloatingApp() {
       inputFocused ||
       keyboardFocus ||
       weekBoardAddDate !== null ||
+      Boolean(quickTagConfirm) ||
       Boolean(pomoActions.dialog);
     const seq = ++dockHoldSeqRef.current;
     void setFloatingDockHold(hold, seq).catch(() => {});
-  }, [popoverOpen, ctxMenu, capsuleQuickOpen, inputFocused, keyboardFocus, weekBoardAddDate, Boolean(pomoActions.dialog)]);
+  }, [popoverOpen, ctxMenu, capsuleQuickOpen, inputFocused, keyboardFocus, weekBoardAddDate, Boolean(quickTagConfirm), Boolean(pomoActions.dialog)]);
 
   useEffect(() => {
     const wasCollapsed = prevDockCollapsedRef.current;
@@ -1410,15 +1446,60 @@ export function FloatingApp() {
 
   const toggleQuickMode = useCallback((fromCapsule: boolean) => {
     setQuickMode((prev) => (prev === "task" ? "note" : "task"));
+    setQuickTagConfirm(null);
     setQuickAcDismissed(false);
     setQuickAcIndex(0);
     window.requestAnimationFrame(() => (fromCapsule ? capInputRef : quickInputRef).current?.focus());
   }, []);
 
+  const openQuickTagConfirm = useCallback(
+    (
+      source: "quick" | "capsule" | "week-board",
+      candidate: PendingQuickTagCandidate,
+      intent: "submit" | "insert",
+      colDate?: string,
+      submitAfterCreate = false,
+    ) => {
+      setQuickAcDismissed(true);
+      setQuickTagConfirm({
+        source,
+        colDate,
+        candidate,
+        intent,
+        submitAfterCreate,
+        color: candidate.inheritedColor ?? "blue",
+      });
+    },
+    [],
+  );
+
+  const handleCancelQuickTagCreate = useCallback(() => {
+    const current = quickTagConfirmRef.current;
+    setQuickTagConfirm(null);
+    if (!current) return;
+    window.requestAnimationFrame(() => {
+      const el =
+        current.source === "capsule"
+          ? capInputRef.current
+          : current.source === "week-board"
+            ? weekBoardAddInputRef.current
+            : quickInputRef.current;
+      if (!el) return;
+      el.focus();
+      const pos = Math.min(current.candidate.end, el.value.length);
+      el.setSelectionRange(pos, pos);
+    });
+  }, []);
+
   const handleSelectQuickAutocomplete = useCallback(
     (item: QuickAutocompleteItem, fromCapsule: boolean) => {
       if (!quickAcMatch) return;
+      if (item.category === "create-tag" && item.createTag) {
+        openQuickTagConfirm(fromCapsule ? "capsule" : "quick", item.createTag, "insert");
+        return;
+      }
       const applied = applyQuickAutocomplete(quickText, quickAcMatch.triggerStart, quickAcMatch.triggerEnd, item);
+      setQuickTagConfirm(null);
       setQuickText(applied.value);
       setQuickCaret(applied.nextCaret);
       setQuickAcIndex(0);
@@ -1430,7 +1511,7 @@ export function FloatingApp() {
         el.setSelectionRange(applied.nextCaret, applied.nextCaret);
       });
     },
-    [quickAcMatch, quickText],
+    [quickAcMatch, quickText, openQuickTagConfirm],
   );
 
   const formatPreviewDateChip = useCallback(
@@ -1446,11 +1527,96 @@ export function FloatingApp() {
     [clock.date],
   );
 
+  const executeQuickTaskSubmit = useCallback(
+    async (raw: string, fromCapsule: boolean, extraTags?: Tag[]) => {
+      const effectiveTags = extraTags?.length
+        ? [...tags, ...extraTags.filter((tag) => !tags.some((t) => t.id === tag.id))]
+        : tags;
+      const today = shanghaiNowParts().date;
+      const fallbackDate = fromCapsule ? today : activeTargetDate;
+      const parsed = parseQuickCapture(raw, effectiveTags, settings.defaultDuration, settings.snapStep, {
+        todayDate: today,
+        defaultDate: fallbackDate,
+      });
+      const targetDate = parsed.targetDate ?? fallbackDate;
+      const effectiveMode =
+        !fromCapsule &&
+        !parsed.datePrefix &&
+        isSelectedDateCaptureView &&
+        targetDate !== today &&
+        parsed.mode === "pool"
+          ? "flex"
+          : parsed.mode;
+      const created = await createTask({
+        title: parsed.title,
+        note: "",
+        mode: effectiveMode,
+        tagId: parsed.tagId,
+        priority: parsed.priority,
+        done: false,
+        date: targetDate,
+        startMin: parsed.startMin,
+        duration: parsed.duration,
+        dateStart: targetDate,
+        dateEnd: targetDate,
+        subtasks: [],
+      });
+      setTasks((prev) => [created, ...prev]);
+      setQuickText("");
+      setQuickCaret(0);
+      setQuickAcDismissed(false);
+      setQuickTagConfirm(null);
+      if (effectiveMode === "pool" && (flState.view === "today" || isSelectedDateCaptureView)) {
+        setFooterTab("pool");
+        setPoolOpen(true);
+      }
+      if (fromCapsule) {
+        await closeCapsuleQuick();
+      } else {
+        const dateHint =
+          effectiveMode === "pool"
+            ? " · 待安排"
+            : targetDate !== today
+              ? ` · ${formatDateShortCn(targetDate)}`
+              : "";
+        showToast(`已录入「${created.title}」${dateHint}`);
+      }
+    },
+    [
+      tags,
+      activeTargetDate,
+      settings.defaultDuration,
+      settings.snapStep,
+      isSelectedDateCaptureView,
+      flState.view,
+      closeCapsuleQuick,
+      showToast,
+    ],
+  );
+
   const handleSubmitQuick = useCallback(
     async (e: FormEvent, fromCapsule: boolean) => {
       e.preventDefault();
       const raw = quickText.trim();
       if (!raw || submitting) return;
+      if (quickMode === "task") {
+        const today = shanghaiNowParts().date;
+        const fallbackDate = fromCapsule ? today : activeTargetDate;
+        const parsed = parseQuickCapture(quickText, tags, settings.defaultDuration, settings.snapStep, {
+          todayDate: today,
+          defaultDate: fallbackDate,
+        });
+        if (parsed.pendingNewTag) {
+          openQuickTagConfirm(
+            fromCapsule ? "capsule" : "quick",
+            parsed.pendingNewTag,
+            "submit",
+            undefined,
+            parsed.hasTitleWithoutPendingTag,
+          );
+          return;
+        }
+      }
       setSubmitting(true);
       try {
         const today = shanghaiNowParts().date;
@@ -1479,53 +1645,7 @@ export function FloatingApp() {
           }
           return;
         }
-        const fallbackDate = fromCapsule ? today : activeTargetDate;
-        const parsed = parseQuickCapture(raw, tags, settings.defaultDuration, settings.snapStep, {
-          todayDate: today,
-          defaultDate: fallbackDate,
-        });
-        const targetDate = parsed.targetDate ?? fallbackDate;
-        const effectiveMode =
-          !fromCapsule &&
-          !parsed.datePrefix &&
-          isSelectedDateCaptureView &&
-          targetDate !== today &&
-          parsed.mode === "pool"
-            ? "flex"
-            : parsed.mode;
-        const created = await createTask({
-          title: parsed.title,
-          note: "",
-          mode: effectiveMode,
-          tagId: parsed.tagId,
-          priority: parsed.priority,
-          done: false,
-          date: targetDate,
-          startMin: parsed.startMin,
-          duration: parsed.duration,
-          dateStart: targetDate,
-          dateEnd: targetDate,
-          subtasks: [],
-        });
-        setTasks((prev) => [created, ...prev]);
-        setQuickText("");
-        setQuickCaret(0);
-        setQuickAcDismissed(false);
-        if (effectiveMode === "pool" && (flState.view === "today" || isSelectedDateCaptureView)) {
-          setFooterTab("pool");
-          setPoolOpen(true);
-        }
-        if (fromCapsule) {
-          await closeCapsuleQuick();
-        } else {
-          const dateHint =
-            effectiveMode === "pool"
-              ? " · 待安排"
-              : targetDate !== today
-                ? ` · ${formatDateShortCn(targetDate)}`
-                : "";
-          showToast(`已录入「${created.title}」${dateHint}`);
-        }
+        await executeQuickTaskSubmit(raw, fromCapsule);
       } catch (err) {
         showToast(`录入失败：${String(err)}`, true);
       } finally {
@@ -1541,11 +1661,46 @@ export function FloatingApp() {
       settings.defaultDuration,
       settings.snapStep,
       activeTargetDate,
-      flState.view,
-      isSelectedDateCaptureView,
+      openQuickTagConfirm,
+      executeQuickTaskSubmit,
       closeCapsuleQuick,
       showToast,
     ],
+  );
+
+  const executeWeekBoardInlineSubmit = useCallback(
+    async (raw: string, colDate: string, extraTags?: Tag[]) => {
+      const effectiveTags = extraTags?.length
+        ? [...tags, ...extraTags.filter((tag) => !tags.some((t) => t.id === tag.id))]
+        : tags;
+      const today = shanghaiNowParts().date;
+      const parsed = parseQuickCapture(raw, effectiveTags, settings.defaultDuration, settings.snapStep, {
+        todayDate: today,
+        defaultDate: colDate,
+      });
+      const targetDate = parsed.targetDate ?? colDate;
+      const effectiveMode = !parsed.datePrefix && parsed.mode === "pool" ? "flex" : parsed.mode;
+      const created = await createTask({
+        title: parsed.title,
+        note: "",
+        mode: effectiveMode,
+        tagId: parsed.tagId,
+        priority: parsed.priority,
+        done: false,
+        date: targetDate,
+        startMin: parsed.startMin,
+        duration: parsed.duration,
+        dateStart: targetDate,
+        dateEnd: targetDate,
+        subtasks: [],
+      });
+      setTasks((prev) => [created, ...prev]);
+      setQuickTagConfirm(null);
+      setWeekBoardAddDate(null);
+      setWeekBoardAddText("");
+      showToast(`已录入「${created.title}」· ${formatDateShortCn(targetDate)}`);
+    },
+    [tags, settings.defaultDuration, settings.snapStep, showToast],
   );
 
   const handleSubmitWeekBoardInline = useCallback(
@@ -1553,41 +1708,154 @@ export function FloatingApp() {
       e.preventDefault();
       const raw = weekBoardAddText.trim();
       if (!raw || submitting) return;
+      const today = shanghaiNowParts().date;
+      const parsed = parseQuickCapture(weekBoardAddText, tags, settings.defaultDuration, settings.snapStep, {
+        todayDate: today,
+        defaultDate: colDate,
+      });
+      if (parsed.pendingNewTag) {
+        openQuickTagConfirm(
+          "week-board",
+          parsed.pendingNewTag,
+          "submit",
+          colDate,
+          parsed.hasTitleWithoutPendingTag,
+        );
+        return;
+      }
       setSubmitting(true);
       try {
-        const today = shanghaiNowParts().date;
-        const parsed = parseQuickCapture(raw, tags, settings.defaultDuration, settings.snapStep, {
-          todayDate: today,
-          defaultDate: colDate,
-        });
-        const targetDate = parsed.targetDate ?? colDate;
-        const effectiveMode = !parsed.datePrefix && parsed.mode === "pool" ? "flex" : parsed.mode;
-        const created = await createTask({
-          title: parsed.title,
-          note: "",
-          mode: effectiveMode,
-          tagId: parsed.tagId,
-          priority: parsed.priority,
-          done: false,
-          date: targetDate,
-          startMin: parsed.startMin,
-          duration: parsed.duration,
-          dateStart: targetDate,
-          dateEnd: targetDate,
-          subtasks: [],
-        });
-        setTasks((prev) => [created, ...prev]);
-        setWeekBoardAddDate(null);
-        setWeekBoardAddText("");
-        showToast(`已录入「${created.title}」· ${formatDateShortCn(targetDate)}`);
+        await executeWeekBoardInlineSubmit(raw, colDate);
       } catch (err) {
         showToast(`录入失败：${String(err)}`, true);
       } finally {
         setSubmitting(false);
       }
     },
-    [weekBoardAddText, submitting, tags, settings.defaultDuration, settings.snapStep, showToast],
+    [
+      weekBoardAddText,
+      submitting,
+      tags,
+      settings.defaultDuration,
+      settings.snapStep,
+      openQuickTagConfirm,
+      executeWeekBoardInlineSubmit,
+      showToast,
+    ],
   );
+
+  const handleConfirmQuickTagCreate = useCallback(async () => {
+    const current = quickTagConfirmRef.current;
+    if (!current || submitting) return;
+    const { source, candidate, color, colDate, submitAfterCreate } = current;
+    setSubmitting(true);
+    try {
+      let created: Tag;
+      let added: Tag[];
+      try {
+        const res = await createTagWithParent(
+          candidate.name,
+          color,
+          candidate.parentId || undefined,
+          candidate.parentName,
+        );
+        created = res.created;
+        added = res.added;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        showToast(`新增标签失败：${message}`, true);
+        return;
+      }
+
+      setTags((prev) => [...prev, ...added.filter((tag) => !prev.some((t) => t.id === tag.id))]);
+
+      const input = source === "week-board" ? weekBoardAddInputRef : source === "capsule" ? capInputRef : quickInputRef;
+      const text = source === "week-board" ? weekBoardAddText : quickText;
+      const replaced = replacePendingQuickTagToken(
+        text,
+        candidate,
+        created,
+        input.current?.selectionStart ?? undefined,
+      );
+
+      if (submitAfterCreate && replaced.value.trim()) {
+        if (source !== "week-board" || colDate) {
+          try {
+            if (source === "week-board") {
+              await executeWeekBoardInlineSubmit(replaced.value.trim(), colDate as string, added);
+            } else {
+              await executeQuickTaskSubmit(replaced.value.trim(), source === "capsule", added);
+            }
+            return;
+          } catch (err) {
+            if (source === "week-board") {
+              setWeekBoardAddText(replaced.value);
+            } else {
+              setQuickText(replaced.value);
+              setQuickCaret(replaced.nextCaret);
+            }
+            setQuickTagConfirm(null);
+            showToast(`录入失败：${String(err)}`, true);
+            window.requestAnimationFrame(() => {
+              const el = input.current;
+              if (!el) return;
+              el.focus();
+              el.setSelectionRange(replaced.nextCaret, replaced.nextCaret);
+            });
+            return;
+          }
+        }
+      }
+
+      if (source === "week-board") {
+        setWeekBoardAddText(replaced.value);
+      } else {
+        setQuickText(replaced.value);
+        setQuickCaret(replaced.nextCaret);
+      }
+      setQuickTagConfirm(null);
+      if (source !== "capsule") {
+        showToast(added.length === 2
+          ? `已新增标签 #${added[0].name} / ${created.name}`
+          : created.parentId ? `已新增二级标签 #${created.name}` : `已新增标签 #${created.name}`);
+      }
+      window.requestAnimationFrame(() => {
+        const el = input.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(replaced.nextCaret, replaced.nextCaret);
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  }, [
+    submitting,
+    weekBoardAddText,
+    quickText,
+    executeWeekBoardInlineSubmit,
+    executeQuickTaskSubmit,
+    showToast,
+  ]);
+
+  const handleKeepPlainTextQuickTag = useCallback(async () => {
+    const current = quickTagConfirmRef.current;
+    if (!current || submitting) return;
+    setQuickTagConfirm(null);
+    setSubmitting(true);
+    try {
+      if (current.source === "week-board") {
+        if (current.colDate && weekBoardAddText.trim()) {
+          await executeWeekBoardInlineSubmit(weekBoardAddText.trim(), current.colDate);
+        }
+      } else if (quickText.trim()) {
+        await executeQuickTaskSubmit(quickText.trim(), current.source === "capsule");
+      }
+    } catch (err) {
+      showToast(`录入失败：${String(err)}`, true);
+    } finally {
+      setSubmitting(false);
+    }
+  }, [submitting, weekBoardAddText, quickText, executeWeekBoardInlineSubmit, executeQuickTaskSubmit, showToast]);
 
   const systemPrefersDark = useSystemPrefersDark();
   const mainResolvedTheme = useMemo(
@@ -2556,6 +2824,7 @@ export function FloatingApp() {
                   }}
                   onChange={(e) => {
                     const next = e.target.value;
+                    setQuickTagConfirm((prev) => (prev?.source === "capsule" ? null : prev));
                     setQuickText(next);
                     setQuickCaret(e.target.selectionStart ?? next.length);
                     setQuickAcIndex(0);
@@ -2566,20 +2835,21 @@ export function FloatingApp() {
                       if (e.key === "Enter") e.preventDefault();
                       return;
                     }
-                    if (quickAcMatch && quickAcMatch.items.length > 0) {
+                    if (quickAcMatch && quickAcOptionCount > 0) {
                       if (e.key === "ArrowDown") {
                         e.preventDefault();
-                        setQuickAcIndex((prev) => (prev + 1) % quickAcMatch.items.length);
+                        setQuickAcIndex((prev) => (prev + 1) % quickAcOptionCount);
                         return;
                       }
                       if (e.key === "ArrowUp") {
                         e.preventDefault();
-                        setQuickAcIndex((prev) => (prev - 1 + quickAcMatch.items.length) % quickAcMatch.items.length);
+                        setQuickAcIndex((prev) => (prev - 1 + quickAcOptionCount) % quickAcOptionCount);
                         return;
                       }
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        handleSelectQuickAutocomplete(quickAcMatch.items[activeQuickAcIndex], true);
+                        const chosen = getQuickAutocompleteOptionAt(quickAcMatch, activeQuickAcIndex);
+                        if (chosen) handleSelectQuickAutocomplete(chosen, true);
                         return;
                       }
                       if (e.key === "Escape") {
@@ -2606,6 +2876,23 @@ export function FloatingApp() {
                   </button>
                 )}
               </form>
+              {quickTagConfirm?.source === "capsule" && (
+                <QuickTagCreateConfirm
+                  candidate={quickTagConfirm.candidate}
+                  allowKeepPlainText={quickTagConfirm.intent === "submit"}
+                  submitAfterCreate={quickTagConfirm.submitAfterCreate}
+                  color={quickTagConfirm.color}
+                  busy={submitting}
+                  compact
+                  placement="inline"
+                  onColorChange={(nextColor) =>
+                    setQuickTagConfirm((prev) => (prev ? { ...prev, color: nextColor } : prev))
+                  }
+                  onConfirm={() => void handleConfirmQuickTagCreate()}
+                  onKeepPlainText={() => void handleKeepPlainTextQuickTag()}
+                  onCancel={handleCancelQuickTagCreate}
+                />
+              )}
               {quickAcMatch && (
                 <QuickCaptureAutocompleteMenu
                   items={quickAcMatch.items}
@@ -2613,11 +2900,13 @@ export function FloatingApp() {
                   mode={quickMode}
                   placement="bottom"
                   compact
+                  createTagCandidate={quickAcMatch.createTagCandidate}
                   onHover={setQuickAcIndex}
                   onSelect={(item) => handleSelectQuickAutocomplete(item, true)}
+                  onRequestCreateTag={(cand) => openQuickTagConfirm("capsule", cand, "insert")}
                 />
               )}
-              {!quickAcMatch && (parsedPreview || parsedNotePreview) && (
+              {!quickAcMatch && quickTagConfirm?.source !== "capsule" && (parsedPreview || parsedNotePreview) && (
                 <QuickCaptureCompiledPreview
                   compact
                   mode={quickMode}
@@ -2638,6 +2927,7 @@ export function FloatingApp() {
                       : ""
                   }
                   tag={parsedPreview?.tagId ? (tagMap.get(parsedPreview.tagId) ?? null) : null}
+                  onRequestCreateTag={(cand) => openQuickTagConfirm("capsule", cand, "insert")}
                 />
               )}
             </div>
@@ -3105,6 +3395,23 @@ export function FloatingApp() {
             {renderToastBar()}
 
             <div className="dw-fl-quick-wrap">
+              {quickTagConfirm?.source === "quick" && (
+                <QuickTagCreateConfirm
+                  candidate={quickTagConfirm.candidate}
+                  allowKeepPlainText={quickTagConfirm.intent === "submit"}
+                  submitAfterCreate={quickTagConfirm.submitAfterCreate}
+                  color={quickTagConfirm.color}
+                  busy={submitting}
+                  compact
+                  placement="top"
+                  onColorChange={(nextColor) =>
+                    setQuickTagConfirm((prev) => (prev ? { ...prev, color: nextColor } : prev))
+                  }
+                  onConfirm={() => void handleConfirmQuickTagCreate()}
+                  onKeepPlainText={() => void handleKeepPlainTextQuickTag()}
+                  onCancel={handleCancelQuickTagCreate}
+                />
+              )}
               {quickAcMatch && (
                 <QuickCaptureAutocompleteMenu
                   items={quickAcMatch.items}
@@ -3112,8 +3419,10 @@ export function FloatingApp() {
                   mode={quickMode}
                   placement="top"
                   compact
+                  createTagCandidate={quickAcMatch.createTagCandidate}
                   onHover={setQuickAcIndex}
                   onSelect={(item) => handleSelectQuickAutocomplete(item, false)}
+                  onRequestCreateTag={(cand) => openQuickTagConfirm("quick", cand, "insert")}
                 />
               )}
               <form className="dw-fl-quick-line" onSubmit={(e) => void handleSubmitQuick(e, false)}>
@@ -3136,6 +3445,7 @@ export function FloatingApp() {
                   }}
                   onChange={(e) => {
                     const next = e.target.value;
+                    setQuickTagConfirm((prev) => (prev?.source === "quick" ? null : prev));
                     setQuickText(next);
                     setQuickCaret(e.target.selectionStart ?? next.length);
                     setQuickAcIndex(0);
@@ -3146,20 +3456,21 @@ export function FloatingApp() {
                       if (e.key === "Enter") e.preventDefault();
                       return;
                     }
-                    if (quickAcMatch && quickAcMatch.items.length > 0) {
+                    if (quickAcMatch && quickAcOptionCount > 0) {
                       if (e.key === "ArrowDown") {
                         e.preventDefault();
-                        setQuickAcIndex((prev) => (prev + 1) % quickAcMatch.items.length);
+                        setQuickAcIndex((prev) => (prev + 1) % quickAcOptionCount);
                         return;
                       }
                       if (e.key === "ArrowUp") {
                         e.preventDefault();
-                        setQuickAcIndex((prev) => (prev - 1 + quickAcMatch.items.length) % quickAcMatch.items.length);
+                        setQuickAcIndex((prev) => (prev - 1 + quickAcOptionCount) % quickAcOptionCount);
                         return;
                       }
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        handleSelectQuickAutocomplete(quickAcMatch.items[activeQuickAcIndex], false);
+                        const chosen = getQuickAutocompleteOptionAt(quickAcMatch, activeQuickAcIndex);
+                        if (chosen) handleSelectQuickAutocomplete(chosen, false);
                         return;
                       }
                       if (e.key === "Escape") {
@@ -3175,6 +3486,12 @@ export function FloatingApp() {
                       return;
                     }
                     if (e.key === "Escape") {
+                      if (quickTagConfirm?.source === "quick") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handleCancelQuickTagCreate();
+                        return;
+                      }
                       setQuickText("");
                       setQuickCaret(0);
                       quickInputRef.current?.blur();
@@ -3227,6 +3544,7 @@ export function FloatingApp() {
                       : ""
                   }
                   tag={parsedPreview?.tagId ? (tagMap.get(parsedPreview.tagId) ?? null) : null}
+                  onRequestCreateTag={(cand) => openQuickTagConfirm("quick", cand, "insert")}
                 />
               )}
             </div>
@@ -3388,6 +3706,23 @@ export function FloatingApp() {
             {renderToastBar()}
 
             <div className="dw-fl-quick-wrap">
+              {quickTagConfirm?.source === "quick" && (
+                <QuickTagCreateConfirm
+                  candidate={quickTagConfirm.candidate}
+                  allowKeepPlainText={quickTagConfirm.intent === "submit"}
+                  submitAfterCreate={quickTagConfirm.submitAfterCreate}
+                  color={quickTagConfirm.color}
+                  busy={submitting}
+                  compact
+                  placement="top"
+                  onColorChange={(nextColor) =>
+                    setQuickTagConfirm((prev) => (prev ? { ...prev, color: nextColor } : prev))
+                  }
+                  onConfirm={() => void handleConfirmQuickTagCreate()}
+                  onKeepPlainText={() => void handleKeepPlainTextQuickTag()}
+                  onCancel={handleCancelQuickTagCreate}
+                />
+              )}
               {quickAcMatch && (
                 <QuickCaptureAutocompleteMenu
                   items={quickAcMatch.items}
@@ -3395,8 +3730,10 @@ export function FloatingApp() {
                   mode={quickMode}
                   placement="top"
                   compact
+                  createTagCandidate={quickAcMatch.createTagCandidate}
                   onHover={setQuickAcIndex}
                   onSelect={(item) => handleSelectQuickAutocomplete(item, false)}
+                  onRequestCreateTag={(cand) => openQuickTagConfirm("quick", cand, "insert")}
                 />
               )}
               <form className="dw-fl-quick-line" onSubmit={(e) => void handleSubmitQuick(e, false)}>
@@ -3419,6 +3756,7 @@ export function FloatingApp() {
                   }}
                   onChange={(e) => {
                     const next = e.target.value;
+                    setQuickTagConfirm((prev) => (prev?.source === "quick" ? null : prev));
                     setQuickText(next);
                     setQuickCaret(e.currentTarget.selectionStart ?? next.length);
                     setQuickAcIndex(0);
@@ -3429,20 +3767,21 @@ export function FloatingApp() {
                       if (e.key === "Enter") e.preventDefault();
                       return;
                     }
-                    if (quickAcMatch && quickAcMatch.items.length > 0) {
+                    if (quickAcMatch && quickAcOptionCount > 0) {
                       if (e.key === "ArrowDown") {
                         e.preventDefault();
-                        setQuickAcIndex((prev) => (prev + 1) % quickAcMatch.items.length);
+                        setQuickAcIndex((prev) => (prev + 1) % quickAcOptionCount);
                         return;
                       }
                       if (e.key === "ArrowUp") {
                         e.preventDefault();
-                        setQuickAcIndex((prev) => (prev - 1 + quickAcMatch.items.length) % quickAcMatch.items.length);
+                        setQuickAcIndex((prev) => (prev - 1 + quickAcOptionCount) % quickAcOptionCount);
                         return;
                       }
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        handleSelectQuickAutocomplete(quickAcMatch.items[activeQuickAcIndex], false);
+                        const chosen = getQuickAutocompleteOptionAt(quickAcMatch, activeQuickAcIndex);
+                        if (chosen) handleSelectQuickAutocomplete(chosen, false);
                         return;
                       }
                       if (e.key === "Escape") {
@@ -3458,6 +3797,12 @@ export function FloatingApp() {
                       return;
                     }
                     if (e.key === "Escape") {
+                      if (quickTagConfirm?.source === "quick") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handleCancelQuickTagCreate();
+                        return;
+                      }
                       setQuickText("");
                       setQuickCaret(0);
                       quickInputRef.current?.blur();
@@ -3496,6 +3841,7 @@ export function FloatingApp() {
                       : ""
                   }
                   tag={parsedPreview?.tagId ? (tagMap.get(parsedPreview.tagId) ?? null) : null}
+                  onRequestCreateTag={(cand) => openQuickTagConfirm("quick", cand, "insert")}
                 />
               )}
             </div>
@@ -3683,6 +4029,7 @@ export function FloatingApp() {
                             onClick={(e) => {
                               e.stopPropagation();
                               setSelectedDate(dateStr);
+                              setQuickTagConfirm((prev) => (prev?.source === "week-board" ? null : prev));
                               if (isAdding) {
                                 setWeekBoardAddDate(null);
                                 setWeekBoardAddText("");
@@ -3733,7 +4080,10 @@ export function FloatingApp() {
                               setInputFocused(false);
                               if (!weekBoardAddText.trim()) setWeekBoardAddDate(null);
                             }}
-                            onChange={(e) => setWeekBoardAddText(e.target.value)}
+                            onChange={(e) => {
+                              setWeekBoardAddText(e.target.value);
+                              setQuickTagConfirm((prev) => (prev?.source === "week-board" ? null : prev));
+                            }}
                             onKeyDown={(e) => {
                               if (e.nativeEvent.isComposing || e.keyCode === 229) {
                                 if (e.key === "Enter") e.preventDefault();
@@ -3742,6 +4092,10 @@ export function FloatingApp() {
                               if (e.key === "Escape") {
                                 e.preventDefault();
                                 e.stopPropagation();
+                                if (quickTagConfirm?.source === "week-board") {
+                                  handleCancelQuickTagCreate();
+                                  return;
+                                }
                                 setWeekBoardAddDate(null);
                                 setWeekBoardAddText("");
                               }
@@ -3870,6 +4224,25 @@ export function FloatingApp() {
                 })}
               </div>
             </div>
+            {quickTagConfirm?.source === "week-board" && (
+              <div className="dw-fl-wb-tag-confirm">
+                <QuickTagCreateConfirm
+                  candidate={quickTagConfirm.candidate}
+                  allowKeepPlainText={quickTagConfirm.intent === "submit"}
+                  submitAfterCreate={quickTagConfirm.submitAfterCreate}
+                  color={quickTagConfirm.color}
+                  busy={submitting}
+                  compact
+                  placement="inline"
+                  onColorChange={(nextColor) =>
+                    setQuickTagConfirm((prev) => (prev ? { ...prev, color: nextColor } : prev))
+                  }
+                  onConfirm={() => void handleConfirmQuickTagCreate()}
+                  onKeepPlainText={() => void handleKeepPlainTextQuickTag()}
+                  onCancel={handleCancelQuickTagCreate}
+                />
+              </div>
+            )}
           </>
         )}
 
@@ -4000,6 +4373,23 @@ export function FloatingApp() {
             {renderToastBar()}
 
             <div className="dw-fl-quick-wrap">
+              {quickTagConfirm?.source === "quick" && (
+                <QuickTagCreateConfirm
+                  candidate={quickTagConfirm.candidate}
+                  allowKeepPlainText={quickTagConfirm.intent === "submit"}
+                  submitAfterCreate={quickTagConfirm.submitAfterCreate}
+                  color={quickTagConfirm.color}
+                  busy={submitting}
+                  compact
+                  placement="top"
+                  onColorChange={(nextColor) =>
+                    setQuickTagConfirm((prev) => (prev ? { ...prev, color: nextColor } : prev))
+                  }
+                  onConfirm={() => void handleConfirmQuickTagCreate()}
+                  onKeepPlainText={() => void handleKeepPlainTextQuickTag()}
+                  onCancel={handleCancelQuickTagCreate}
+                />
+              )}
               {quickAcMatch && (
                 <QuickCaptureAutocompleteMenu
                   items={quickAcMatch.items}
@@ -4007,8 +4397,10 @@ export function FloatingApp() {
                   mode={quickMode}
                   placement="top"
                   compact
+                  createTagCandidate={quickAcMatch.createTagCandidate}
                   onHover={setQuickAcIndex}
                   onSelect={(item) => handleSelectQuickAutocomplete(item, false)}
+                  onRequestCreateTag={(cand) => openQuickTagConfirm("quick", cand, "insert")}
                 />
               )}
               <form className="dw-fl-quick-line" onSubmit={(e) => void handleSubmitQuick(e, false)}>
@@ -4031,6 +4423,7 @@ export function FloatingApp() {
                   }}
                   onChange={(e) => {
                     const next = e.target.value;
+                    setQuickTagConfirm((prev) => (prev?.source === "quick" ? null : prev));
                     setQuickText(next);
                     setQuickCaret(e.target.selectionStart ?? next.length);
                     setQuickAcIndex(0);
@@ -4041,20 +4434,21 @@ export function FloatingApp() {
                       if (e.key === "Enter") e.preventDefault();
                       return;
                     }
-                    if (quickAcMatch && quickAcMatch.items.length > 0) {
+                    if (quickAcMatch && quickAcOptionCount > 0) {
                       if (e.key === "ArrowDown") {
                         e.preventDefault();
-                        setQuickAcIndex((prev) => (prev + 1) % quickAcMatch.items.length);
+                        setQuickAcIndex((prev) => (prev + 1) % quickAcOptionCount);
                         return;
                       }
                       if (e.key === "ArrowUp") {
                         e.preventDefault();
-                        setQuickAcIndex((prev) => (prev - 1 + quickAcMatch.items.length) % quickAcMatch.items.length);
+                        setQuickAcIndex((prev) => (prev - 1 + quickAcOptionCount) % quickAcOptionCount);
                         return;
                       }
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        handleSelectQuickAutocomplete(quickAcMatch.items[activeQuickAcIndex], false);
+                        const chosen = getQuickAutocompleteOptionAt(quickAcMatch, activeQuickAcIndex);
+                        if (chosen) handleSelectQuickAutocomplete(chosen, false);
                         return;
                       }
                       if (e.key === "Escape") {
@@ -4070,6 +4464,12 @@ export function FloatingApp() {
                       return;
                     }
                     if (e.key === "Escape") {
+                      if (quickTagConfirm?.source === "quick") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handleCancelQuickTagCreate();
+                        return;
+                      }
                       setQuickText("");
                       setQuickCaret(0);
                       quickInputRef.current?.blur();
@@ -4108,6 +4508,7 @@ export function FloatingApp() {
                       : ""
                   }
                   tag={parsedPreview?.tagId ? (tagMap.get(parsedPreview.tagId) ?? null) : null}
+                  onRequestCreateTag={(cand) => openQuickTagConfirm("quick", cand, "insert")}
                 />
               )}
             </div>

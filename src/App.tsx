@@ -31,7 +31,7 @@ import {
   createNote,
   createNoteGroup,
   createRecurringRule,
-  createTag,
+  createTagWithParent,
   createTask,
   deleteDraft,
   deleteNoteGroup,
@@ -1393,11 +1393,14 @@ export default function App() {
   );
 
   const handleQuickCapture = useCallback(
-    async (rawText: string) => {
+    async (rawText: string, extraTags?: Tag[]) => {
       if (createModalOpen) return false;
       try {
+        const effectiveTags = extraTags?.length
+          ? [...tags, ...extraTags.filter((tag) => !tags.some((t) => t.id === tag.id))]
+          : tags;
         const today = shanghaiNowParts().date;
-        const parsed = parseQuickCapture(rawText, tags, settings.defaultDuration, settings.snapStep, {
+        const parsed = parseQuickCapture(rawText, effectiveTags, settings.defaultDuration, settings.snapStep, {
           todayDate: today,
           defaultDate: selectedDate,
         });
@@ -1435,7 +1438,7 @@ export default function App() {
         if (activeModule === "workbench") {
           locateCreatedTask();
         }
-        const tg = tags.find((t) => t.id === created.tagId);
+        const tg = effectiveTags.find((t) => t.id === created.tagId);
         const tgHint = tg ? ` · #${tg.name}` : "";
         const datePrefixText = targetDate !== selectedDate ? `${formatDateShortCn(targetDate)} ` : "";
         showToast(
@@ -2191,11 +2194,21 @@ export default function App() {
   // ---- Tags & Settings ----
 
   const handleCreateTagAndReturn = useCallback(
-    async (name: string, color: TagColor, parentId?: string): Promise<Tag | null> => {
+    async (
+      name: string,
+      color: TagColor,
+      parentId?: string,
+      parentName?: string,
+      options?: { silentSuccessToast?: boolean },
+    ): Promise<Tag | null> => {
       try {
-        const created = await createTag(name, color, parentId);
-        setTags((prev) => [...prev, created]);
-        showToast(created.parentId ? `已新增二级标签 #${created.name}` : `已新增标签 #${created.name}`);
+        const { created, added } = await createTagWithParent(name, color, parentId, parentName);
+        setTags((prev) => [...prev, ...added.filter((tag) => !prev.some((t) => t.id === tag.id))]);
+        if (!options?.silentSuccessToast) {
+          showToast(added.length === 2
+            ? `已新增标签 #${added[0].name} / ${created.name}`
+            : created.parentId ? `已新增二级标签 #${created.name}` : `已新增标签 #${created.name}`);
+        }
         return created;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -2423,6 +2436,7 @@ export default function App() {
             modalOpen={createModalOpen}
             onQuickCapture={handleQuickCapture}
             onQuickCaptureNote={handleQuickCaptureNote}
+            onCreateTag={handleCreateTagAndReturn}
             onCreateNoteGroup={handleCreateNoteGroup}
             quickText={quickText}
             onQuickTextChange={setQuickText}

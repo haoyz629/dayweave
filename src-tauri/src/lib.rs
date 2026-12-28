@@ -148,6 +148,17 @@ fn create_tag(
 }
 
 #[tauri::command]
+fn create_tag_pair(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    parent_name: String,
+    name: String,
+    color: String,
+) -> Result<(TagDto, TagDto), String> {
+    with_database_emit(&app, &state, |db| db.create_tag_pair(&parent_name, &name, &color))
+}
+
+#[tauri::command]
 fn update_tag(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1893,6 +1904,7 @@ pub fn run() {
             database::backup::cancel_workspace_restore,
             database::backup::restore_workspace_backup,
             create_tag,
+            create_tag_pair,
             update_tag,
             delete_tag,
             create_task,

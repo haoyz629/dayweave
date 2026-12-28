@@ -1347,6 +1347,130 @@ async function run() {
       assert.deepEqual(await js(() => [...document.querySelectorAll('.dw-history-nav button')].map(b => getComputedStyle(b).opacity)), ['0.4','1']);
       log('WORKSPACE_HISTORY',{layout:[960,1280],module:true,view:true,date:true,keyboard:true,disabledEdges:true,branchReset:true,unsavedProtection:true,navigationWrites:0});
 
+      await pointerByText('.dw-event-title','Audit initial');
+      await wait('document.querySelector(".dw-insp-title-input")');
+      const shortTitleState = await js(() => {
+        const el = document.querySelector('.dw-insp-title-input');
+        return {
+          tag: el.tagName,
+          value: el.value,
+          height: el.getBoundingClientRect().height,
+          clipped: el.scrollHeight > el.clientHeight + 1,
+          toggleCount: document.querySelectorAll('.dw-insp-title-toggle').length,
+        };
+      });
+      assert.equal(shortTitleState.tag, 'TEXTAREA');
+      assert.equal(shortTitleState.value, 'Audit initial');
+      assert.equal(shortTitleState.clipped, false);
+      assert.equal(shortTitleState.toggleCount, 0);
+
+      const longTitle = '完成 Q4 客户端架构评审文档编写并与前后端团队对齐接口变更与发布排期';
+      await js(() => { const el = document.querySelector('.dw-insp-title-input'); el.focus(); el.select(); });
+      await type(longTitle);
+      await wait('document.querySelector(".dw-insp-title-toggle")?.getAttribute("aria-expanded") === "true"');
+      await press('Enter');
+      const expandedTitleState = await js(() => {
+        const el = document.querySelector('.dw-insp-title-input');
+        const toggle = document.querySelector('.dw-insp-title-toggle');
+        const tr = toggle.getBoundingClientRect();
+        return {
+          value: el.value,
+          hasNewline: el.value.includes('\n'),
+          height: el.getBoundingClientRect().height,
+          clipped: el.scrollHeight > el.clientHeight + 1,
+          expanded: toggle.getAttribute('aria-expanded'),
+          label: toggle.getAttribute('aria-label'),
+          toggleLeft: tr.left,
+          toggleTop: tr.top,
+        };
+      });
+      assert.equal(expandedTitleState.value, longTitle);
+      assert.equal(expandedTitleState.hasNewline, false);
+      assert.ok(expandedTitleState.height >= shortTitleState.height + 18, `expected multiline height > single line (${expandedTitleState.height} vs ${shortTitleState.height})`);
+      assert.equal(expandedTitleState.clipped, false);
+      assert.equal(expandedTitleState.expanded, 'true');
+      assert.equal(expandedTitleState.label, '收起标题');
+
+      await click('.dw-insp-title-toggle');
+      await wait('document.querySelector(".dw-insp-title-collapsed") && !document.querySelector(".dw-insp-title-input")');
+      const collapsedTitleState = await js(() => {
+        const el = document.querySelector('.dw-insp-title-collapsed');
+        const cs = getComputedStyle(el);
+        const toggle = document.querySelector('.dw-insp-title-toggle');
+        const tr = toggle.getBoundingClientRect();
+        return {
+          text: el.textContent,
+          height: el.getBoundingClientRect().height,
+          textOverflow: cs.textOverflow,
+          whiteSpace: cs.whiteSpace,
+          overflowX: cs.overflowX,
+          overflowing: el.scrollWidth > el.clientWidth,
+          expanded: toggle.getAttribute('aria-expanded'),
+          label: toggle.getAttribute('aria-label'),
+          toggleLeft: tr.left,
+          toggleTop: tr.top,
+        };
+      });
+      assert.equal(collapsedTitleState.text, longTitle);
+      assert.ok(Math.abs(collapsedTitleState.height - shortTitleState.height) <= 1.5, `collapsed height should match 1 line (${collapsedTitleState.height} vs ${shortTitleState.height})`);
+      assert.equal(collapsedTitleState.textOverflow, 'ellipsis');
+      assert.equal(collapsedTitleState.whiteSpace, 'nowrap');
+      assert.equal(collapsedTitleState.overflowX, 'hidden');
+      assert.equal(collapsedTitleState.overflowing, true);
+      assert.equal(collapsedTitleState.expanded, 'false');
+      assert.equal(collapsedTitleState.label, '展开标题');
+      assert.ok(Math.abs(collapsedTitleState.toggleLeft - expandedTitleState.toggleLeft) <= 1, 'toggle X should stay fixed');
+      assert.ok(Math.abs(collapsedTitleState.toggleTop - expandedTitleState.toggleTop) <= 1, 'toggle Y should stay fixed');
+
+      await click('.dw-insp-title-toggle');
+      await wait('document.querySelector(".dw-insp-title-input") && !document.querySelector(".dw-insp-title-collapsed")');
+      assert.ok(Math.abs(await evaluate('document.querySelector(".dw-insp-title-input").getBoundingClientRect().height') - expandedTitleState.height) <= 1.5);
+
+      await click('.dw-insp-title-toggle');
+      await wait('document.querySelector(".dw-insp-title-collapsed")');
+      await click('.dw-insp-title-collapsed');
+      await wait('document.activeElement === document.querySelector(".dw-insp-title-input")');
+      assert.equal(await evaluate('document.querySelector(".dw-insp-title-input").selectionStart'), longTitle.length);
+
+      await js(() => { const el = document.querySelector('.dw-insp-title-input'); el.focus(); el.select(); });
+      await type('短标题');
+      await wait('!document.querySelector(".dw-insp-title-toggle")');
+      const shrunkHeight = await evaluate('document.querySelector(".dw-insp-title-input").getBoundingClientRect().height');
+      assert.ok(Math.abs(shrunkHeight - shortTitleState.height) <= 1.5, `shrunk height should match 1 line (${shrunkHeight} vs ${shortTitleState.height})`);
+
+      await js(() => { const el = document.querySelector('.dw-insp-title-input'); el.focus(); el.select(); });
+      await type(longTitle);
+      await wait('document.querySelector(".dw-insp-title-toggle[aria-expanded=true]")');
+      await byText('.dw-drawer-right button','保存');
+      await wait('!document.querySelector(".dw-drawer-right")');
+
+      await pointerByText('.dw-event-title', longTitle);
+      await wait('document.querySelector(".dw-insp-title-input")');
+      await pause(80);
+      const reopenedLongState = await js(() => {
+        const el = document.querySelector('.dw-insp-title-input');
+        const toggle = document.querySelector('.dw-insp-title-toggle');
+        return {
+          height: el?.getBoundingClientRect().height ?? 0,
+          expanded: toggle?.getAttribute('aria-expanded') ?? null,
+        };
+      });
+      assert.equal(reopenedLongState.expanded, 'true', 'reopening a saved long-title task must stay auto-expanded with toggle visible');
+      assert.ok(reopenedLongState.height >= shortTitleState.height + 18);
+
+      await click('.dw-insp-title-toggle');
+      await wait('document.querySelector(".dw-insp-title-collapsed")');
+      await press('Escape');
+      await wait('!document.querySelector(".dw-drawer-right")');
+      await pointerByText('.dw-event-title', longTitle);
+      await wait('document.querySelector(".dw-insp-title-input") && document.querySelector(".dw-insp-title-toggle[aria-expanded=true]")');
+
+      await js(() => { const el = document.querySelector('.dw-insp-title-input'); el.focus(); el.select(); });
+      await type('Audit initial');
+      await byText('.dw-drawer-right button','保存');
+      await wait('!document.querySelector(".dw-drawer-right")');
+      log('INSPECTOR_TITLE_ADAPTIVE',{shortSingleLine:true,autoExpandMultiline:true,noEnterNewline:true,collapseEllipsis:true,toggleStablePos:true,clickCollapsedFocuses:true,shrinksBack:true,reopenPersistedLong:true});
+
       await open('escape preserves draft');
       await click('.dw-modal button[aria-label="安排方式"]');
       await wait('!!document.querySelector("[role=listbox]")');
@@ -1646,7 +1770,7 @@ async function run() {
       await wait('!!document.querySelector(".dw-event-title")');
       await pointerByText('.dw-event-title','Audit initial');
       await wait('!!document.querySelector(".dw-drawer-right")');
-      await js(()=>{const input=document.querySelector('.dw-drawer-right input[type=text]');input.focus();});
+      await js(()=>{const input=document.querySelector('.dw-drawer-right .dw-insp-title-input');input.focus();});
       await type(' edited');
       await wait('!!document.querySelector(".dw-insp-dirty-badge")');
       await press('Escape');

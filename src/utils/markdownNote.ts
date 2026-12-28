@@ -1,3 +1,5 @@
+import { extractDetailsBlock } from "./markdownDetails.ts";
+
 export type MarkdownInlineToken =
   | { type: "text"; text: string }
   | { type: "strong"; text: string }
@@ -12,7 +14,8 @@ export type MarkdownBlock =
   | { type: "ul"; items: MarkdownInlineToken[][] }
   | { type: "ol"; items: MarkdownInlineToken[][] }
   | { type: "checklist"; items: { lineIndex: number; done: boolean; tokens: MarkdownInlineToken[] }[] }
-  | { type: "code"; lang: string; code: string };
+  | { type: "code"; lang: string; code: string }
+  | { type: "details"; open: boolean; summary: MarkdownInlineToken[]; blocks: MarkdownBlock[] };
 
 export type MarkdownSnippetKind =
   | "h1"
@@ -28,6 +31,7 @@ export type MarkdownSnippetKind =
   | "ol"
   | "check"
   | "code"
+  | "details"
   | "table"
   | "hr"
   | "link";
@@ -136,6 +140,22 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
     }
 
     if (!trimmed) continue;
+
+    if (/^[ \t]{0,3}<details(?:\s[^>]*)?>/i.test(line)) {
+      const remaining = lines.slice(i).join("\n");
+      const extracted = extractDetailsBlock(remaining);
+      if (extracted) {
+        blocks.push({
+          type: "details",
+          open: extracted.open,
+          summary: parseInlineMarkdown(extracted.summaryRaw || "折叠内容"),
+          blocks: parseMarkdownBlocks(extracted.bodyRaw),
+        });
+        const consumedLines = extracted.raw.replace(/\n$/, "").split("\n").length;
+        i += Math.max(0, consumedLines - 1);
+        continue;
+      }
+    }
 
     const headingMatch = line.match(/^(#{1,3})\s+(.+)$/);
     if (headingMatch) {
@@ -298,6 +318,12 @@ export function applyMarkdownSnippet(
     insert = `${lead}\`\`\`\n${inner}\n\`\`\``;
     caretStart = start + lead.length + 4;
     caretEnd = caretStart + inner.length;
+  } else if (kind === "details") {
+    const title = "折叠标题";
+    const body = sel || "详细内容";
+    insert = `${lead}<details>\n<summary>${title}</summary>\n\n${body}\n\n</details>`;
+    caretStart = start + lead.length + "<details>\n<summary>".length;
+    caretEnd = caretStart + title.length;
   } else if (kind === "table") {
     const tableBlock = "| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n| 内容 | 内容 | 内容 |";
     insert = `${lead}${tableBlock}`;
@@ -592,6 +618,8 @@ function stripInlineMarkdown(
   // Strip safe inline HTML tags that may appear in Markdown notes without touching generics like List<User>.
   line = line
     .replace(/<br\s*\/?>/gi, multiline ? "\n" : " ")
+    .replace(/<\/summary\s*>(?=\s*\S)/gi, multiline ? "\n" : " ")
+    .replace(/<\/?(?:details|summary)\b[^>]*>/gi, "")
     .replace(/<a\b[^>]*>([\s\S]*?)<\/a>/gi, "$1")
     .replace(/<\/?(?:mark|strong|b|em|i|u|s|del|ins|sup|sub|span|small)\b[^>]*>/gi, "");
 
@@ -921,6 +949,7 @@ export function getNoteContentStats(content: string): NoteContentStats {
 
   const plain = normalized
     .replace(/```[^\n]*\n?/g, "")
+    .replace(/<\/?(?:details|summary)\b[^>]*>/gi, "")
     .replace(/^#{1,6}\s+/gm, "")
     .replace(/^\s*[-*]\s+\[[ xX]\]\s+/gm, "")
     .replace(/^\s*[-*+]\s+/gm, "")
@@ -1092,6 +1121,7 @@ export function looksLikeMarkdownPaste(text: string): boolean {
     /^\s*\d+\.\s+\S/m.test(trimmed) ||
     /^\s*>\s+\S/m.test(trimmed) ||
     /^```/m.test(trimmed) ||
+    /^\s*<details(?:\s[^>]*)?>[\s\S]*<\/details\s*>/im.test(trimmed) ||
     /^\|.+\|\s*\n\|[\s:|-]+\|/m.test(trimmed) ||
     /\[[^\]\n]+\]\((?:https?:\/\/|mailto:)(?:[^\s()]|\([^\s()]*\))+(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)/.test(trimmed) ||
     /(\*\*[^*\n]+\*\*|~~[^~\n]+~~|==[^=\n]+==|`[^`\n]+`)/.test(trimmed)
@@ -1138,7 +1168,7 @@ function isAutoLinkedAnchor(href: string, innerHtml: string): boolean {
 }
 
 const RICH_HTML_SEMANTIC_TAG_RE =
-  /<(?:h[1-6]|ul|ol|li|table|thead|tbody|tfoot|tr|td|th|blockquote|pre|code|hr|img|strong|b|em|i|s|del|strike|mark|u|sub|sup)\b/i;
+  /<(?:h[1-6]|ul|ol|li|table|thead|tbody|tfoot|tr|td|th|blockquote|pre|code|hr|img|details|summary|strong|b|em|i|s|del|strike|mark|u|sub|sup)\b/i;
 
 export function hasRichHtmlFormatting(html: string): boolean {
   const trimmed = (html ?? "").trim();

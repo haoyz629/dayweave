@@ -121,9 +121,16 @@ function readMermaidThemeConfig() {
   const text = readToken("--w-text", surface, defaults.text);
   const text2 = readToken("--w-text-2", surface, defaults.text2);
   const border = readToken("--w-border-strong", surface, defaults.border);
-  const accent = readToken("--w-accent", surface, defaults.accent);
   const accentSoft = readToken("--w-accent-soft", surface, defaults.accentSoft);
   const accentBorder = readToken("--w-accent-border", surface, defaults.accentBorder);
+  const nodeFill = isDark ? card : surface;
+  const nodeStroke = isDark
+    ? resolveCssColorToHex("color-mix(in srgb, var(--w-text-2) 72%, var(--w-border-strong))", surface, "#9a9aa2")
+    : resolveCssColorToHex("color-mix(in srgb, var(--w-text-2) 55%, var(--w-border-strong))", surface, "#64748b");
+  const edgeLine = isDark
+    ? resolveCssColorToHex("color-mix(in srgb, var(--w-text-2) 78%, var(--w-surface))", surface, "#98989f")
+    : resolveCssColorToHex("color-mix(in srgb, var(--w-text-2) 72%, var(--w-surface))", surface, "#64748b");
+  const edgeLabelBg = isDark ? subtle : surface;
   const fontFamily =
     typeof document !== "undefined"
       ? getComputedStyle(document.documentElement).getPropertyValue("--w-font-sans").trim() ||
@@ -139,30 +146,30 @@ function readMermaidThemeConfig() {
       background: surface,
       fontFamily,
       fontSize: "13px",
-      primaryColor: isDark ? card : accentSoft,
+      primaryColor: nodeFill,
       primaryTextColor: text,
-      primaryBorderColor: isDark ? accentBorder : accent,
+      primaryBorderColor: nodeStroke,
       secondaryColor: subtle,
       secondaryTextColor: text,
-      secondaryBorderColor: border,
+      secondaryBorderColor: nodeStroke,
       tertiaryColor: card,
       tertiaryTextColor: text,
       tertiaryBorderColor: border,
-      mainBkg: isDark ? card : surface,
-      nodeBkg: isDark ? card : accentSoft,
-      nodeBorder: isDark ? accentBorder : accent,
+      mainBkg: nodeFill,
+      nodeBkg: nodeFill,
+      nodeBorder: nodeStroke,
       nodeTextColor: text,
-      lineColor: text2,
+      lineColor: edgeLine,
       textColor: text,
       clusterBkg: subtle,
       clusterBorder: border,
       titleColor: text,
-      edgeLabelBackground: surface,
-      actorBkg: isDark ? card : accentSoft,
-      actorBorder: isDark ? accentBorder : accent,
+      edgeLabelBackground: edgeLabelBg,
+      actorBkg: nodeFill,
+      actorBorder: nodeStroke,
       actorTextColor: text,
-      actorLineColor: border,
-      signalColor: text,
+      actorLineColor: edgeLine,
+      signalColor: edgeLine,
       signalTextColor: text,
       labelBoxBkgColor: subtle,
       labelBoxBorderColor: border,

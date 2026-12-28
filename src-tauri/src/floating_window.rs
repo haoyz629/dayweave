@@ -71,12 +71,19 @@ const DISPLAY_RECOVERY_FOLLOWUP_MS: u64 = 350;
 const DOCK_ANIM_DURATION_MS: u64 = 160;
 const DOCK_TAB_ANIM_DURATION_MS: u64 = 64;
 const DOCK_SWAP_SETTLE_MS: u64 = 24;
+const DOCK_CLIP_PREP_SETTLE_MS: u64 = 24;
+const DOCK_CLIP_COLLAPSE_CLOAK_MS: u64 = 36;
+const DOCK_CLIP_EXPAND_CLOAK_MS: u64 = 44;
+const DOCK_CLIP_FINISH_PAD_MS: u64 = 40;
 const DOCK_ANIM_FRAME_MS: u64 = 12;
 const DOCK_HOVER_EXPAND_MS: u64 = 90;
 const DOCK_LEAVE_COLLAPSE_MS: u64 = 420;
 const DOCK_WATCH_TICK_MS: u64 = 45;
 const DOCK_IDLE_TICK_MS: u64 = 240;
 const TOPMOST_GUARD_INTERVAL_MS: u64 = 2000;
+const WORK_AREA_WATCH_INTERVAL_MS: u64 = 350;
+#[cfg(windows)]
+const THIRD_PARTY_EDGE_BAR_CACHE_TTL_MS: u64 = 250;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -202,6 +209,7 @@ pub struct FloatingRuntime {
     dock_hold_seq: AtomicU64,
     dock_anim_gen: AtomicU64,
     dock_animating: AtomicBool,
+    dock_cloaked: AtomicBool,
     dock_grace_until_ms: AtomicU64,
     dock_watcher_started: AtomicBool,
     display_off: AtomicBool,
@@ -234,6 +242,7 @@ impl FloatingRuntime {
             dock_hold_seq: AtomicU64::new(0),
             dock_anim_gen: AtomicU64::new(0),
             dock_animating: AtomicBool::new(false),
+            dock_cloaked: AtomicBool::new(false),
             dock_grace_until_ms: AtomicU64::new(0),
             dock_watcher_started: AtomicBool::new(false),
             display_off: AtomicBool::new(false),
@@ -515,6 +524,138 @@ pub fn apply_taskbar_work_insets(
     (wl, wt, wr, wb)
 }
 
+/// Returns `true` when a top-level Win32 window's extended style matches a non-click-through
+/// always-on-top desktop bar/tool window (`WS_EX_TOPMOST | WS_EX_TOOLWINDOW` without
+/// `WS_EX_TRANSPARENT`), such as DeskGlaze's top bar surface.
+pub fn is_third_party_edge_bar_window_style(ex_style: isize) -> bool {
+    const WS_EX_TOPMOST_BIT: usize = 0x0000_0008;
+    const WS_EX_TRANSPARENT_BIT: usize = 0x0000_0020;
+    const WS_EX_TOOLWINDOW_BIT: usize = 0x0000_0080;
+    let bits = ex_style as usize;
+    (bits & WS_EX_TOPMOST_BIT) != 0
+        && (bits & WS_EX_TOOLWINDOW_BIT) != 0
+        && (bits & WS_EX_TRANSPARENT_BIT) == 0
+}
+
+/// Shrink `work_rect` for visible third-party full-span topmost edge bars (for example, DeskGlaze's
+/// full-width top bar when it does not shrink Windows `rcWork`).
+///
+/// Stricter than `apply_taskbar_work_insets`: requires a substantial majority span (`>= 75%` of the
+/// monitor edge) and thin bar thickness (`<= 12%` of the orthogonal monitor extent, min 48px) so
+/// partial-width floating docks, IME status bars, and small topmost widgets never shrink `work_rect`.
+pub fn apply_third_party_edge_bar_insets(
+    mon_rect: (i32, i32, i32, i32),
+    work_rect: (i32, i32, i32, i32),
+    edge_bar_rects: &[(i32, i32, i32, i32)],
+) -> (i32, i32, i32, i32) {
+    let (ml, mt, mr, mb) = mon_rect;
+    let mw = (mr - ml).max(1);
+    let mh = (mb - mt).max(1);
+    let (mut wl, mut wt, mut wr, mut wb) = (
+        work_rect.0.clamp(ml, mr),
+        work_rect.1.clamp(mt, mb),
+        work_rect.2.clamp(ml, mr),
+        work_rect.3.clamp(mt, mb),
+    );
+    let edge_margin = 16;
+    let max_bar_h = ((mh * 3) / 25).max(48);
+    let max_bar_w = ((mw * 3) / 25).max(48);
+
+    for &(tl, tt, tr, tb) in edge_bar_rects {
+        let il = tl.max(ml);
+        let it = tt.max(mt);
+        let ir = tr.min(mr);
+        let ib = tb.min(mb);
+        if ir <= il || ib <= it {
+            continue;
+        }
+        let iw = ir - il;
+        let ih = ib - it;
+        let horizontal = iw > ih && iw.saturating_mul(4) >= mw.saturating_mul(3) && ih <= max_bar_h;
+        let vertical = ih > iw && ih.saturating_mul(4) >= mh.saturating_mul(3) && iw <= max_bar_w;
+        if horizontal {
+            if it <= mt + edge_margin {
+                let next_wt = wt.max(ib);
+                if wb - next_wt >= mh / 2 {
+                    wt = next_wt;
+                }
+            } else if ib >= mb - edge_margin {
+                let next_wb = wb.min(it);
+                if next_wb - wt >= mh / 2 {
+                    wb = next_wb;
+                }
+            }
+        } else if vertical {
+            if il <= ml + edge_margin {
+                let next_wl = wl.max(ir);
+                if wr - next_wl >= mw / 2 {
+                    wl = next_wl;
+                }
+            } else if ir >= mr - edge_margin {
+                let next_wr = wr.min(il);
+                if next_wr - wl >= mw / 2 {
+                    wr = next_wr;
+                }
+            }
+        }
+    }
+
+    (wl, wt, wr, wb)
+}
+
+/// Apply native Windows taskbar insets followed by third-party full-span topmost edge bar insets.
+pub fn apply_effective_work_insets(
+    mon_rect: (i32, i32, i32, i32),
+    work_rect: (i32, i32, i32, i32),
+    taskbar_rects: &[(i32, i32, i32, i32)],
+    edge_bar_rects: &[(i32, i32, i32, i32)],
+) -> (i32, i32, i32, i32) {
+    let with_taskbars = apply_taskbar_work_insets(mon_rect, work_rect, taskbar_rects);
+    apply_third_party_edge_bar_insets(mon_rect, with_taskbars, edge_bar_rects)
+}
+
+/// Returns `true` if two monitor `(mon_rect, work_rect)` snapshots differ in geometry or effective
+/// work area, regardless of monitor enumeration order.
+pub fn work_area_snapshot_changed(
+    prev: &[((i32, i32, i32, i32), (i32, i32, i32, i32))],
+    next: &[((i32, i32, i32, i32), (i32, i32, i32, i32))],
+) -> bool {
+    if prev.len() != next.len() {
+        return true;
+    }
+    if prev == next {
+        return false;
+    }
+    let mut a = prev.to_vec();
+    let mut b = next.to_vec();
+    a.sort_unstable();
+    b.sort_unstable();
+    a != b
+}
+
+/// Clamp an undocked window rect into `work_rect` ONLY when it actually overlaps outside
+/// `work_rect` (e.g., when a third-party top bar appears), avoiding unnecessary nudges to windows
+/// already clear of the bar.
+pub fn clamp_undocked_rect_for_work_area(
+    win_rect: (i32, i32, i32, i32),
+    work_rect: (i32, i32, i32, i32),
+) -> Option<(i32, i32)> {
+    let (wl, wt, wr, wb) = win_rect;
+    let (work_left, work_top, work_right, work_bottom) = work_rect;
+    if wl >= work_left && wt >= work_top && wr <= work_right && wb <= work_bottom {
+        return None;
+    }
+    let w = (wr - wl).max(1);
+    let h = (wb - wt).max(1);
+    let tx = wl.clamp(work_left, (work_right - w).max(work_left));
+    let ty = wt.clamp(work_top, (work_bottom - h).max(work_top));
+    if (tx - wl).abs() > 1 || (ty - wt).abs() > 1 {
+        Some((tx, ty))
+    } else {
+        None
+    }
+}
+
 /// Returns `(left_blocked, right_blocked, top_blocked, bottom_blocked)` indicating which outer
 /// edges of `mon_rect` are occupied by a Windows taskbar or reserved AppBar (including auto-hide
 /// taskbars tucked flush against an outer edge).
@@ -561,16 +702,183 @@ pub fn taskbar_occupied_edges(
     (left_blocked, right_blocked, top_blocked, bottom_blocked)
 }
 
-pub fn filter_snap_edges(
-    outer_edges: (bool, bool, bool, bool),
-    occupied_edges: (bool, bool, bool, bool),
+/// Returns `(can_left, can_right, can_top, can_bottom)` indicating which edges of `mon_rect`
+/// are outer desktop edges (not bordered by another monitor). Outer edges adjacent to a taskbar
+/// remain snap-enabled; their dock collapse/expand animation is clipped strictly inside `work_rect`.
+pub fn outer_snap_edges_for_monitor(
+    mon_rect: (i32, i32, i32, i32),
+    monitors: &[((i32, i32, i32, i32), (i32, i32, i32, i32))],
 ) -> (bool, bool, bool, bool) {
-    (
-        outer_edges.0 && !occupied_edges.0,
-        outer_edges.1 && !occupied_edges.1,
-        outer_edges.2 && !occupied_edges.2,
-        outer_edges.3 && !occupied_edges.3,
-    )
+    let (ml, mt, mr, mb) = mon_rect;
+    let mut can_left = true;
+    let mut can_right = true;
+    let mut can_top = true;
+    let mut can_bottom = true;
+    for &((cl, ct, cr, cb), _) in monitors {
+        if (cl, ct, cr, cb) == mon_rect {
+            continue;
+        }
+        if cr <= ml + 4 && cr >= ml - 16 && cl < ml && ct < mb && cb > mt {
+            can_left = false;
+        }
+        if cl >= mr - 4 && cl <= mr + 16 && cr > mr && ct < mb && cb > mt {
+            can_right = false;
+        }
+        if cb <= mt + 4 && cb >= mt - 16 && ct < mt && cl < mr && cr > ml {
+            can_top = false;
+        }
+        if ct >= mb - 4 && ct <= mb + 16 && cb > mb && cl < mr && cr > ml {
+            can_bottom = false;
+        }
+    }
+    (can_left, can_right, can_top, can_bottom)
+}
+
+/// Returns `true` when the docked edge meets a taskbar or reserved AppBar (including auto-hide
+/// taskbars) so collapse/expand transitions must clip strictly inside `work_rect` rather than
+/// sliding the HWND beyond `work_rect`.
+pub fn should_clip_dock_animation(
+    edge: &str,
+    mon_rect: (i32, i32, i32, i32),
+    work_rect: (i32, i32, i32, i32),
+    taskbar_rects: &[(i32, i32, i32, i32)],
+) -> bool {
+    let occupied = taskbar_occupied_edges(mon_rect, work_rect, taskbar_rects);
+    match normalize_docked_edge(edge) {
+        "left" => occupied.0 || work_rect.0 > mon_rect.0,
+        "right" => occupied.1 || work_rect.2 < mon_rect.2,
+        "top" => occupied.2 || work_rect.1 > mon_rect.1,
+        "bottom" => occupied.3 || work_rect.3 < mon_rect.3,
+        _ => false,
+    }
+}
+
+/// CSS animation phase driven on `document.documentElement[data-dock-anim]` during
+/// work-area-clipped dock transitions so the panel and edge fin glide purely on the GPU
+/// compositor inside a fixed-size HWND without rapid `SetWindowPos` resize white flashes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockAnimCssPhase {
+    CollapsePrep,
+    Collapsing,
+    FinEnterPrep,
+    FinEnter,
+    FinExit,
+    ExpandPrep,
+    Expanding,
+    Clear,
+}
+
+impl DockAnimCssPhase {
+    fn attr_value(self) -> Option<&'static str> {
+        match self {
+            Self::CollapsePrep => Some("collapse-prep"),
+            Self::Collapsing => Some("collapsing"),
+            Self::FinEnterPrep => Some("fin-enter-prep"),
+            Self::FinEnter => Some("fin-enter"),
+            Self::FinExit => Some("fin-exit"),
+            Self::ExpandPrep => Some("expand-prep"),
+            Self::Expanding => Some("expanding"),
+            Self::Clear => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClippedDockStep {
+    pub hwnd_rect: (i32, i32, i32, i32),
+    pub cloaked: bool,
+    pub native_acrylic: bool,
+    pub css_phase: DockAnimCssPhase,
+}
+
+/// Clamp a physical `(x, y, w, h)` rect strictly inside `work_rect` without exceeding its bounds.
+pub fn clamp_rect_inside_work_area(
+    rect: (i32, i32, i32, i32),
+    work_rect: (i32, i32, i32, i32),
+) -> (i32, i32, i32, i32) {
+    let (wl, wt, wr, wb) = work_rect;
+    let work_w = (wr - wl).max(1);
+    let work_h = (wb - wt).max(1);
+    let w = rect.2.clamp(1, work_w);
+    let h = rect.3.clamp(1, work_h);
+    let x = rect.0.clamp(wl, (wr - w).max(wl));
+    let y = rect.1.clamp(wt, (wb - h).max(wt));
+    (x, y, w, h)
+}
+
+/// Build the flicker-free, work-area-clipped transition plan between `start_rect` and
+/// `target_rect`. Every HWND rect stays strictly inside `work_rect`, and the single HWND
+/// resize between the full panel and compact edge fin always runs while `cloaked == true`
+/// with native SWCA Acrylic disabled.
+pub fn build_clipped_dock_plan(
+    start_rect: (i32, i32, i32, i32),
+    target_rect: (i32, i32, i32, i32),
+    work_rect: (i32, i32, i32, i32),
+    next_collapsed: bool,
+) -> Vec<ClippedDockStep> {
+    let start = clamp_rect_inside_work_area(start_rect, work_rect);
+    let target = clamp_rect_inside_work_area(target_rect, work_rect);
+    if next_collapsed {
+        vec![
+            ClippedDockStep {
+                hwnd_rect: start,
+                cloaked: false,
+                native_acrylic: true,
+                css_phase: DockAnimCssPhase::CollapsePrep,
+            },
+            ClippedDockStep {
+                hwnd_rect: start,
+                cloaked: false,
+                native_acrylic: false,
+                css_phase: DockAnimCssPhase::Collapsing,
+            },
+            ClippedDockStep {
+                hwnd_rect: target,
+                cloaked: true,
+                native_acrylic: false,
+                css_phase: DockAnimCssPhase::FinEnterPrep,
+            },
+            ClippedDockStep {
+                hwnd_rect: target,
+                cloaked: false,
+                native_acrylic: false,
+                css_phase: DockAnimCssPhase::FinEnter,
+            },
+            ClippedDockStep {
+                hwnd_rect: target,
+                cloaked: false,
+                native_acrylic: false,
+                css_phase: DockAnimCssPhase::Clear,
+            },
+        ]
+    } else {
+        vec![
+            ClippedDockStep {
+                hwnd_rect: start,
+                cloaked: false,
+                native_acrylic: false,
+                css_phase: DockAnimCssPhase::FinExit,
+            },
+            ClippedDockStep {
+                hwnd_rect: target,
+                cloaked: true,
+                native_acrylic: false,
+                css_phase: DockAnimCssPhase::ExpandPrep,
+            },
+            ClippedDockStep {
+                hwnd_rect: target,
+                cloaked: false,
+                native_acrylic: false,
+                css_phase: DockAnimCssPhase::Expanding,
+            },
+            ClippedDockStep {
+                hwnd_rect: target,
+                cloaked: false,
+                native_acrylic: true,
+                css_phase: DockAnimCssPhase::Clear,
+            },
+        ]
+    }
 }
 
 pub fn is_dock_edge_allowed(edge: &str, allowed: (bool, bool, bool, bool)) -> bool {
@@ -848,13 +1156,92 @@ pub fn enforce_collapsed_window_pos(
     })
 }
 
+fn set_dock_anim_css(
+    win: &WebviewWindow,
+    edge: &str,
+    phase: DockAnimCssPhase,
+    duration_ms: u64,
+    defer_from_phase: Option<DockAnimCssPhase>,
+) {
+    let edge = normalize_docked_edge(edge);
+    let Some(phase_val) = phase.attr_value() else {
+        let _ = win.eval(
+            "(function(){var r=document.documentElement;delete r.dataset.dockAnim;delete r.dataset.dockAnimEdge;r.style.removeProperty('--fl-dock-anim-dur');})();",
+        );
+        return;
+    };
+    if edge == "none" {
+        return;
+    }
+    let js = if let Some(expected_prev) = defer_from_phase.and_then(DockAnimCssPhase::attr_value) {
+        if phase == DockAnimCssPhase::Collapsing {
+            format!(
+                "(function(){{var r=document.documentElement;r.dataset.dockAnimEdge='{edge}';r.style.setProperty('--fl-dock-anim-dur','{duration_ms}ms');void r.offsetWidth;requestAnimationFrame(function(){{if(r.dataset.dockAnim==='{expected_prev}'){{r.dataset.dockAnim='{phase_val}';}}}});}})();"
+            )
+        } else {
+            format!(
+                "(function(){{var r=document.documentElement;r.dataset.dockAnimEdge='{edge}';r.style.setProperty('--fl-dock-anim-dur','{duration_ms}ms');requestAnimationFrame(function(){{requestAnimationFrame(function(){{if(r.dataset.dockAnim==='{expected_prev}'){{r.dataset.dockAnim='{phase_val}';}}}});}});}})();"
+            )
+        }
+    } else {
+        format!(
+            "(function(){{var r=document.documentElement;r.dataset.dockAnimEdge='{edge}';r.style.setProperty('--fl-dock-anim-dur','{duration_ms}ms');r.dataset.dockAnim='{phase_val}';}})();"
+        )
+    };
+    let _ = win.eval(&js);
+}
+
+fn clear_dock_anim_css(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+        set_dock_anim_css(&win, "none", DockAnimCssPhase::Clear, 0, None);
+    }
+}
+
+fn ensure_floating_uncloaked(app: &AppHandle) {
+    let was_cloaked = app
+        .try_state::<FloatingRuntime>()
+        .is_some_and(|rt| rt.dock_cloaked.swap(false, Ordering::SeqCst));
+    if was_cloaked {
+        if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+            set_window_cloaked_sync(&win, false);
+        }
+    }
+}
+
+fn cloak_floating_for_anim_gen(app: &AppHandle, win: &WebviewWindow, my_gen: u64) -> bool {
+    let Some(rt) = app.try_state::<FloatingRuntime>() else {
+        return false;
+    };
+    if rt.dock_anim_gen.load(Ordering::SeqCst) != my_gen {
+        return false;
+    }
+    let app_check = app.clone();
+    if set_window_cloaked_if(win, true, move || {
+        app_check
+            .try_state::<FloatingRuntime>()
+            .is_some_and(|r| r.dock_anim_gen.load(Ordering::SeqCst) == my_gen)
+    }) {
+        rt.dock_cloaked.store(true, Ordering::SeqCst);
+        if rt.dock_anim_gen.load(Ordering::SeqCst) != my_gen {
+            ensure_floating_uncloaked(app);
+            return false;
+        }
+        true
+    } else {
+        false
+    }
+}
+
 fn cancel_dock_animation(app: &AppHandle) -> u64 {
-    if let Some(rt) = app.try_state::<FloatingRuntime>() {
-        rt.dock_animating.store(false, Ordering::Relaxed);
+    let next_gen = if let Some(rt) = app.try_state::<FloatingRuntime>() {
+        rt.dock_animating.store(false, Ordering::SeqCst);
         rt.dock_anim_gen.fetch_add(1, Ordering::SeqCst) + 1
     } else {
         0
-    }
+    };
+    ensure_floating_uncloaked(app);
+    clear_dock_anim_css(app);
+    next_gen
 }
 
 pub fn normalize_docked_edge(raw: &str) -> &'static str {
@@ -1189,6 +1576,68 @@ pub fn cursor_in_dock_trigger(
                 && cx <= win_right + 2
                 && cy >= work_bottom - tab_h - 2
                 && cy <= work_bottom + 2
+        }
+        _ => false,
+    }
+}
+
+pub fn edge_has_work_inset(
+    edge: &str,
+    mon_rect: (i32, i32, i32, i32),
+    work_rect: (i32, i32, i32, i32),
+) -> bool {
+    match normalize_docked_edge(edge) {
+        "left" => work_rect.0 > mon_rect.0,
+        "right" => work_rect.2 < mon_rect.2,
+        "top" => work_rect.1 > mon_rect.1,
+        "bottom" => work_rect.3 < mon_rect.3,
+        _ => false,
+    }
+}
+
+/// Monitor-aware hover trigger check: when the docked edge sits flush against a taskbar or
+/// third-party edge bar (`edge_has_work_inset`), avoid spilling the 2px trigger margin across
+/// the work-area boundary onto the bar/taskbar itself.
+pub fn cursor_in_dock_trigger_in_monitor(
+    edge: &str,
+    cx: i32,
+    cy: i32,
+    win_rect: (i32, i32, i32, i32),
+    mon_rect: (i32, i32, i32, i32),
+    work_rect: (i32, i32, i32, i32),
+    tab_size: (i32, i32),
+) -> bool {
+    if !edge_has_work_inset(edge, mon_rect, work_rect) {
+        return cursor_in_dock_trigger(edge, cx, cy, win_rect, work_rect, tab_size);
+    }
+    let (win_left, win_top, win_right, win_bottom) = win_rect;
+    let (work_left, work_top, work_right, work_bottom) = work_rect;
+    let tab_w = tab_size.0.max(DOCK_TAB_MIN_EXTENT_PX);
+    let tab_h = tab_size.1.max(DOCK_TAB_MIN_EXTENT_PX);
+    match normalize_docked_edge(edge) {
+        "left" => {
+            cy >= win_top - 2
+                && cy <= win_bottom + 2
+                && cx >= work_left
+                && cx <= work_left + tab_w + 2
+        }
+        "right" => {
+            cy >= win_top - 2
+                && cy <= win_bottom + 2
+                && cx >= work_right - tab_w - 2
+                && cx < work_right
+        }
+        "top" => {
+            cx >= win_left - 2
+                && cx <= win_right + 2
+                && cy >= work_top
+                && cy <= work_top + tab_h + 2
+        }
+        "bottom" => {
+            cx >= win_left - 2
+                && cx <= win_right + 2
+                && cy >= work_bottom - tab_h - 2
+                && cy < work_bottom
         }
         _ => false,
     }
@@ -1828,14 +2277,16 @@ pub fn emit_floating_state(app: &AppHandle) {
 
 fn can_snap_dock_edges(
     mon_rect: (i32, i32, i32, i32),
-    work_rect: (i32, i32, i32, i32),
+    _work_rect: (i32, i32, i32, i32),
     mid_x: i32,
     mid_y: i32,
 ) -> (bool, bool, bool, bool) {
-    let outer = can_snap_outer_edges(mon_rect, mid_x, mid_y);
-    let taskbars = visible_taskbar_rects();
-    let occupied = taskbar_occupied_edges(mon_rect, work_rect, &taskbars);
-    filter_snap_edges(outer, occupied)
+    let monitors = enum_monitors();
+    if monitors.is_empty() {
+        can_snap_outer_edges(mon_rect, mid_x, mid_y)
+    } else {
+        outer_snap_edges_for_monitor(mon_rect, &monitors)
+    }
 }
 
 fn monitor_for_window_dock(
@@ -1927,6 +2378,8 @@ impl Drop for DockAnimGuard {
         if let Some(rt) = self.app.try_state::<FloatingRuntime>() {
             if rt.dock_anim_gen.load(Ordering::SeqCst) == self.my_gen {
                 rt.dock_animating.store(false, Ordering::SeqCst);
+                ensure_floating_uncloaked(&self.app);
+                clear_dock_anim_css(&self.app);
             }
         }
     }
@@ -1941,13 +2394,130 @@ fn sync_floating_native_backdrop(app: &AppHandle, win: &WebviewWindow) {
     apply_native_backdrop(win, state.opacity, effective_theme, collapsed);
 }
 
+fn sync_floating_native_backdrop_sync(app: &AppHandle, win: &WebviewWindow, collapsed: bool) {
+    let state = read_state(app);
+    let effective_theme = effective_floating_theme(app, &state.theme);
+    apply_native_backdrop_sync(win, state.opacity, effective_theme, collapsed);
+}
+
 fn refresh_floating_window_surface(app: &AppHandle, win: &WebviewWindow) {
     force_window_repaint(win);
     let _ = app.emit_to(FLOATING_LABEL, "floating-surface-refresh", ());
 }
 
-fn recover_floating_surface_and_dock(app: &AppHandle, reason: &'static str) {
+fn sync_windows_after_work_area_change(app: &AppHandle, reason: &'static str) {
     let Some(rt) = app.try_state::<FloatingRuntime>() else {
+        crate::pomodoro_window::sync_work_area_change(app);
+        return;
+    };
+    if rt.display_off.load(Ordering::SeqCst) {
+        return;
+    }
+    let state = read_state(app);
+    if state.visible {
+        if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+            let busy = rt.drag_session.lock().ok().map(|g| g.is_some()).unwrap_or(false)
+                || rt.resize_session.lock().ok().map(|g| g.is_some()).unwrap_or(false)
+                || rt.dock_animating.load(Ordering::Relaxed);
+            if !busy {
+                if auto_hide_dock_for(app, state.edge_snap, &state.docked_edge, &state.layer) {
+                    if let (Some(win_rect), Some((mon_rect, work_rect))) = (
+                        get_window_rect(&win),
+                        monitor_for_window_dock(&win, &state.docked_edge),
+                    ) {
+                        let mid_x = (win_rect.0 + win_rect.2) / 2;
+                        let mid_y = (win_rect.1 + win_rect.3) / 2;
+                        if !is_dock_edge_allowed(
+                            &state.docked_edge,
+                            can_snap_dock_edges(mon_rect, work_rect, mid_x, mid_y),
+                        ) {
+                            release_dock_for_blocked_edge(app, &win, &state, win_rect, work_rect, reason);
+                        } else if rt.dock_collapsed.load(Ordering::SeqCst) {
+                            let tab_size = dock_tab_size_for_view_px(
+                                &state.docked_edge,
+                                &state.view,
+                                win.scale_factor().unwrap_or(1.0),
+                            );
+                            if let Some((tx, ty, tw, th)) = collapsed_dock_reposition_target(
+                                &state.docked_edge,
+                                win_rect,
+                                work_rect,
+                                tab_size,
+                            ) {
+                                let _ = set_window_rect_sync(&win, tx, ty, tw, th);
+                                if state.layer == "top" {
+                                    raise_visible_window_no_activate(&win, true);
+                                }
+                                refresh_floating_window_surface(app, &win);
+                                dock_debug_log(
+                                    app,
+                                    &format!(
+                                        "workarea-collapsed-realign reason={reason} edge={} win={win_rect:?} work={work_rect:?} target=({tx},{ty},{tw}x{th})",
+                                        state.docked_edge
+                                    ),
+                                );
+                            }
+                        } else if let Some((tx, ty)) =
+                            expanded_dock_reposition_target(&state.docked_edge, win_rect, work_rect)
+                        {
+                            let cur_w = (win_rect.2 - win_rect.0).max(1);
+                            let cur_h = (win_rect.3 - win_rect.1).max(1);
+                            let work_w = (work_rect.2 - work_rect.0).max(1);
+                            let work_h = (work_rect.3 - work_rect.1).max(1);
+                            let fit_w = cur_w.min((work_w - 4).max(1));
+                            let fit_h = cur_h.min((work_h - 4).max(1));
+                            let _ = set_window_rect_sync(&win, tx, ty, fit_w, fit_h);
+                            remember_expanded_rect(app, (tx, ty, tx + fit_w, ty + fit_h));
+                            save_window_position(app, tx, ty);
+                            if state.layer == "top" {
+                                raise_visible_window_no_activate(&win, true);
+                            }
+                            refresh_floating_window_surface(app, &win);
+                            dock_debug_log(
+                                app,
+                                &format!(
+                                    "workarea-expanded-realign reason={reason} edge={} win={win_rect:?} work={work_rect:?} target=({tx},{ty},{fit_w}x{fit_h})",
+                                    state.docked_edge
+                                ),
+                            );
+                        }
+                    }
+                } else if let Some(win_rect) = get_window_rect(&win) {
+                    let cur_w = (win_rect.2 - win_rect.0).max(1);
+                    let cur_h = (win_rect.3 - win_rect.1).max(1);
+                    let mid_x = win_rect.0 + cur_w / 2;
+                    let mid_y = win_rect.1 + cur_h / 2;
+                    let (_, work_rect) = monitor_rect_and_work(mid_x, mid_y);
+                    if let Some((tx, ty)) = clamp_undocked_rect_for_work_area(win_rect, work_rect) {
+                        let work_w = (work_rect.2 - work_rect.0).max(1);
+                        let work_h = (work_rect.3 - work_rect.1).max(1);
+                        let fit_w = cur_w.min((work_w - 4).max(1));
+                        let fit_h = cur_h.min((work_h - 4).max(1));
+                        let _ = set_window_rect_sync(&win, tx, ty, fit_w, fit_h);
+                        remember_expanded_rect(app, (tx, ty, tx + fit_w, ty + fit_h));
+                        save_window_position(app, tx, ty);
+                        if state.layer == "top" {
+                            raise_visible_window_no_activate(&win, true);
+                        }
+                        refresh_floating_window_surface(app, &win);
+                        dock_debug_log(
+                            app,
+                            &format!(
+                                "workarea-undocked-realign reason={reason} win={win_rect:?} work={work_rect:?} target=({tx},{ty},{fit_w}x{fit_h})"
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    crate::pomodoro_window::sync_work_area_change(app);
+}
+
+fn recover_floating_surface_and_dock(app: &AppHandle, reason: &'static str) {
+    invalidate_third_party_edge_bar_cache();
+    let Some(rt) = app.try_state::<FloatingRuntime>() else {
+        crate::pomodoro_window::sync_work_area_change(app);
         return;
     };
     if rt.display_off.load(Ordering::SeqCst) {
@@ -1955,9 +2525,11 @@ fn recover_floating_surface_and_dock(app: &AppHandle, reason: &'static str) {
     }
     let state = read_state(app);
     if !state.visible {
+        crate::pomodoro_window::sync_work_area_change(app);
         return;
     }
     let Some(win) = app.get_webview_window(FLOATING_LABEL) else {
+        crate::pomodoro_window::sync_work_area_change(app);
         return;
     };
     let busy = rt.drag_session.lock().ok().map(|g| g.is_some()).unwrap_or(false)
@@ -2018,6 +2590,7 @@ fn recover_floating_surface_and_dock(app: &AppHandle, reason: &'static str) {
         apply_layer_to_window(&win, "desktop");
     }
     refresh_floating_window_surface(app, &win);
+    crate::pomodoro_window::sync_work_area_change(app);
 }
 
 #[cfg(windows)]
@@ -2173,10 +2746,29 @@ fn animate_window_pos_to(
     });
 }
 
+fn sleep_dock_anim_interruptible(app: &AppHandle, my_gen: u64, duration_ms: u64) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_millis(duration_ms);
+    loop {
+        let Some(rt) = app.try_state::<FloatingRuntime>() else {
+            return false;
+        };
+        if rt.dock_anim_gen.load(Ordering::SeqCst) != my_gen {
+            return false;
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return true;
+        }
+        let remain = deadline.saturating_duration_since(now);
+        std::thread::sleep(remain.min(Duration::from_millis(DOCK_ANIM_FRAME_MS)));
+    }
+}
+
 fn animate_dock_transition(
     app: &AppHandle,
     win: &WebviewWindow,
     edge: &str,
+    mon_rect: (i32, i32, i32, i32),
     work_rect: (i32, i32, i32, i32),
     target_rect: (i32, i32, i32, i32),
     next_collapsed: bool,
@@ -2197,7 +2789,7 @@ fn animate_dock_transition(
             clear_wake_expand_suppression(app);
         }
         runtime.dock_collapsed.store(next_collapsed, Ordering::SeqCst);
-        sync_floating_native_backdrop(app, win);
+        sync_floating_native_backdrop_sync(app, win, next_collapsed);
         emit_floating_state(app);
         let _ = set_window_rect_sync(win, target_x, target_y, target_w, target_h);
         refresh_floating_window_surface(app, win);
@@ -2225,7 +2817,7 @@ fn animate_dock_transition(
 
     let Some(hwnd_raw) = window_hwnd_raw(win) else {
         runtime.dock_collapsed.store(next_collapsed, Ordering::SeqCst);
-        sync_floating_native_backdrop(app, win);
+        sync_floating_native_backdrop_sync(app, win, next_collapsed);
         emit_floating_state(app);
         let _ = set_window_rect_sync(win, target_x, target_y, target_w, target_h);
         refresh_floating_window_surface(app, win);
@@ -2234,7 +2826,7 @@ fn animate_dock_transition(
     };
     if duration_ms == 0 {
         runtime.dock_collapsed.store(next_collapsed, Ordering::SeqCst);
-        sync_floating_native_backdrop(app, win);
+        sync_floating_native_backdrop_sync(app, win, next_collapsed);
         emit_floating_state(app);
         let _ = set_window_rect_sync(win, target_x, target_y, target_w, target_h);
         if !next_collapsed {
@@ -2246,10 +2838,170 @@ fn animate_dock_transition(
     }
 
     let edge_owned = normalize_docked_edge(edge).to_string();
+    let clip_to_work =
+        should_clip_dock_animation(&edge_owned, mon_rect, work_rect, &clip_taskbar_rects());
     let guard = anim_guard.take();
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
+        if clip_to_work {
+            let plan = build_clipped_dock_plan(
+                (start_x, start_y, start_w, start_h),
+                (target_x, target_y, target_w, target_h),
+                work_rect,
+                next_collapsed,
+            );
+            let final_rect = plan
+                .last()
+                .map(|s| s.hwnd_rect)
+                .unwrap_or((target_x, target_y, target_w, target_h));
+
+            if next_collapsed {
+                // Phase 1: Keep HWND fixed inside work_rect, paint theme-matched solid surface,
+                // disable native SWCA Acrylic, then glide `.dw-fl-surface` into the docked edge on GPU.
+                if let Some(w) = app_clone.get_webview_window(FLOATING_LABEL) {
+                    set_dock_anim_css(&w, &edge_owned, DockAnimCssPhase::CollapsePrep, 0, None);
+                }
+                if !sleep_dock_anim_interruptible(&app_clone, my_gen, DOCK_CLIP_PREP_SETTLE_MS) {
+                    return;
+                }
+                if let Some(w) = app_clone.get_webview_window(FLOATING_LABEL) {
+                    sync_floating_native_backdrop_sync(&app_clone, &w, true);
+                    set_dock_anim_css(
+                        &w,
+                        &edge_owned,
+                        DockAnimCssPhase::Collapsing,
+                        duration_ms,
+                        Some(DockAnimCssPhase::CollapsePrep),
+                    );
+                }
+                if !sleep_dock_anim_interruptible(
+                    &app_clone,
+                    my_gen,
+                    duration_ms + DOCK_CLIP_FINISH_PAD_MS,
+                ) {
+                    return;
+                }
+
+                // Single cloaked resize while the fixed HWND is 100% transparent: zero white flash.
+                let Some(rt) = app_clone.try_state::<FloatingRuntime>() else {
+                    return;
+                };
+                if rt.dock_anim_gen.load(Ordering::SeqCst) != my_gen {
+                    return;
+                }
+                if let Some(w) = app_clone.get_webview_window(FLOATING_LABEL) {
+                    if !cloak_floating_for_anim_gen(&app_clone, &w, my_gen) {
+                        return;
+                    }
+                    set_dock_anim_css(&w, &edge_owned, DockAnimCssPhase::FinEnterPrep, 0, None);
+                    rt.dock_collapsed.store(true, Ordering::SeqCst);
+                    emit_floating_state(&app_clone);
+                    let (fx, fy, fw, fh) = final_rect;
+                    let _ = set_window_rect_sync(&w, fx, fy, fw, fh);
+                    crate::pomodoro_window::sync_sidebar_avoidance(&app_clone);
+                    force_window_repaint(&w);
+                }
+                if !sleep_dock_anim_interruptible(&app_clone, my_gen, DOCK_CLIP_COLLAPSE_CLOAK_MS) {
+                    return;
+                }
+
+                // Phase 2: Uncloak at exact fin bounds and glide the sculpted fin in on GPU.
+                ensure_floating_uncloaked(&app_clone);
+                if let Some(w) = app_clone.get_webview_window(FLOATING_LABEL) {
+                    set_dock_anim_css(
+                        &w,
+                        &edge_owned,
+                        DockAnimCssPhase::FinEnter,
+                        DOCK_TAB_ANIM_DURATION_MS,
+                        Some(DockAnimCssPhase::FinEnterPrep),
+                    );
+                }
+                if !sleep_dock_anim_interruptible(
+                    &app_clone,
+                    my_gen,
+                    DOCK_TAB_ANIM_DURATION_MS + DOCK_CLIP_FINISH_PAD_MS,
+                ) {
+                    return;
+                }
+                clear_dock_anim_css(&app_clone);
+                if let Some(w) = app_clone.get_webview_window(FLOATING_LABEL) {
+                    refresh_floating_window_surface(&app_clone, &w);
+                }
+                return;
+            }
+
+            // Expand / Undock on clipped taskbar edge:
+            // Phase 1: Tuck the compact fin into the docked edge inside its fixed HWND.
+            if let Some(w) = app_clone.get_webview_window(FLOATING_LABEL) {
+                sync_floating_native_backdrop_sync(&app_clone, &w, true);
+                set_dock_anim_css(
+                    &w,
+                    &edge_owned,
+                    DockAnimCssPhase::FinExit,
+                    DOCK_TAB_ANIM_DURATION_MS,
+                    None,
+                );
+            }
+            if !sleep_dock_anim_interruptible(
+                &app_clone,
+                my_gen,
+                DOCK_TAB_ANIM_DURATION_MS + DOCK_ANIM_FRAME_MS,
+            ) {
+                return;
+            }
+
+            // Single cloaked resize directly to expanded target bounds with Acrylic off.
+            let Some(rt) = app_clone.try_state::<FloatingRuntime>() else {
+                return;
+            };
+            if rt.dock_anim_gen.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
+            if let Some(w) = app_clone.get_webview_window(FLOATING_LABEL) {
+                if !cloak_floating_for_anim_gen(&app_clone, &w, my_gen) {
+                    return;
+                }
+                set_dock_anim_css(&w, &edge_owned, DockAnimCssPhase::ExpandPrep, 0, None);
+                rt.dock_collapsed.store(false, Ordering::SeqCst);
+                emit_floating_state(&app_clone);
+                let (fx, fy, fw, fh) = final_rect;
+                let _ = set_window_rect_sync(&w, fx, fy, fw, fh);
+                crate::pomodoro_window::sync_sidebar_avoidance(&app_clone);
+                force_window_repaint(&w);
+            }
+            if !sleep_dock_anim_interruptible(&app_clone, my_gen, DOCK_CLIP_EXPAND_CLOAK_MS) {
+                return;
+            }
+
+            // Phase 2: Uncloak while `.dw-fl-surface` is clipped off-edge (100% transparent),
+            // glide the panel in on GPU, then restore native SWCA Acrylic seamlessly underneath.
+            ensure_floating_uncloaked(&app_clone);
+            if let Some(w) = app_clone.get_webview_window(FLOATING_LABEL) {
+                set_dock_anim_css(
+                    &w,
+                    &edge_owned,
+                    DockAnimCssPhase::Expanding,
+                    duration_ms,
+                    Some(DockAnimCssPhase::ExpandPrep),
+                );
+            }
+            if !sleep_dock_anim_interruptible(
+                &app_clone,
+                my_gen,
+                duration_ms + DOCK_CLIP_FINISH_PAD_MS,
+            ) {
+                return;
+            }
+            if let Some(w) = app_clone.get_webview_window(FLOATING_LABEL) {
+                sync_floating_native_backdrop_sync(&app_clone, &w, false);
+                clear_dock_anim_css(&app_clone);
+                set_dock_grace(&app_clone, 360);
+                refresh_floating_window_surface(&app_clone, &w);
+            }
+            return;
+        }
+
         let hide_cur = docked_hidden_edge_pos(&edge_owned, start_x, start_y, start_w, start_h, work_rect);
         let phase1_ms = if next_collapsed { duration_ms } else { DOCK_TAB_ANIM_DURATION_MS };
         if !slide_hwnd_frames(
@@ -2276,7 +3028,7 @@ fn animate_dock_transition(
         rt.dock_collapsed.store(next_collapsed, Ordering::SeqCst);
         emit_floating_state(&app_clone);
         if let Some(w) = app_clone.get_webview_window(FLOATING_LABEL) {
-            sync_floating_native_backdrop(&app_clone, &w);
+            sync_floating_native_backdrop_sync(&app_clone, &w, next_collapsed);
             let _ = set_window_rect_sync(&w, swap_pos.0, swap_pos.1, target_w, target_h);
         }
         crate::pomodoro_window::sync_sidebar_avoidance(&app_clone);
@@ -2321,8 +3073,10 @@ fn resolve_expanded_bounds_for_dock(
         .try_state::<FloatingRuntime>()
         .is_some_and(|rt| rt.panel_open(&state.view));
     let (w_log, h_log) = logical_size_for_view(app, &state.view, panel_open);
-    let exp_w = (w_log * scale).round() as i32;
-    let exp_h = (h_log * scale).round() as i32;
+    let work_w = (work_rect.2 - work_rect.0).max(1);
+    let work_h = (work_rect.3 - work_rect.1).max(1);
+    let exp_w = ((w_log * scale).round() as i32).clamp(1, work_w);
+    let exp_h = ((h_log * scale).round() as i32).clamp(1, work_h);
     let (cur_l, cur_t, cur_r, cur_b) = cur_rect;
     let cur_w = (cur_r - cur_l).max(1);
     let cur_h = (cur_b - cur_t).max(1);
@@ -2392,7 +3146,7 @@ fn trigger_dock_collapse(app: &AppHandle, collapse: bool, duration_ms: u64) {
     if !collapse && state.layer == "top" {
         verify_and_restore_topmost(&win);
     }
-    animate_dock_transition(app, &win, edge, work_rect, target_rect, collapse, duration_ms);
+    animate_dock_transition(app, &win, edge, mon_rect, work_rect, target_rect, collapse, duration_ms);
 }
 
 /// One watcher iteration. Returns how long to sleep before the next one, or `None` to stop.
@@ -2401,6 +3155,8 @@ fn dock_watch_tick(
     timers: &mut DockWatchTimers,
     last_reason: &mut &'static str,
     last_topmost_check_ms: &mut u64,
+    last_work_area_check_ms: &mut u64,
+    last_work_area_snapshot: &mut Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))>,
 ) -> Option<u64> {
     let mut note = |reason: &'static str, detail: String| {
         if *last_reason != reason {
@@ -2418,16 +3174,26 @@ fn dock_watch_tick(
 
     let state = read_state(app);
     let now = now_epoch_ms();
-    if should_run_topmost_guard(
-        state.visible,
-        &state.layer,
-        now.saturating_sub(*last_topmost_check_ms),
-        TOPMOST_GUARD_INTERVAL_MS,
-    ) {
-        *last_topmost_check_ms = now;
-        if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
-            verify_and_restore_topmost(&win);
+    if now.saturating_sub(*last_work_area_check_ms) >= WORK_AREA_WATCH_INTERVAL_MS {
+        *last_work_area_check_ms = now;
+        let snapshot = enum_monitors_fresh();
+        if work_area_snapshot_changed(last_work_area_snapshot, &snapshot) {
+            *last_work_area_snapshot = snapshot;
+            dock_debug_log(
+                app,
+                &format!("workarea-snapshot-changed monitors={last_work_area_snapshot:?}"),
+            );
+            sync_windows_after_work_area_change(app, "workarea-watch");
         }
+    }
+    if now.saturating_sub(*last_topmost_check_ms) >= TOPMOST_GUARD_INTERVAL_MS {
+        *last_topmost_check_ms = now;
+        if should_run_topmost_guard(state.visible, &state.layer, TOPMOST_GUARD_INTERVAL_MS, TOPMOST_GUARD_INTERVAL_MS) {
+            if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+                verify_and_restore_topmost(&win);
+            }
+        }
+        crate::pomodoro_window::verify_topmost_if_needed(app);
     }
     if !state.visible || !should_auto_hide_dock(state.edge_snap, &state.docked_edge, &state.layer) {
         *timers = DockWatchTimers::default();
@@ -2527,8 +3293,15 @@ fn dock_watch_tick(
     }
 
     let safe_pad = (10.0 * scale).round() as i32;
-    let in_trigger =
-        cursor_in_dock_trigger(&state.docked_edge, cx, cy, win_rect, work_rect, tab_size);
+    let in_trigger = cursor_in_dock_trigger_in_monitor(
+        &state.docked_edge,
+        cx,
+        cy,
+        win_rect,
+        mon_rect,
+        work_rect,
+        tab_size,
+    );
     let expand_suppressed = if collapsed {
         let in_cooldown = now < rt.dock_wake_suppress_until_ms.load(Ordering::Relaxed);
         let wake_suppressed = rt
@@ -2589,12 +3362,21 @@ fn ensure_dock_watcher(app: &AppHandle) {
             let mut timers = DockWatchTimers::default();
             let mut last_reason: &'static str = "";
             let mut last_topmost_check_ms = now_epoch_ms();
+            let mut last_work_area_check_ms = last_topmost_check_ms;
+            let mut last_work_area_snapshot = enum_monitors_fresh();
             dock_debug_log(&app_clone, "watcher started");
 
             loop {
                 // A panic in one iteration must never silently kill auto-collapse for the session.
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    dock_watch_tick(&app_clone, &mut timers, &mut last_reason, &mut last_topmost_check_ms)
+                    dock_watch_tick(
+                        &app_clone,
+                        &mut timers,
+                        &mut last_reason,
+                        &mut last_topmost_check_ms,
+                        &mut last_work_area_check_ms,
+                        &mut last_work_area_snapshot,
+                    )
                 }));
                 match outcome {
                     Ok(Some(sleep_ms)) => std::thread::sleep(Duration::from_millis(sleep_ms)),
@@ -2757,6 +3539,7 @@ pub fn initialize_on_startup(app: &AppHandle) {
 pub fn set_visible(app: &AppHandle, visible: bool) -> Result<FloatingStateDto, String> {
     cancel_dock_animation(app);
     if visible {
+        invalidate_third_party_edge_bar_cache();
         ensure_dock_watcher(app);
         let win = ensure_floating_window(app)?;
     sync_floating_native_backdrop(app, &win);
@@ -2893,13 +3676,13 @@ pub fn set_edge_snap(app: &AppHandle, enabled: bool) -> Result<FloatingStateDto,
         if was_collapsed {
             if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
                 let state = read_state(app);
-                if let (Some(cur_rect), Some(work_rect)) = (
+                if let (Some(cur_rect), Some((mon_rect, work_rect))) = (
                     get_window_rect(&win).or_else(|| {
                         let p = win.outer_position().ok()?;
                         let s = win.outer_size().ok()?;
                         Some((p.x, p.y, p.x + s.width as i32, p.y + s.height as i32))
                     }),
-                    monitor_work_rect_for_window(&win, &prev_edge),
+                    monitor_for_window_dock(&win, &prev_edge),
                 ) {
                     let (work_left, work_top, work_right, work_bottom) = work_rect;
                     let (anchor_x, anchor_y, w, h) = resolve_expanded_bounds_for_dock(
@@ -2930,6 +3713,7 @@ pub fn set_edge_snap(app: &AppHandle, enabled: bool) -> Result<FloatingStateDto,
                         app,
                         &win,
                         &prev_edge,
+                        mon_rect,
                         work_rect,
                         (safe_x, safe_y, w, h),
                         false,
@@ -2987,13 +3771,13 @@ pub fn undock(app: &AppHandle) -> Result<FloatingStateDto, String> {
             let was_collapsed = app
                 .try_state::<FloatingRuntime>()
                 .is_some_and(|rt| rt.dock_collapsed.load(Ordering::Relaxed));
-            if let (Some(cur_rect), Some(work_rect)) = (
+            if let (Some(cur_rect), Some((mon_rect, work_rect))) = (
                 get_window_rect(&win).or_else(|| {
                     let p = win.outer_position().ok()?;
                     let s = win.outer_size().ok()?;
                     Some((p.x, p.y, p.x + s.width as i32, p.y + s.height as i32))
                 }),
-                monitor_work_rect_for_window(&win, normalized),
+                monitor_for_window_dock(&win, normalized),
             ) {
                 let (base_x, base_y, w, h) = if was_collapsed {
                     resolve_expanded_bounds_for_dock(app, &win, &state, normalized, cur_rect, work_rect)
@@ -3016,6 +3800,7 @@ pub fn undock(app: &AppHandle) -> Result<FloatingStateDto, String> {
                     app,
                     &win,
                     normalized,
+                    mon_rect,
                     work_rect,
                     (target_x, target_y, w, h),
                     false,
@@ -3197,6 +3982,7 @@ fn retract_docked_floating(app: &AppHandle, win: &WebviewWindow, state: &Floatin
 }
 
 pub fn trigger_quick_capture(app: &AppHandle) {
+    invalidate_third_party_edge_bar_cache();
     let state = read_state(app);
     let existing_win = app.get_webview_window(FLOATING_LABEL);
     let visible = existing_win
@@ -3292,14 +4078,31 @@ pub fn begin_drag(app: &AppHandle) -> Result<(), String> {
     let Some((cx, cy)) = get_cursor_pos() else {
         return Ok(());
     };
+    let was_animating = runtime.dock_animating.load(Ordering::SeqCst);
     cancel_dock_animation(app);
     clear_view_anchor(app);
     clear_wake_expand_suppression(app);
     runtime.dock_collapsed.store(false, Ordering::SeqCst);
 
+    let scale = win.scale_factor().unwrap_or(1.0);
+    if was_animating {
+        sync_floating_native_backdrop(app, &win);
+        let (exp_w_log, exp_h_log) =
+            logical_size_for_view(app, &state.view, runtime.panel_open(&state.view));
+        let exp_w = (exp_w_log * scale).round() as i32;
+        let exp_h = (exp_h_log * scale).round() as i32;
+        if let (Ok(cur_pos), Ok(cur_size)) = (win.outer_position(), win.outer_size()) {
+            if (cur_size.width as i32 - exp_w).abs() > 2
+                || (cur_size.height as i32 - exp_h).abs() > 2
+            {
+                let (rx, ry) = clamp_to_monitor_work_area(cur_pos.x, cur_pos.y, exp_w, exp_h);
+                let _ = set_window_rect_sync(&win, rx, ry, exp_w, exp_h);
+            }
+        }
+    }
+
     let pos = win.outer_position().map_err(|e| e.to_string())?;
     let size = win.outer_size().map_err(|e| e.to_string())?;
-    let scale = win.scale_factor().unwrap_or(1.0);
     if let Ok(mut guard) = runtime.drag_session.lock() {
         *guard = Some(DragSession {
             start_cursor_x: cx,
@@ -3671,11 +4474,17 @@ fn resize_preserving_anchor(
     view: &str,
     panel_open: bool,
 ) {
+    let was_animating = app
+        .try_state::<FloatingRuntime>()
+        .is_some_and(|rt| rt.dock_animating.load(Ordering::SeqCst));
     cancel_dock_animation(app);
     let was_collapsed = app
         .try_state::<FloatingRuntime>()
         .map(|rt| rt.dock_collapsed.swap(false, Ordering::SeqCst))
         .unwrap_or(false);
+    if was_animating || was_collapsed {
+        sync_floating_native_backdrop(app, win);
+    }
     let state = read_state(app);
     if state.layer == "top" {
         verify_and_restore_topmost(win);
@@ -3930,7 +4739,7 @@ mod win_impl {
         LRESULT, POINT, RECT, WPARAM,
     };
     use windows_sys::Win32::Graphics::Dwm::{
-        DwmGetWindowAttribute, DwmSetWindowAttribute, DWMSBT_NONE, DWMWA_BORDER_COLOR,
+        DwmGetWindowAttribute, DwmSetWindowAttribute, DWMSBT_NONE, DWMWA_BORDER_COLOR, DWMWA_CLOAK,
         DWMWA_CLOAKED, DWMWA_COLOR_DEFAULT, DWMWA_COLOR_NONE, DWMWA_EXTENDED_FRAME_BOUNDS,
         DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
         DWMWCP_DONOTROUND, DWMWCP_ROUND,
@@ -3948,33 +4757,35 @@ mod win_impl {
     use windows_sys::Win32::System::SystemServices::{
         GUID_CONSOLE_DISPLAY_STATE, GUID_MONITOR_POWER_ON,
     };
-    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
         MOD_SHIFT, MOD_WIN, VK_LBUTTON, VK_RBUTTON,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallWindowProcW, FindWindowExW, FindWindowW, FlashWindowEx, GetCursorPos,
-        GetForegroundWindow, GetMessageW, GetShellWindow, GetSystemMetrics, GetWindow,
-        GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsChild, IsIconic, IsWindow,
-        IsWindowVisible, PeekMessageW, PostQuitMessage, PostThreadMessageW, SetForegroundWindow,
-        SetWindowLongPtrW, SetWindowPos, DEVICE_NOTIFY_WINDOW_HANDLE, FLASHWINFO, FLASHW_TRAY,
-        GWL_EXSTYLE, GWLP_HWNDPARENT, GWLP_WNDPROC, GW_OWNER, HWND_BOTTOM, HWND_NOTOPMOST,
-        HWND_TOP, HWND_TOPMOST, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
-        PBT_POWERSETTINGCHANGE, PM_NOREMOVE, PM_REMOVE, SM_SWAPBUTTON, SPI_SETWORKAREA,
-        SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SWP_SHOWWINDOW, WINDOWPOS, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY,
-        WM_NCDESTROY, WM_POWERBROADCAST, WM_QUIT, WM_SETTINGCHANGE, WM_USER, WM_WINDOWPOSCHANGED,
-        WM_WINDOWPOSCHANGING,
+        CallWindowProcW, EnumWindows, FindWindowExW, FindWindowW, FlashWindowEx, GetCursorPos,
+        GetForegroundWindow, GetLayeredWindowAttributes, GetMessageW, GetShellWindow,
+        GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+        IsChild, IsIconic, IsWindow, IsWindowVisible, PeekMessageW, PostQuitMessage,
+        PostThreadMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+        DEVICE_NOTIFY_WINDOW_HANDLE, FLASHWINFO, FLASHW_TRAY, GWL_EXSTYLE, GWLP_HWNDPARENT,
+        GWLP_WNDPROC, GW_OWNER, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, LWA_ALPHA,
+        MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE, PM_NOREMOVE,
+        PM_REMOVE, SM_SWAPBUTTON, SPI_SETWORKAREA, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_APP,
+        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_NCDESTROY, WM_POWERBROADCAST,
+        WM_QUIT, WM_SETTINGCHANGE, WM_USER, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
+        WS_EX_LAYERED,
     };
 
     use super::{
         acrylic_tint_and_alpha, active_collapsed_guard_target, active_expanded_dock_edge,
-        apply_taskbar_work_insets, collapsed_dock_reposition_target, dock_debug_log,
+        apply_effective_work_insets, collapsed_dock_reposition_target, dock_debug_log,
         dock_tab_size_for_capsule_px, enforce_collapsed_window_pos,
         expanded_dock_reposition_target, handle_display_power_off, has_topmost_ex_style,
-        normalize_resolved_theme, schedule_display_recovery, select_outer_dock_work_rect,
-        trigger_quick_capture, ParsedShortcut,
+        is_third_party_edge_bar_window_style, normalize_resolved_theme, schedule_display_recovery,
+        select_outer_dock_work_rect, trigger_quick_capture, ParsedShortcut,
+        THIRD_PARTY_EDGE_BAR_CACHE_TTL_MS,
     };
 
     const BINDING_IDS: [i32; 2] = [0x4457, 0x4458];
@@ -3995,6 +4806,9 @@ mod win_impl {
     static DESKTOP_LAYER_ACTIVE: AtomicBool = AtomicBool::new(false);
     static TEMP_FRONT_ACTIVE: AtomicBool = AtomicBool::new(false);
     static LAYER_APPLY_SEQ: AtomicU64 = AtomicU64::new(0);
+    static THIRD_PARTY_EDGE_BAR_CACHE: Mutex<
+        Option<(std::time::Instant, Vec<(i32, i32, i32, i32)>)>,
+    > = Mutex::new(None);
 
     fn guid_eq(a: GUID, b: GUID) -> bool {
         a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
@@ -4220,6 +5034,11 @@ mod win_impl {
         lparam: LPARAM,
     ) -> LRESULT {
         match msg {
+            WM_ERASEBKGND => {
+                // Prevent Win32 default white background erase from flashing behind the transparent
+                // WebView2 surface during window resizes or dock transitions.
+                return 1;
+            }
             WM_WINDOWPOSCHANGING if lparam != 0 => {
                 let pos = &mut *(lparam as *mut WINDOWPOS);
                 if DESKTOP_LAYER_ACTIVE.load(Ordering::Relaxed)
@@ -4298,12 +5117,18 @@ mod win_impl {
                 }
             }
             WM_SETTINGCHANGE if wparam as u32 == SPI_SETWORKAREA => {
+                invalidate_third_party_edge_bar_cache();
                 if let Some(app) = current_subclassed_app() {
                     realign_collapsed_window_sync(hwnd, &app, "workarea-changed", None);
                     realign_expanded_docked_window_sync(hwnd, &app, "workarea-changed");
+                    let app_bg = app.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        super::sync_windows_after_work_area_change(&app_bg, "wm-settingchange");
+                    });
                 }
             }
             WM_DISPLAYCHANGE => {
+                invalidate_third_party_edge_bar_cache();
                 if let Some(app) = current_subclassed_app() {
                     realign_collapsed_window_sync(hwnd, &app, "display-change", None);
                     schedule_display_recovery(&app, "display-change", false);
@@ -4516,6 +5341,59 @@ mod win_impl {
         });
     }
 
+    unsafe fn apply_native_backdrop_hwnd(hwnd: HWND, is_dark: bool, r: u8, g: u8, b: u8, alpha: u8, collapsed: bool) {
+        let dark_mode: i32 = if is_dark { 1 } else { 0 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            &dark_mode as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+
+        // Ensure Win11 system backdrop doesn't override our customizable SWCA Acrylic alpha
+        let backdrop = DWMSBT_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE as u32,
+            &backdrop as *const _ as *const _,
+            std::mem::size_of_val(&backdrop) as u32,
+        );
+
+        if collapsed {
+            let corner = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                &corner as *const _ as *const _,
+                std::mem::size_of_val(&corner) as u32,
+            );
+            let border_color: u32 = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR as u32,
+                &border_color as *const _ as *const _,
+                std::mem::size_of_val(&border_color) as u32,
+            );
+            disable_swca_acrylic(hwnd);
+        } else {
+            let corner = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                &corner as *const _ as *const _,
+                std::mem::size_of_val(&corner) as u32,
+            );
+            let border_color: u32 = DWMWA_COLOR_DEFAULT;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR as u32,
+                &border_color as *const _ as *const _,
+                std::mem::size_of_val(&border_color) as u32,
+            );
+            apply_swca_acrylic(hwnd, r, g, b, alpha);
+        }
+    }
+
     /// Apply true alpha-controlled native Windows Acrylic frosted glass + crisp 8px DWMWCP_ROUND corners
     /// when expanded, or switch to a borderless pure-transparent canvas (no OS corner rounding, no DWM
     /// border, no rectangular Acrylic) while collapsed so the sculpted edge fin renders cleanly.
@@ -4527,60 +5405,92 @@ mod win_impl {
         let is_dark = normalize_resolved_theme(theme) == "dark";
         let (r, g, b, alpha) = acrylic_tint_and_alpha(opacity, theme);
         let _ = win.run_on_main_thread(move || {
-            let hwnd = hwnd_raw as HWND;
             unsafe {
-                let dark_mode: i32 = if is_dark { 1 } else { 0 };
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-                    &dark_mode as *const _ as *const _,
-                    std::mem::size_of::<i32>() as u32,
-                );
-
-                // Ensure Win11 system backdrop doesn't override our customizable SWCA Acrylic alpha
-                let backdrop = DWMSBT_NONE;
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_SYSTEMBACKDROP_TYPE as u32,
-                    &backdrop as *const _ as *const _,
-                    std::mem::size_of_val(&backdrop) as u32,
-                );
-
-                if collapsed {
-                    let corner = DWMWCP_DONOTROUND;
-                    let _ = DwmSetWindowAttribute(
-                        hwnd,
-                        DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-                        &corner as *const _ as *const _,
-                        std::mem::size_of_val(&corner) as u32,
-                    );
-                    let border_color: u32 = DWMWA_COLOR_NONE;
-                    let _ = DwmSetWindowAttribute(
-                        hwnd,
-                        DWMWA_BORDER_COLOR as u32,
-                        &border_color as *const _ as *const _,
-                        std::mem::size_of_val(&border_color) as u32,
-                    );
-                    disable_swca_acrylic(hwnd);
-                } else {
-                    let corner = DWMWCP_ROUND;
-                    let _ = DwmSetWindowAttribute(
-                        hwnd,
-                        DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-                        &corner as *const _ as *const _,
-                        std::mem::size_of_val(&corner) as u32,
-                    );
-                    let border_color: u32 = DWMWA_COLOR_DEFAULT;
-                    let _ = DwmSetWindowAttribute(
-                        hwnd,
-                        DWMWA_BORDER_COLOR as u32,
-                        &border_color as *const _ as *const _,
-                        std::mem::size_of_val(&border_color) as u32,
-                    );
-                    apply_swca_acrylic(hwnd, r, g, b, alpha);
-                }
+                apply_native_backdrop_hwnd(hwnd_raw as HWND, is_dark, r, g, b, alpha, collapsed);
             }
         });
+    }
+
+    /// Synchronous variant of `apply_native_backdrop` used around dock transitions so DWM backdrop
+    /// toggles complete deterministically before the next visual step or window resize.
+    pub fn apply_native_backdrop_sync(win: &WebviewWindow, opacity: u8, theme: &str, collapsed: bool) {
+        let Ok(raw_hwnd) = win.hwnd() else {
+            return;
+        };
+        let hwnd_raw = raw_hwnd.0 as isize;
+        let is_dark = normalize_resolved_theme(theme) == "dark";
+        let (r, g, b, alpha) = acrylic_tint_and_alpha(opacity, theme);
+        let win_tid = unsafe { GetWindowThreadProcessId(hwnd_raw as HWND, std::ptr::null_mut()) };
+        let cur_tid = unsafe { GetCurrentThreadId() };
+        if win_tid != 0 && win_tid == cur_tid {
+            unsafe {
+                apply_native_backdrop_hwnd(hwnd_raw as HWND, is_dark, r, g, b, alpha, collapsed);
+            }
+            return;
+        }
+        let (tx, rx) = mpsc::sync_channel::<()>(1);
+        if win
+            .run_on_main_thread(move || {
+                unsafe {
+                    apply_native_backdrop_hwnd(hwnd_raw as HWND, is_dark, r, g, b, alpha, collapsed);
+                }
+                let _ = tx.send(());
+            })
+            .is_ok()
+        {
+            let _ = rx.recv_timeout(std::time::Duration::from_millis(300));
+        }
+    }
+
+    unsafe fn set_hwnd_cloaked(hwnd: HWND, cloaked: bool) -> bool {
+        let value: i32 = if cloaked { 1 } else { 0 };
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK as u32,
+            (&value as *const i32).cast::<c_void>(),
+            std::mem::size_of::<i32>() as u32,
+        ) == 0
+    }
+
+    pub fn set_window_cloaked_sync(win: &WebviewWindow, cloaked: bool) -> bool {
+        set_window_cloaked_if(win, cloaked, || true)
+    }
+
+    /// Cloak or uncloak `win` via `DWMWA_CLOAK` on the window's UI thread only if `should_apply()`
+    /// still holds on that thread, eliminating stale-cloak races on cancelled animations.
+    pub fn set_window_cloaked_if<F>(win: &WebviewWindow, cloaked: bool, should_apply: F) -> bool
+    where
+        F: FnOnce() -> bool + Send + 'static,
+    {
+        let Ok(raw_hwnd) = win.hwnd() else {
+            return false;
+        };
+        let hwnd_raw = raw_hwnd.0 as isize;
+        let win_tid = unsafe { GetWindowThreadProcessId(hwnd_raw as HWND, std::ptr::null_mut()) };
+        let cur_tid = unsafe { GetCurrentThreadId() };
+        if win_tid != 0 && win_tid == cur_tid {
+            if !should_apply() {
+                return false;
+            }
+            return unsafe { set_hwnd_cloaked(hwnd_raw as HWND, cloaked) };
+        }
+        let (tx, rx) = mpsc::sync_channel::<bool>(1);
+        if win
+            .run_on_main_thread(move || {
+                let applied = if should_apply() {
+                    unsafe { set_hwnd_cloaked(hwnd_raw as HWND, cloaked) }
+                } else {
+                    false
+                };
+                let _ = tx.send(applied);
+            })
+            .is_ok()
+        {
+            return rx
+                .recv_timeout(std::time::Duration::from_millis(300))
+                .unwrap_or(false);
+        }
+        false
     }
 
     const LAYER_FLAGS: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
@@ -4689,6 +5599,60 @@ mod win_impl {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
         }
+    }
+
+    pub fn verify_and_restore_window_topmost(win: &WebviewWindow) -> bool {
+        let Ok(raw_hwnd) = win.hwnd() else {
+            return false;
+        };
+        let hwnd_raw = raw_hwnd.0 as isize;
+        let needs_repair = unsafe {
+            let hwnd = hwnd_raw as HWND;
+            IsWindowVisible(hwnd) != 0
+                && !has_topmost_ex_style(GetWindowLongPtrW(hwnd, GWL_EXSTYLE))
+        };
+        if !needs_repair {
+            return false;
+        }
+        win.run_on_main_thread(move || {
+            let hwnd = hwnd_raw as HWND;
+            unsafe {
+                if IsWindowVisible(hwnd) != 0
+                    && !has_topmost_ex_style(GetWindowLongPtrW(hwnd, GWL_EXSTYLE))
+                {
+                    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, LAYER_FLAGS);
+                }
+            }
+        })
+        .is_ok()
+    }
+
+    pub fn raise_visible_window_no_activate(win: &WebviewWindow, always_on_top: bool) {
+        let Ok(raw_hwnd) = win.hwnd() else { return };
+        let hwnd_raw = raw_hwnd.0 as isize;
+        let do_raise = move || unsafe {
+            let hwnd = hwnd_raw as HWND;
+            if IsWindowVisible(hwnd) == 0 {
+                return;
+            }
+            let insert_after = if always_on_top { HWND_TOPMOST } else { HWND_TOP };
+            SetWindowPos(
+                hwnd,
+                insert_after,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        };
+        let win_tid = unsafe { GetWindowThreadProcessId(hwnd_raw as HWND, std::ptr::null_mut()) };
+        let cur_tid = unsafe { GetCurrentThreadId() };
+        if win_tid != 0 && win_tid == cur_tid {
+            do_raise();
+            return;
+        }
+        let _ = win.run_on_main_thread(do_raise);
     }
 
     pub fn raise_window_no_activate(win: &WebviewWindow, always_on_top: bool) {
@@ -4983,7 +5947,11 @@ mod win_impl {
         1
     }
 
-    fn collect_taskbar_class_rects(class_name: &str, out: &mut Vec<(i32, i32, i32, i32)>) {
+    fn collect_taskbar_class_rects(
+        class_name: &str,
+        include_hidden: bool,
+        out: &mut Vec<(i32, i32, i32, i32)>,
+    ) {
         let wide: Vec<u16> = OsStr::new(class_name).encode_wide().chain(Some(0)).collect();
         let mut hwnd: HWND = std::ptr::null_mut();
         loop {
@@ -4998,20 +5966,22 @@ mod win_impl {
             if hwnd.is_null() {
                 break;
             }
-            if unsafe { IsWindowVisible(hwnd) } == 0 || unsafe { IsIconic(hwnd) } != 0 {
-                continue;
-            }
-            let mut cloaked: u32 = 0;
-            let hr_cloak = unsafe {
-                DwmGetWindowAttribute(
-                    hwnd,
-                    DWMWA_CLOAKED as u32,
-                    (&mut cloaked as *mut u32).cast::<c_void>(),
-                    std::mem::size_of::<u32>() as u32,
-                )
-            };
-            if hr_cloak == 0 && cloaked != 0 {
-                continue;
+            if !include_hidden {
+                if unsafe { IsWindowVisible(hwnd) } == 0 || unsafe { IsIconic(hwnd) } != 0 {
+                    continue;
+                }
+                let mut cloaked: u32 = 0;
+                let hr_cloak = unsafe {
+                    DwmGetWindowAttribute(
+                        hwnd,
+                        DWMWA_CLOAKED as u32,
+                        (&mut cloaked as *mut u32).cast::<c_void>(),
+                        std::mem::size_of::<u32>() as u32,
+                    )
+                };
+                if hr_cloak == 0 && cloaked != 0 {
+                    continue;
+                }
             }
             let mut rc = RECT {
                 left: 0,
@@ -5040,14 +6010,174 @@ mod win_impl {
         }
     }
 
+    #[repr(C)]
+    struct AppBarData {
+        cb_size: u32,
+        hwnd: HWND,
+        callback_message: u32,
+        edge: u32,
+        rc: RECT,
+        lparam: LPARAM,
+    }
+
+    const ABM_GETTASKBARPOS: u32 = 0x0000_0005;
+
+    fn query_appbar_taskbar_rect() -> Option<(i32, i32, i32, i32)> {
+        unsafe {
+            type ShAppBarMessageFn = unsafe extern "system" fn(u32, *mut AppBarData) -> usize;
+            let module = LoadLibraryA(b"shell32.dll\0".as_ptr());
+            if module.is_null() {
+                return None;
+            }
+            let proc_fn = GetProcAddress(module, b"SHAppBarMessage\0".as_ptr())?;
+            let sh_appbar: ShAppBarMessageFn = std::mem::transmute(proc_fn);
+            let mut abd = AppBarData {
+                cb_size: std::mem::size_of::<AppBarData>() as u32,
+                hwnd: std::ptr::null_mut(),
+                callback_message: 0,
+                edge: 0,
+                rc: RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                lparam: 0,
+            };
+            if sh_appbar(ABM_GETTASKBARPOS, &mut abd) != 0
+                && abd.rc.right > abd.rc.left
+                && abd.rc.bottom > abd.rc.top
+            {
+                Some((abd.rc.left, abd.rc.top, abd.rc.right, abd.rc.bottom))
+            } else {
+                None
+            }
+        }
+    }
+
     pub fn visible_taskbar_rects() -> Vec<(i32, i32, i32, i32)> {
         let mut rects = Vec::new();
-        collect_taskbar_class_rects("Shell_TrayWnd", &mut rects);
-        collect_taskbar_class_rects("Shell_SecondaryTrayWnd", &mut rects);
+        collect_taskbar_class_rects("Shell_TrayWnd", false, &mut rects);
+        collect_taskbar_class_rects("Shell_SecondaryTrayWnd", false, &mut rects);
         rects
     }
 
-    pub fn enum_monitors() -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
+    /// Collect all taskbar rects (including temporarily hidden/cloaked auto-hide taskbars and
+    /// `SHAppBarMessage(ABM_GETTASKBARPOS)`) so dock animations always clip inside `work_rect`
+    /// along any edge that hosts a taskbar.
+    pub fn clip_taskbar_rects() -> Vec<(i32, i32, i32, i32)> {
+        let mut rects = Vec::new();
+        collect_taskbar_class_rects("Shell_TrayWnd", true, &mut rects);
+        collect_taskbar_class_rects("Shell_SecondaryTrayWnd", true, &mut rects);
+        if let Some(rc) = query_appbar_taskbar_rect() {
+            if !rects.contains(&rc) {
+                rects.push(rc);
+            }
+        }
+        rects
+    }
+
+    struct EdgeBarEnumContext {
+        current_pid: u32,
+        rects: Vec<(i32, i32, i32, i32)>,
+    }
+
+    unsafe extern "system" fn enum_edge_bar_windows_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
+        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            return 1;
+        }
+        let ctx = &mut *(lparam as *mut EdgeBarEnumContext);
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 || pid == ctx.current_pid {
+            return 1;
+        }
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if !is_third_party_edge_bar_window_style(ex_style) {
+            return 1;
+        }
+        if (ex_style as u32 & WS_EX_LAYERED) != 0 {
+            let mut alpha: u8 = 255;
+            let mut flags: u32 = 0;
+            if GetLayeredWindowAttributes(hwnd, std::ptr::null_mut(), &mut alpha, &mut flags) != 0
+                && (flags & LWA_ALPHA) != 0
+                && alpha == 0
+            {
+                return 1;
+            }
+        }
+        let mut cloaked: u32 = 0;
+        let hr_cloak = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED as u32,
+            (&mut cloaked as *mut u32).cast::<c_void>(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        if hr_cloak == 0 && cloaked != 0 {
+            return 1;
+        }
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let hr_bounds = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            (&mut rc as *mut RECT).cast::<c_void>(),
+            std::mem::size_of::<RECT>() as u32,
+        );
+        let has_rect = if hr_bounds == 0 && rc.right > rc.left && rc.bottom > rc.top {
+            true
+        } else {
+            GetWindowRect(hwnd, &mut rc) != 0 && rc.right > rc.left && rc.bottom > rc.top
+        };
+        if has_rect {
+            let rect = (rc.left, rc.top, rc.right, rc.bottom);
+            if !ctx.rects.contains(&rect) {
+                ctx.rects.push(rect);
+            }
+        }
+        1
+    }
+
+    pub fn invalidate_third_party_edge_bar_cache() {
+        if let Ok(mut guard) = THIRD_PARTY_EDGE_BAR_CACHE.lock() {
+            *guard = None;
+        }
+    }
+
+    fn visible_third_party_edge_bar_rects(force_refresh: bool) -> Vec<(i32, i32, i32, i32)> {
+        let ttl = std::time::Duration::from_millis(THIRD_PARTY_EDGE_BAR_CACHE_TTL_MS);
+        if !force_refresh {
+            if let Ok(guard) = THIRD_PARTY_EDGE_BAR_CACHE.lock() {
+                if let Some((captured_at, rects)) = guard.as_ref() {
+                    if captured_at.elapsed() < ttl {
+                        return rects.clone();
+                    }
+                }
+            }
+        }
+        let mut ctx = EdgeBarEnumContext {
+            current_pid: unsafe { GetCurrentProcessId() },
+            rects: Vec::new(),
+        };
+        unsafe {
+            let _ = EnumWindows(
+                Some(enum_edge_bar_windows_proc),
+                (&mut ctx as *mut EdgeBarEnumContext) as LPARAM,
+            );
+        }
+        if let Ok(mut guard) = THIRD_PARTY_EDGE_BAR_CACHE.lock() {
+            *guard = Some((std::time::Instant::now(), ctx.rects.clone()));
+        }
+        ctx.rects
+    }
+
+    fn enum_monitors_with_refresh(
+        force_refresh: bool,
+    ) -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
         let mut list: Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> = Vec::new();
         unsafe {
             let _ = EnumDisplayMonitors(
@@ -5058,12 +6188,21 @@ mod win_impl {
             );
         }
         let taskbars = visible_taskbar_rects();
-        if !taskbars.is_empty() {
+        let edge_bars = visible_third_party_edge_bar_rects(force_refresh);
+        if !taskbars.is_empty() || !edge_bars.is_empty() {
             for (mon_rect, work_rect) in &mut list {
-                *work_rect = apply_taskbar_work_insets(*mon_rect, *work_rect, &taskbars);
+                *work_rect = apply_effective_work_insets(*mon_rect, *work_rect, &taskbars, &edge_bars);
             }
         }
         list
+    }
+
+    pub fn enum_monitors() -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
+        enum_monitors_with_refresh(false)
+    }
+
+    pub fn enum_monitors_fresh() -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
+        enum_monitors_with_refresh(true)
     }
 
     pub fn move_window_direct(win: &WebviewWindow, x: i32, y: i32) {
@@ -5171,7 +6310,8 @@ mod win_impl {
                 info.rcWork.bottom,
             );
             let taskbars = visible_taskbar_rects();
-            let work_rect = apply_taskbar_work_insets(mon_rect, raw_work, &taskbars);
+            let edge_bars = visible_third_party_edge_bar_rects(false);
+            let work_rect = apply_effective_work_insets(mon_rect, raw_work, &taskbars, &edge_bars);
             (mon_rect, work_rect)
         }
     }
@@ -5643,18 +6783,30 @@ mod win_impl {
         let _ = win.set_background_color(Some(bg));
     }
     pub fn apply_native_backdrop(_win: &WebviewWindow, _opacity: u8, _theme: &str, _collapsed: bool) {}
+    pub fn apply_native_backdrop_sync(_win: &WebviewWindow, _opacity: u8, _theme: &str, _collapsed: bool) {}
+    pub fn set_window_cloaked_sync(_win: &WebviewWindow, _cloaked: bool) -> bool {
+        false
+    }
+    pub fn set_window_cloaked_if<F>(_win: &WebviewWindow, _cloaked: bool, _should_apply: F) -> bool
+    where
+        F: FnOnce() -> bool + Send + 'static,
+    {
+        false
+    }
     pub fn install_floating_window_hooks(_win: &WebviewWindow) {}
     pub fn force_window_repaint(_win: &WebviewWindow) {}
     pub fn apply_layer_to_window(win: &WebviewWindow, layer: &str) {
         let _ = win.set_always_on_top(layer != "desktop");
     }
     pub fn verify_and_restore_topmost(_win: &WebviewWindow) -> bool { false }
+    pub fn verify_and_restore_window_topmost(_win: &WebviewWindow) -> bool { false }
     pub fn lift_for_quick_capture(_win: &WebviewWindow, _layer: &str) {}
     pub fn lift_for_alert(_win: &WebviewWindow, _layer: &str) -> bool { true }
     #[allow(dead_code)]
     pub fn show_window_no_activate(win: &WebviewWindow) {
         let _ = win.show();
     }
+    pub fn raise_visible_window_no_activate(_win: &WebviewWindow, _always_on_top: bool) {}
     pub fn raise_window_no_activate(win: &WebviewWindow, _always_on_top: bool) {
         let _ = win.show();
     }
@@ -5686,11 +6838,15 @@ mod win_impl {
     }
     pub fn move_window_hwnd_async(_hwnd_raw: isize, _x: i32, _y: i32) {}
     pub fn move_window_hwnd_sync(_hwnd_raw: isize, _x: i32, _y: i32) {}
-    pub fn visible_taskbar_rects() -> Vec<(i32, i32, i32, i32)> {
+    pub fn invalidate_third_party_edge_bar_cache() {}
+    pub fn clip_taskbar_rects() -> Vec<(i32, i32, i32, i32)> {
         Vec::new()
     }
     pub fn enum_monitors() -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
         vec![((0, 0, 1920, 1080), (0, 0, 1920, 1080))]
+    }
+    pub fn enum_monitors_fresh() -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
+        enum_monitors()
     }
     pub fn move_window_direct(_win: &WebviewWindow, _x: i32, _y: i32) {}
     pub fn set_window_rect_direct(_win: &WebviewWindow, _x: i32, _y: i32, _w: i32, _h: i32) {}
@@ -5712,15 +6868,17 @@ mod win_impl {
 }
 
 use win_impl::{
-    apply_layer_to_window, apply_main_window_chrome, apply_native_backdrop, can_snap_outer_edges,
-    capture_previous_foreground, clamp_to_monitor_work_area, enum_monitors, flash_window_taskbar,
-    force_window_repaint, get_cursor_pos, get_window_rect, install_floating_window_hooks,
-    is_point_on_any_monitor, is_primary_mouse_button_down, lift_for_quick_capture,
-    monitor_rect_and_work, monitor_work_rect, move_window_direct, move_window_hwnd_async,
-    move_window_hwnd_sync, raise_window_no_activate, read_system_prefers_dark,
-    release_floating_focus, restore_desktop_layer_after_quick, set_window_rect_direct,
-    set_window_rect_sync, show_window_no_activate, verify_and_restore_topmost,
-    visible_taskbar_rects, window_hwnd_raw,
+    apply_layer_to_window, apply_main_window_chrome, apply_native_backdrop,
+    apply_native_backdrop_sync, can_snap_outer_edges, capture_previous_foreground,
+    clamp_to_monitor_work_area, clip_taskbar_rects, enum_monitors, enum_monitors_fresh,
+    flash_window_taskbar, force_window_repaint, get_cursor_pos, get_window_rect,
+    install_floating_window_hooks, invalidate_third_party_edge_bar_cache, is_point_on_any_monitor,
+    is_primary_mouse_button_down, lift_for_quick_capture, monitor_rect_and_work, monitor_work_rect,
+    move_window_direct, move_window_hwnd_async, move_window_hwnd_sync,
+    raise_visible_window_no_activate, raise_window_no_activate, read_system_prefers_dark,
+    release_floating_focus, restore_desktop_layer_after_quick, set_window_cloaked_if,
+    set_window_cloaked_sync, set_window_rect_direct, set_window_rect_sync, show_window_no_activate,
+    verify_and_restore_topmost, verify_and_restore_window_topmost, window_hwnd_raw,
 };
 
 pub(crate) fn win_get_cursor_pos() -> Option<(i32, i32)> {
@@ -5747,6 +6905,10 @@ pub(crate) fn win_monitor_work_rect(x: i32, y: i32) -> (i32, i32, i32, i32) {
     monitor_work_rect(x, y)
 }
 
+pub(crate) fn win_invalidate_work_area_cache() {
+    invalidate_third_party_edge_bar_cache();
+}
+
 pub(crate) fn win_clamp_to_work_area(x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
     clamp_to_monitor_work_area(x, y, w, h)
 }
@@ -5758,6 +6920,14 @@ pub(crate) fn win_show_no_activate(win: &WebviewWindow) {
 
 pub(crate) fn win_raise_no_activate(win: &WebviewWindow, always_on_top: bool) {
     raise_window_no_activate(win, always_on_top);
+}
+
+pub(crate) fn win_raise_visible_no_activate(win: &WebviewWindow, always_on_top: bool) {
+    raise_visible_window_no_activate(win, always_on_top);
+}
+
+pub(crate) fn win_verify_window_topmost(win: &WebviewWindow) -> bool {
+    verify_and_restore_window_topmost(win)
 }
 
 pub(crate) fn win_flash_taskbar(win: &WebviewWindow, count: u32) {
@@ -6885,17 +8055,18 @@ mod tests {
     }
 
     #[test]
-    fn skips_snap_and_auto_hide_on_edges_occupied_by_windows_taskbar() {
+    fn detects_taskbar_occupied_edges_for_clipped_dock_animations() {
         let mon = (0, 0, 1920, 1080);
-        let single_outer = (true, true, true, true);
+        let single_outer = outer_snap_edges_for_monitor(mon, &[(mon, (0, 0, 1920, 1032))]);
+        assert_eq!(single_outer, (true, true, true, true));
 
-        // Single monitor + bottom taskbar (fixed or auto-hide): left/right/top allowed, bottom blocked.
+        // Single monitor + bottom taskbar (fixed or auto-hide): bottom is detected as taskbar-occupied
+        // so dock snap remains enabled while animations clip strictly inside work_rect.
         let bottom_work = (0, 0, 1920, 1032);
-        let bottom_occupied = taskbar_occupied_edges(mon, bottom_work, &[(0, 1032, 1920, 1080)]);
-        assert_eq!(bottom_occupied, (false, false, false, true));
-        let bottom_allowed = filter_snap_edges(single_outer, bottom_occupied);
-        assert_eq!(bottom_allowed, (true, true, true, false));
-        assert_eq!(detect_snap_edge(500, 540, 364, 480, bottom_work, bottom_allowed, 24), "none");
+        let bottom_tb = [(0, 1032, 1920, 1080)];
+        assert_eq!(taskbar_occupied_edges(mon, bottom_work, &bottom_tb), (false, false, false, true));
+        assert!(should_clip_dock_animation("bottom", mon, bottom_work, &bottom_tb));
+        assert_eq!(detect_snap_edge(500, 540, 364, 480, bottom_work, single_outer, 24), "bottom");
 
         let bottom_autohide_occupied =
             taskbar_occupied_edges(mon, (0, 0, 1920, 1078), &[(0, 1078, 1920, 1126)]);
@@ -6905,7 +8076,7 @@ mod tests {
         assert_eq!(bottom_offscreen_occupied, (false, false, false, true));
 
         // Single monitor + top taskbar (fixed, stale rcWork, auto-hide 2px strip, off-screen auto-hide,
-        // or third-party top AppBar): top blocked, while left, right, AND bottom are snap-enabled.
+        // or third-party top AppBar): top triggers clipped animation while all 4 outer edges snap cleanly.
         for (work, taskbars) in [
             ((0, 48, 1920, 1080), vec![(0, 0, 1920, 48)]),
             (mon, vec![(0, 0, 1920, 48)]),
@@ -6915,64 +8086,43 @@ mod tests {
         ] {
             let occupied = taskbar_occupied_edges(mon, work, &taskbars);
             assert_eq!(occupied, (false, false, true, false));
-            let allowed = filter_snap_edges(single_outer, occupied);
-            assert_eq!(allowed, (true, true, false, true));
-            assert!(!is_dock_edge_allowed("top", allowed));
-            assert!(is_dock_edge_allowed("left", allowed));
-            assert!(is_dock_edge_allowed("right", allowed));
-            assert!(is_dock_edge_allowed("bottom", allowed));
+            assert!(should_clip_dock_animation("top", mon, work, &taskbars));
+            assert!(!should_clip_dock_animation("bottom", mon, work, &taskbars));
+            assert!(is_dock_edge_allowed("top", single_outer));
+            assert!(is_dock_edge_allowed("left", single_outer));
+            assert!(is_dock_edge_allowed("right", single_outer));
+            assert!(is_dock_edge_allowed("bottom", single_outer));
 
-            // Near top taskbar -> no top snap; top corners snap to side; bottom edge snaps to bottom.
-            assert_eq!(detect_snap_edge(600, work.1 + 4, 364, 480, work, allowed, 24), "none");
-            assert_eq!(detect_snap_edge(1552, work.1 - 8, 364, 480, work, allowed, 24), "right");
-            assert_eq!(detect_snap_edge(8, work.1 - 8, 364, 480, work, allowed, 24), "left");
-            assert_eq!(detect_snap_edge(600, 592, 364, 480, work, allowed, 24), "bottom");
+            assert_eq!(detect_snap_edge(600, work.1 + 4, 364, 480, work, single_outer, 24), "top");
+            assert_eq!(detect_snap_edge(600, 592, 364, 480, work, single_outer, 24), "bottom");
         }
 
-        // Single monitor + left taskbar: left blocked, right/top/bottom enabled.
-        let left_occupied = taskbar_occupied_edges(mon, (62, 0, 1920, 1080), &[(0, 0, 62, 1080)]);
-        assert_eq!(left_occupied, (true, false, false, false));
-        let left_allowed = filter_snap_edges(single_outer, left_occupied);
-        assert_eq!(left_allowed, (false, true, true, true));
-        assert_eq!(detect_snap_edge(66, 300, 364, 480, (62, 0, 1920, 1080), left_allowed, 24), "none");
-        assert_eq!(detect_snap_edge(500, 10, 364, 480, (62, 0, 1920, 1080), left_allowed, 24), "top");
-        assert_eq!(detect_snap_edge(500, 592, 364, 480, (62, 0, 1920, 1080), left_allowed, 24), "bottom");
+        // Single monitor + left taskbar / right taskbar detect occupied side for clipping.
+        let left_tb = [(0, 0, 62, 1080)];
+        assert_eq!(taskbar_occupied_edges(mon, (62, 0, 1920, 1080), &left_tb), (true, false, false, false));
+        assert!(should_clip_dock_animation("left", mon, (62, 0, 1920, 1080), &left_tb));
+        assert_eq!(detect_snap_edge(66, 300, 364, 480, (62, 0, 1920, 1080), single_outer, 24), "left");
 
-        // Single monitor + right taskbar: right blocked, left/top/bottom enabled.
-        let right_occupied =
-            taskbar_occupied_edges(mon, (0, 0, 1858, 1080), &[(1858, 0, 1920, 1080)]);
-        assert_eq!(right_occupied, (false, true, false, false));
-        let right_allowed = filter_snap_edges(single_outer, right_occupied);
-        assert_eq!(right_allowed, (true, false, true, true));
-        assert_eq!(detect_snap_edge(1490, 300, 364, 480, (0, 0, 1858, 1080), right_allowed, 24), "none");
-        assert_eq!(detect_snap_edge(500, 592, 364, 480, (0, 0, 1858, 1080), right_allowed, 24), "bottom");
+        let right_tb = [(1858, 0, 1920, 1080)];
+        assert_eq!(taskbar_occupied_edges(mon, (0, 0, 1858, 1080), &right_tb), (false, true, false, false));
+        assert!(should_clip_dock_animation("right", mon, (0, 0, 1858, 1080), &right_tb));
+        assert_eq!(detect_snap_edge(1490, 300, 364, 480, (0, 0, 1858, 1080), single_outer, 24), "right");
 
-        // Dual monitors side-by-side with top taskbar on both:
-        // Left screen gets left + bottom; right screen gets right + bottom.
+        // Dual monitors where top taskbar is only on primary right monitor:
+        // left monitor top stays unclipped while right monitor top clips inside work_rect.
         let left_mon = (-2240, 0, 0, 1400);
         let right_mon = (0, 0, 1920, 1080);
-        let dual_top_tb = [(-2240, 0, 0, 72), (0, 0, 1920, 48)];
-        let left_dual = filter_snap_edges(
-            (true, false, true, true),
-            taskbar_occupied_edges(left_mon, (-2240, 72, 0, 1400), &dual_top_tb),
-        );
-        let right_dual = filter_snap_edges(
-            (false, true, true, true),
-            taskbar_occupied_edges(right_mon, (0, 48, 1920, 1080), &dual_top_tb),
-        );
-        assert_eq!(left_dual, (true, false, false, true));
-        assert_eq!(right_dual, (false, true, false, true));
-
-        // Dual monitors where top taskbar is only on primary right monitor: left monitor top & bottom stay free.
         let primary_top_tb = [(0, 0, 1920, 48)];
         assert_eq!(
             taskbar_occupied_edges(left_mon, left_mon, &primary_top_tb),
             (false, false, false, false)
         );
+        assert!(!should_clip_dock_animation("top", left_mon, left_mon, &primary_top_tb));
         assert_eq!(
             taskbar_occupied_edges(right_mon, (0, 48, 1920, 1080), &primary_top_tb),
             (false, false, true, false)
         );
+        assert!(should_clip_dock_animation("top", right_mon, (0, 48, 1920, 1080), &primary_top_tb));
     }
 
     #[test]
@@ -7036,6 +8186,332 @@ mod tests {
         assert_eq!(
             select_outer_dock_work_rect("top", (400, 0, 764, 480), &stacked),
             Some(upper_mon.1)
+        );
+    }
+
+    #[test]
+    fn outer_snap_edges_allow_taskbar_edges_and_block_mismatched_inner_seams() {
+        let single_mon = (0, 0, 1920, 1080);
+        let single_work = (0, 0, 1920, 1032);
+        let single = [(single_mon, single_work)];
+        let single_outer = outer_snap_edges_for_monitor(single_mon, &single);
+        assert_eq!(single_outer, (true, true, true, true));
+        // Dragging near the bottom taskbar edge snaps cleanly to "bottom" flush against work_bottom.
+        assert_eq!(detect_snap_edge(500, 540, 364, 480, single_work, single_outer, 24), "bottom");
+        assert_eq!(docked_expanded_pos("bottom", 500, 540, 364, 480, single_work), Some((500, 552)));
+
+        // Heterogeneous side-by-side monitors (2240x1400 left + 1920x1080 right):
+        // inner seam is blocked across the entire monitor edge, while all outer edges (incl. bottom taskbar) snap.
+        let left_mon = (-2240, 0, 0, 1400);
+        let right_mon = (0, 0, 1920, 1080);
+        let dual = [
+            (left_mon, (-2240, 0, 0, 1328)),
+            (right_mon, (0, 0, 1920, 1032)),
+        ];
+        assert_eq!(outer_snap_edges_for_monitor(left_mon, &dual), (true, false, true, true));
+        assert_eq!(outer_snap_edges_for_monitor(right_mon, &dual), (false, true, true, true));
+
+        // Stacked dual monitors block the inner horizontal seam while keeping outer top/bottom/sides enabled.
+        let upper_mon = (0, -1080, 1920, 0);
+        let lower_mon = (0, 0, 1920, 1080);
+        let stacked = [(upper_mon, (0, -1080, 1920, -48)), (lower_mon, (0, 0, 1920, 1032))];
+        assert_eq!(outer_snap_edges_for_monitor(upper_mon, &stacked), (true, true, true, false));
+        assert_eq!(outer_snap_edges_for_monitor(lower_mon, &stacked), (true, true, false, true));
+    }
+
+    #[test]
+    fn clipped_dock_animation_never_encroaches_into_taskbar_on_any_edge() {
+        let mon = (0, 0, 1920, 1080);
+
+        // Clip detection triggers for fixed taskbars, auto-hide taskbars, and AppBar work insets,
+        // while staying false for free outer edges without a taskbar.
+        assert!(should_clip_dock_animation("bottom", mon, (0, 0, 1920, 1032), &[(0, 1032, 1920, 1080)]));
+        assert!(!should_clip_dock_animation("left", mon, (0, 0, 1920, 1032), &[(0, 1032, 1920, 1080)]));
+        assert!(!should_clip_dock_animation("right", mon, (0, 0, 1920, 1032), &[(0, 1032, 1920, 1080)]));
+        assert!(!should_clip_dock_animation("top", mon, (0, 0, 1920, 1032), &[(0, 1032, 1920, 1080)]));
+        // Auto-hide bottom taskbar (2px strip or off-screen rect with full rcWork)
+        assert!(should_clip_dock_animation("bottom", mon, mon, &[(0, 1078, 1920, 1126)]));
+        assert!(should_clip_dock_animation("bottom", mon, mon, &[(0, 1080, 1920, 1128)]));
+        // Third-party AppBar that shrinks rcWork without Shell_TrayWnd
+        assert!(should_clip_dock_animation("top", mon, (0, 36, 1920, 1080), &[]));
+        assert!(should_clip_dock_animation("left", mon, (62, 0, 1920, 1080), &[]));
+        assert!(should_clip_dock_animation("right", mon, (0, 0, 1858, 1080), &[]));
+
+        let assert_inside_work_and_disjoint_from_taskbar =
+            |rect: (i32, i32, i32, i32),
+             work: (i32, i32, i32, i32),
+             taskbar: (i32, i32, i32, i32),
+             label: &str| {
+                let (x, y, w, h) = rect;
+                let (wl, wt, wr, wb) = work;
+                let (tl, tt, tr, tb) = taskbar;
+                assert!(w >= 1 && h >= 1, "{label}: degenerate rect {rect:?}");
+                assert!(
+                    x >= wl && y >= wt && x + w <= wr && y + h <= wb,
+                    "{label}: rect {rect:?} escaped work_rect {work:?}"
+                );
+                let overlaps_tb = x < tr && x + w > tl && y < tb && y + h > tt;
+                assert!(
+                    !overlaps_tb,
+                    "{label}: rect {rect:?} encroached into taskbar {taskbar:?}"
+                );
+            };
+
+        let assert_plan_safe = |plan: &[ClippedDockStep],
+                                expected_final: (i32, i32, i32, i32),
+                                expect_final_acrylic: bool,
+                                work: (i32, i32, i32, i32),
+                                taskbar: (i32, i32, i32, i32),
+                                label: &str| {
+            assert!(!plan.is_empty(), "{label}: plan must not be empty");
+            let mut resize_count = 0usize;
+            for (idx, step) in plan.iter().enumerate() {
+                assert_inside_work_and_disjoint_from_taskbar(step.hwnd_rect, work, taskbar, label);
+                if idx > 0 && step.hwnd_rect != plan[idx - 1].hwnd_rect {
+                    resize_count += 1;
+                    assert!(
+                        step.cloaked,
+                        "{label}: HWND resize at step {idx} must run while cloaked to prevent white flash"
+                    );
+                    assert!(
+                        !step.native_acrylic,
+                        "{label}: native acrylic must be disabled during cloaked resize at step {idx}"
+                    );
+                }
+                if matches!(
+                    step.css_phase,
+                    DockAnimCssPhase::Collapsing
+                        | DockAnimCssPhase::FinEnter
+                        | DockAnimCssPhase::FinExit
+                        | DockAnimCssPhase::Expanding
+                ) {
+                    assert!(!step.cloaked, "{label}: active slide step {idx} must be visible");
+                    assert!(
+                        !step.native_acrylic,
+                        "{label}: active GPU CSS slide step {idx} must have native acrylic off"
+                    );
+                }
+            }
+            assert_eq!(resize_count, 1, "{label}: expected exactly one cloaked HWND resize");
+            let last = plan.last().unwrap();
+            assert_eq!(last.hwnd_rect, expected_final, "{label}: wrong final rect");
+            assert!(!last.cloaked, "{label}: must finish uncloaked");
+            assert_eq!(last.css_phase, DockAnimCssPhase::Clear, "{label}: must clear CSS anim phase");
+            assert_eq!(last.native_acrylic, expect_final_acrylic, "{label}: wrong final acrylic state");
+        };
+
+        let cases = [
+            ("bottom", (0, 0, 1920, 1032), (0, 1032, 1920, 1080), (400, 492, 364, 540)),
+            ("top", (0, 48, 1920, 1080), (0, 0, 1920, 48), (400, 48, 364, 540)),
+            ("left", (62, 0, 1920, 1080), (0, 0, 62, 1080), (62, 180, 364, 540)),
+            ("right", (0, 0, 1858, 1080), (1858, 0, 1920, 1080), (1494, 180, 364, 540)),
+        ];
+
+        for (edge, work, taskbar, expanded) in cases {
+            assert!(should_clip_dock_animation(edge, mon, work, &[taskbar]));
+            let (ex, ey, ew, eh) = expanded;
+            let tab_size = dock_tab_size_px(edge, 1.0);
+            let fin =
+                docked_collapsed_rect(edge, (ex, ey, ex + ew, ey + eh), work, tab_size).unwrap();
+
+            // 1. Collapse: fixed expanded HWND slides on GPU -> single cloaked resize -> fin glides in.
+            let collapse_plan = build_clipped_dock_plan(expanded, fin, work, true);
+            assert_plan_safe(&collapse_plan, fin, false, work, taskbar, edge);
+
+            // 2. Expand: fixed fin HWND tucks on GPU -> single cloaked resize -> panel glides in -> acrylic restored.
+            let expand_plan = build_clipped_dock_plan(fin, expanded, work, false);
+            assert_plan_safe(&expand_plan, expanded, true, work, taskbar, edge);
+
+            // 3. Undock from collapsed fin: stays strictly inside work_rect with inward gap.
+            let (ux, uy) = undocked_pos(edge, ex, ey, ew, eh, work, 32).unwrap();
+            let undocked = (ux, uy, ew, eh);
+            let undock_plan = build_clipped_dock_plan(fin, undocked, work, false);
+            assert_plan_safe(&undock_plan, undocked, true, work, taskbar, edge);
+
+            // 4. Oversized or slightly drifted start rect clamps cleanly inside work_rect.
+            let drifted = (ex - 20, ey + 20, ew, eh);
+            let clamped = clamp_rect_inside_work_area(drifted, work);
+            assert_inside_work_and_disjoint_from_taskbar(clamped, work, taskbar, edge);
+        }
+    }
+
+    #[test]
+    fn third_party_edge_bar_style_matches_deskglaze_surface_and_rejects_glass_or_normal_windows() {
+        // DeskGlazeSurface: WS_EX_TOPMOST (0x8) | WS_EX_TOOLWINDOW (0x80) | WS_EX_LAYERED (0x80000) | WS_EX_NOACTIVATE (0x8000000)
+        assert!(is_third_party_edge_bar_window_style(0x0808_0088));
+        // Native Shell_TrayWnd: WS_EX_TOPMOST | WS_EX_TOOLWINDOW
+        assert!(is_third_party_edge_bar_window_style(0x0000_0088));
+        // DeskGlazeGlass click-through backing: includes WS_EX_TRANSPARENT (0x20)
+        assert!(!is_third_party_edge_bar_window_style(0x0828_00A8));
+        // Dayweave floating / pomodoro windows: WS_EX_TOPMOST without WS_EX_TOOLWINDOW
+        assert!(!is_third_party_edge_bar_window_style(0x0004_0118));
+        // Normal application window
+        assert!(!is_third_party_edge_bar_window_style(0x0000_0100));
+    }
+
+    #[test]
+    fn third_party_edge_bar_insets_shrink_work_area_for_full_span_bars_only() {
+        let mon_primary = (0, 0, 1920, 1080);
+        let raw_work_primary = (0, 0, 1920, 1032);
+        let mon_secondary = (-2240, 0, 0, 1400);
+        let raw_work_secondary = (-2240, 0, 0, 1328);
+
+        // Actual live DeskGlaze geometry across 100% + 150% DPI monitors plus unrelated topmost widgets.
+        let edge_bars = [
+            (0, 0, 1920, 30),         // Primary top bar (30px)
+            (-2240, 0, 0, 45),        // Secondary 150% DPI top bar (45px)
+            (445, 937, 1474, 1080),   // Centered bottom dock (53.6% width, 143px height) -> must NOT shrink work_rect
+            (-1437, 1186, -804, 1400),// Secondary centered bottom dock -> must NOT shrink work_rect
+            (1700, 0, 1816, 40),      // Small topmost IME status bar (116x40) -> must NOT shrink work_rect
+            (0, 0, 1, 1),             // 1x1 helper window -> must NOT shrink work_rect
+        ];
+        let native_taskbars = [(0, 1032, 1920, 1080), (-2240, 1328, 0, 1400)];
+
+        let eff_primary = apply_effective_work_insets(
+            mon_primary,
+            raw_work_primary,
+            &native_taskbars,
+            &edge_bars,
+        );
+        assert_eq!(eff_primary, (0, 30, 1920, 1032));
+
+        let eff_secondary = apply_effective_work_insets(
+            mon_secondary,
+            raw_work_secondary,
+            &native_taskbars,
+            &edge_bars,
+        );
+        assert_eq!(eff_secondary, (-2240, 45, 0, 1328));
+
+        // Top-docked collapsed fin at y=0..10 immediately shifts below the DeskGlaze top bar.
+        let target = collapsed_dock_reposition_target(
+            "top",
+            (1522, 0, 1654, 10),
+            eff_primary,
+            (132, 10),
+        );
+        assert_eq!(target, Some((1522, 30, 132, 10)));
+
+        // Clipping activates automatically along the inset top edge so slides never cross y=30.
+        assert!(should_clip_dock_animation(
+            "top",
+            mon_primary,
+            eff_primary,
+            &native_taskbars,
+        ));
+
+        // When DeskGlaze exits (no third-party edge bars), collapsed fin returns cleanly to y=0.
+        let restored_work = apply_effective_work_insets(
+            mon_primary,
+            raw_work_primary,
+            &native_taskbars,
+            &[],
+        );
+        assert_eq!(restored_work, (0, 0, 1920, 1032));
+        assert_eq!(
+            collapsed_dock_reposition_target("top", (1522, 30, 1654, 40), restored_work, (132, 10)),
+            Some((1522, 0, 132, 10))
+        );
+    }
+
+    #[test]
+    fn third_party_edge_bar_insets_support_left_right_bottom_full_span_bars() {
+        let mon = (0, 0, 1920, 1080);
+        assert_eq!(
+            apply_third_party_edge_bar_insets(mon, mon, &[(0, 0, 56, 1080)]),
+            (56, 0, 1920, 1080)
+        );
+        assert_eq!(
+            apply_third_party_edge_bar_insets(mon, mon, &[(1864, 0, 1920, 1080)]),
+            (0, 0, 1864, 1080)
+        );
+        assert_eq!(
+            apply_third_party_edge_bar_insets(mon, mon, &[(0, 1036, 1920, 1080)]),
+            (0, 0, 1920, 1036)
+        );
+    }
+
+    #[test]
+    fn cursor_in_dock_trigger_in_monitor_avoids_bleeding_onto_top_bar_or_taskbar() {
+        let mon = (0, 0, 1920, 1080);
+        let work_with_top_bar = (0, 30, 1920, 1032);
+        let top_fin = (1522, 30, 1654, 40);
+        let h_tab = (132, 10);
+
+        // Hovering inside DeskGlaze's top bar (even at y=29, 1px above work_top) must NOT expand.
+        assert!(!cursor_in_dock_trigger_in_monitor(
+            "top",
+            1580,
+            29,
+            top_fin,
+            mon,
+            work_with_top_bar,
+            h_tab,
+        ));
+        assert!(cursor_in_dock_trigger_in_monitor(
+            "top",
+            1580,
+            30,
+            top_fin,
+            mon,
+            work_with_top_bar,
+            h_tab,
+        ));
+        assert!(cursor_in_dock_trigger_in_monitor(
+            "top",
+            1580,
+            40,
+            top_fin,
+            mon,
+            work_with_top_bar,
+            h_tab,
+        ));
+
+        // Same for bottom-docked fin above a native taskbar at y=1032..1080.
+        let bottom_fin = (800, 1022, 932, 1032);
+        assert!(!cursor_in_dock_trigger_in_monitor(
+            "bottom",
+            860,
+            1032,
+            bottom_fin,
+            mon,
+            work_with_top_bar,
+            h_tab,
+        ));
+        assert!(cursor_in_dock_trigger_in_monitor(
+            "bottom",
+            860,
+            1031,
+            bottom_fin,
+            mon,
+            work_with_top_bar,
+            h_tab,
+        ));
+    }
+
+    #[test]
+    fn work_area_snapshot_changed_and_undocked_clamp_detect_top_bar_transitions() {
+        let before = vec![
+            ((0, 0, 1920, 1080), (0, 0, 1920, 1032)),
+            ((-2240, 0, 0, 1400), (-2240, 0, 0, 1328)),
+        ];
+        let reordered = vec![before[1], before[0]];
+        assert!(!work_area_snapshot_changed(&before, &reordered));
+
+        let with_deskglaze = vec![
+            ((0, 0, 1920, 1080), (0, 30, 1920, 1032)),
+            ((-2240, 0, 0, 1400), (-2240, 45, 0, 1328)),
+        ];
+        assert!(work_area_snapshot_changed(&before, &with_deskglaze));
+
+        // Undocked window overlapping y=0..30 shifts down to y=30; clear window stays untouched.
+        assert_eq!(
+            clamp_undocked_rect_for_work_area((400, 8, 764, 548), (0, 30, 1920, 1032)),
+            Some((400, 30))
+        );
+        assert_eq!(
+            clamp_undocked_rect_for_work_area((400, 60, 764, 600), (0, 30, 1920, 1032)),
+            None
         );
     }
 }

@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { MarkdownManager } from "@tiptap/markdown";
+import StarterKit from "@tiptap/starter-kit";
+import Highlight from "@tiptap/extension-highlight";
+import { TaskItem, TaskList } from "@tiptap/extension-list";
+import { TableKit } from "@tiptap/extension-table";
+import {
+  extractDetailsBlock,
+  MarkdownDetailsExtensions,
+  parseDetailsOpenAttr,
+} from "./markdownDetails.ts";
 import {
   applyMarkdownSnippet,
   continueMarkdownListOnEnter,
@@ -313,4 +323,108 @@ test("filterCodeLanguages ranks prefix matches for ```j, ```js, and ```mer clean
   assert.equal(isMermaidLanguage("mermaid"), true);
   assert.equal(isMermaidLanguage("MMD"), true);
   assert.equal(isMermaidLanguage("js"), false);
+});
+
+test("details markdown parser and serializer handle standard, open, inline, nested, and fenced code blocks", () => {
+  assert.equal(parseDetailsOpenAttr(undefined), false);
+  assert.equal(parseDetailsOpenAttr(" open"), true);
+  assert.equal(parseDetailsOpenAttr(' open=""'), true);
+  assert.equal(parseDetailsOpenAttr(' open="open"'), true);
+  assert.equal(parseDetailsOpenAttr(' open="false"'), false);
+
+  const mm = new MarkdownManager({
+    extensions: [StarterKit, ...MarkdownDetailsExtensions, TaskList, TaskItem, TableKit, Highlight],
+    markedOptions: { gfm: true, breaks: true },
+  });
+
+  const roundtripCases = [
+    [
+      "standard",
+      "<details>\n<summary>点击展开</summary>\n\n正文含 **加粗** 与 `code`。\n\n</details>",
+      "<details>\n<summary>点击展开</summary>\n\n正文含 **加粗** 与 `code`。\n\n</details>",
+    ],
+    [
+      "open-checklist",
+      "<details open>\n<summary>检查清单</summary>\n\n- [ ] 第一项\n- [x] 第二项\n\n</details>",
+      "<details open>\n<summary>检查清单</summary>\n\n- [ ] 第一项\n- [x] 第二项\n\n</details>",
+    ],
+    [
+      "compact-inline",
+      "<details><summary>单行标题</summary>紧凑正文</details>",
+      "<details>\n<summary>单行标题</summary>\n\n紧凑正文\n\n</details>",
+    ],
+    [
+      "fenced-closing-inside",
+      "<details>\n<summary>HTML 代码示例</summary>\n\n```html\n<details>\n<summary>示例</summary>\n</details>\n```\n\n后文说明\n\n</details>",
+      "<details>\n<summary>HTML 代码示例</summary>\n\n```html\n<details>\n<summary>示例</summary>\n</details>\n```\n\n后文说明\n\n</details>",
+    ],
+    [
+      "nested-details",
+      "<details>\n<summary>外层</summary>\n\n外层内容\n\n<details open>\n<summary>内层</summary>\n\n内层内容\n\n</details>\n\n</details>",
+      "<details>\n<summary>外层</summary>\n\n外层内容\n\n<details open>\n<summary>内层</summary>\n\n内层内容\n\n</details>\n\n</details>",
+    ],
+    [
+      "empty-body",
+      "<details>\n<summary>仅标题</summary>\n\n</details>",
+      "<details>\n<summary>仅标题</summary>\n\n</details>",
+    ],
+  ];
+
+  for (const [label, input, expected] of roundtripCases) {
+    const parsed = mm.parse(input);
+    assert.equal(parsed.content?.[0]?.type, "details", `${label} should parse as details node`);
+    const out1 = mm.serialize(parsed);
+    assert.equal(out1, expected, `${label} serialized output mismatch`);
+    const out2 = mm.serialize(mm.parse(out1));
+    assert.equal(out2, out1, `${label} should be idempotent across roundtrips`);
+  }
+
+  // Fenced code blocks containing <details> at top level must remain code blocks
+  const codeDoc = mm.parse("```html\n<details>\n<summary>代码</summary>\n</details>\n```");
+  assert.equal(codeDoc.content?.[0]?.type, "codeBlock");
+
+  // Unclosed <details> must fail closed instead of swallowing the rest of the document
+  assert.equal(extractDetailsBlock("<details>\n<summary>未闭合</summary>\n正文"), null);
+});
+
+test("markdown note helpers support <details>/<summary> blocks, previews, stats, snippets, and paste detection", () => {
+  const md = [
+    "<details open>",
+    "<summary>发布前核对</summary>",
+    "",
+    "- [x] 运行单测",
+    "- [ ] 检查构建",
+    "",
+    "</details>",
+  ].join("\n");
+
+  const blocks = parseMarkdownBlocks(md);
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].type, "details");
+  if (blocks[0].type === "details") {
+    assert.equal(blocks[0].open, true);
+    assert.equal(blocks[0].blocks[0]?.type, "checklist");
+  }
+
+  assert.equal(getNoteDisplayTitle({ title: "", content: md }), "发布前核对");
+  assert.equal(getNoteExcerpt(md), "发布前核对 运行单测 检查构建");
+  assert.equal(formatTaskNotePreview("<details><summary>背景</summary>详情说明</details>"), "背景 详情说明");
+  assert.equal(formatTaskNotePreview("保留行内代码 `<details>` 标签"), "保留行内代码 <details> 标签");
+
+  const stats = getNoteContentStats(md);
+  assert.equal(stats.tasksTotal, 2);
+  assert.equal(stats.tasksDone, 1);
+  // HTML wrapper tag names must not inflate character counts
+  assert.equal(stats.chars, "发布前核对运行单测检查构建".length);
+
+  const snippet = applyMarkdownSnippet("开头", 2, 2, "details");
+  assert.equal(snippet.value, "开头\n<details>\n<summary>折叠标题</summary>\n\n详细内容\n\n</details>");
+  assert.equal(snippet.value.slice(snippet.selectionStart, snippet.selectionEnd), "折叠标题");
+
+  assert.equal(looksLikeMarkdownPaste("<details>\n<summary>标题</summary>\n内容\n</details>"), true);
+  assert.equal(hasRichHtmlFormatting("<details><summary>标题</summary><p>内容</p></details>"), true);
+  assert.equal(
+    shouldTreatPasteAsMarkdown("<details>\n<summary>标题</summary>\n内容\n</details>", ""),
+    true,
+  );
 });

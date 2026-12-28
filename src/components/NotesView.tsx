@@ -74,6 +74,7 @@ const SOURCE_SNIPPET_BUTTONS: { kind: MarkdownSnippetKind; label: string; title:
   { kind: "ul", label: "列表", title: "无序列表" },
   { kind: "quote", label: "引用", title: "引用块" },
   { kind: "code", label: "代码", title: "代码块" },
+  { kind: "details", label: "折叠", title: "折叠块 (<details>)" },
   { kind: "table", label: "表格", title: "Markdown 表格" },
   { kind: "link", label: "链接", title: "插入链接 (Ctrl+K)" },
   { kind: "hr", label: "分割线", title: "水平分割线" },

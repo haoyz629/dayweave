@@ -732,6 +732,7 @@ pub fn decide_toggle_window_action(is_visible: bool) -> ToggleWindowAction {
 }
 
 pub fn open_window(app: &AppHandle, expand_if_mini: bool) -> Result<PomodoroWindowStateDto, String> {
+    floating_window::win_invalidate_work_area_cache();
     clear_interaction_state(app);
     if expand_if_mini && read_mini(app) {
         let _ = write_setting(app, KEY_MINI, "false");
@@ -1156,6 +1157,43 @@ pub fn sync_sidebar_avoidance(app: &AppHandle) {
     sync_sidebar_avoidance_internal(app, true);
 }
 
+/// Immediately realign an existing Pomodoro window (docked or undocked) when the effective desktop
+/// work area shifts (e.g., when a third-party desktop bar like DeskGlaze starts or exits).
+pub fn sync_work_area_change(app: &AppHandle) {
+    let Some(rt) = app.try_state::<PomodoroWindowRuntime>() else {
+        return;
+    };
+    if rt.drag_active.load(Ordering::SeqCst)
+        || rt.resize_session.lock().ok().is_some_and(|g| g.is_some())
+    {
+        return;
+    }
+    let Some(win) = app.get_webview_window(POMODORO_LABEL) else {
+        return;
+    };
+    sync_sidebar_avoidance_internal(app, false);
+    if win.is_visible().unwrap_or(false) {
+        let (always_on_top, _) = read_prefs(app);
+        if always_on_top {
+            floating_window::win_raise_visible_no_activate(&win, true);
+        }
+    }
+}
+
+/// Re-assert `HWND_TOPMOST` if a visible always-on-top Pomodoro window lost its topmost bit.
+pub fn verify_topmost_if_needed(app: &AppHandle) {
+    let Some(win) = app.get_webview_window(POMODORO_LABEL) else {
+        return;
+    };
+    if !win.is_visible().unwrap_or(false) {
+        return;
+    }
+    let (always_on_top, _) = read_prefs(app);
+    if always_on_top {
+        floating_window::win_verify_window_topmost(&win);
+    }
+}
+
 /// Sync the collapsed docked window's native size and state when timer status toggles between
 /// paused/idle (10px edge fin) and active countdown (compact side tab or slim top bar).
 pub fn sync_dock_collapsed_surface(app: &AppHandle) {
@@ -1226,24 +1264,31 @@ fn sync_sidebar_avoidance_internal(app: &AppHandle, animate: bool) {
     );
 
     let prev_dodging = rt.dodging.swap(dodging, Ordering::SeqCst);
+    let visible = win.is_visible().unwrap_or(false);
     let moved = win
         .outer_position()
         .ok()
         .is_none_or(|p| (p.x - eff_x).abs() > 1 || (p.y - eff_y).abs() > 1);
-    if dock.is_some() && (!animate || win.outer_size().is_ok_and(|s| {
-        (s.width as i32, s.height as i32) != (w_phys, h_phys)
-    })) {
+    let resized = win.outer_size().is_ok_and(|s| {
+        (s.width as i32 - w_phys).abs() > 1 || (s.height as i32 - h_phys).abs() > 1
+    });
+    if dock.is_some() && ((!animate && (moved || resized)) || resized) {
         // Change the native hit area and position together on the window UI thread so
         // transparent WebView2 surfaces never desync or freeze across threads.
         rt.anim_gen.fetch_add(1, Ordering::SeqCst);
         let _ = floating_window::win_set_rect_sync(&win, eff_x, eff_y, w_phys, h_phys);
-        floating_window::win_force_repaint(&win);
+        if visible {
+            floating_window::win_force_repaint(&win);
+        }
     } else if moved {
-        if animate && win.is_visible().unwrap_or(false) {
+        if animate && visible {
             animate_window_to(app, &win, eff_x, eff_y);
         } else {
             rt.anim_gen.fetch_add(1, Ordering::SeqCst);
-            let _ = win.set_position(PhysicalPosition::new(eff_x, eff_y));
+            let _ = floating_window::win_set_rect_sync(&win, eff_x, eff_y, w_phys, h_phys);
+            if visible {
+                floating_window::win_force_repaint(&win);
+            }
         }
     }
     if prev_dodging != dodging {
@@ -1747,5 +1792,32 @@ mod tests {
             compute_edge_resize_rect(ResizeEdge::S, 400, 100, 240, 86, 0, 60, 1.0, work);
         assert_eq!(h_tall, 136);
         assert!(w_tall >= min_mini_window_width_for_height(136.0) as i32);
+    }
+
+    #[test]
+    fn top_docked_and_undocked_pomodoro_realign_below_third_party_top_bar_and_restore() {
+        let dock = DockPosition {
+            edge: DockEdge::Top,
+            x: 0,
+            y: 0,
+            center_x: 892,
+            center_y: 0,
+        };
+        let normal_work = (0, 0, 1920, 1032);
+        let deskglaze_work = (0, 30, 1920, 1032);
+
+        // Collapsed top fin (108x10) moves from y=0 to y=30 when DeskGlaze top bar appears,
+        // and returns cleanly to y=0 once DeskGlaze exits.
+        assert_eq!(dock.origin(108, 10, normal_work), (838, 0));
+        assert_eq!(dock.origin(108, 10, deskglaze_work), (838, 30));
+        assert_eq!(dock.origin(108, 10, normal_work), (838, 0));
+
+        // Undocked Pomodoro overlapping y=0..30 shifts below y=30 and restores when work_rect reverts.
+        let (x_with_bar, y_with_bar, _) =
+            compute_avoidance_pos(860, 8, 292, 86, deskglaze_work, None, true, 12);
+        assert_eq!((x_with_bar, y_with_bar), (860, 30));
+        let (x_restored, y_restored, _) =
+            compute_avoidance_pos(860, 8, 292, 86, normal_work, None, true, 12);
+        assert_eq!((x_restored, y_restored), (860, 8));
     }
 }

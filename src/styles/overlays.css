@@ -151,19 +151,127 @@
   align-items: flex-start;
   gap: 10px;
 }
-.dw-insp-title-input {
+.dw-insp-title-wrap {
+  position: relative;
   flex: 1;
+  min-width: 0;
+}
+.dw-insp-title-field-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+.dw-insp-title-mirror,
+.dw-insp-title-input {
+  font-family: inherit;
   font-size: 15px;
   font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: normal;
+  padding: 0 0 4px;
+  margin: 0;
+  border: none;
+  border-bottom: 1px solid transparent;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  box-sizing: border-box;
+}
+.dw-insp-title-mirror {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: auto;
+  visibility: hidden;
+  pointer-events: none;
+  overflow: hidden;
+}
+.dw-insp-title-input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  display: block;
+  background: transparent;
+  color: var(--w-text);
+  outline: none;
+  resize: none;
+  overflow-x: hidden;
+  overflow-y: hidden;
+}
+.dw-insp-title-input::placeholder {
+  color: var(--w-text-3);
+  font-weight: 500;
+}
+.dw-insp-title-input:focus {
+  border-bottom-color: var(--w-accent);
+}
+.dw-insp-title-input:disabled {
+  color: var(--w-text-2);
+  opacity: 1;
+  cursor: default;
+}
+.dw-insp-title-collapsed {
+  flex: 1;
+  min-width: 0;
+  display: block;
+  text-align: left;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: normal;
+  padding: 0 0 4px;
+  margin: 0;
   border: none;
   border-bottom: 1px solid transparent;
   background: transparent;
   color: var(--w-text);
-  padding: 0 0 4px;
-  outline: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: border-color var(--w-dur-fast) var(--w-ease);
 }
-.dw-insp-title-input:focus {
-  border-bottom-color: var(--w-accent);
+.dw-insp-title-collapsed:hover {
+  border-bottom-color: var(--w-border-strong);
+}
+.dw-insp-title-collapsed.is-locked {
+  color: var(--w-text-2);
+}
+.dw-insp-title-toggle {
+  width: 24px;
+  height: 24px;
+  margin-top: -1px;
+  padding: 0;
+  border-radius: var(--w-radius-sm);
+  border: 1px solid var(--w-border);
+  background: var(--w-panel);
+  color: var(--w-text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background var(--w-dur-fast) var(--w-ease),
+    border-color var(--w-dur-fast) var(--w-ease),
+    color var(--w-dur-fast) var(--w-ease);
+}
+.dw-insp-title-toggle:hover {
+  background: var(--w-hover);
+  border-color: var(--w-border-strong);
+  color: var(--w-text);
+}
+.dw-insp-title-toggle-chev {
+  flex-shrink: 0;
+  transform: rotate(180deg);
+  transition: transform var(--w-dur-fast) var(--w-ease);
+}
+.dw-insp-title-toggle.is-collapsed .dw-insp-title-toggle-chev {
+  transform: rotate(0deg);
 }
 
 .dw-field-label {

@@ -42,6 +42,7 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-accent-glass: var(--w-accent-ink);
   --fl-hairline: var(--w-divider-soft);
   --fl-surface-tint: color-mix(in oklab, var(--w-canvas) calc(var(--fl-alpha) * 100%), transparent);
+  --fl-anim-surface: color-mix(in oklab, var(--w-canvas) calc(min(88%, var(--fl-alpha) * 100% + 24%)), transparent);
   --fl-surface-border: var(--w-card-border);
   --fl-surface-shadow: var(--w-rim-top);
   --fl-surface-radius: var(--w-radius-md);
@@ -2987,12 +2988,93 @@ html.dw-floating-doc .dw-tooltip-sub {
   border-bottom-width: 0;
 }
 
+/* Work-area-clipped dock slide: keep the HWND stationary inside work_rect and glide the panel /
+   sculpted edge fin purely on the GPU compositor with zero rapid HWND resizing or white flashes. */
+html[data-dock-anim-edge="left"] {
+  --fl-slide-tx: -100%;
+  --fl-slide-ty: 0%;
+}
+html[data-dock-anim-edge="right"] {
+  --fl-slide-tx: 100%;
+  --fl-slide-ty: 0%;
+}
+html[data-dock-anim-edge="top"] {
+  --fl-slide-tx: 0%;
+  --fl-slide-ty: -100%;
+}
+html[data-dock-anim-edge="bottom"] {
+  --fl-slide-tx: 0%;
+  --fl-slide-ty: 100%;
+}
+html[data-dock-anim] .dw-fl-root {
+  overflow: hidden;
+}
+html[data-dock-anim="collapse-prep"] .dw-fl-surface {
+  background: var(--fl-anim-surface);
+  transform: translate3d(0, 0, 0);
+  transition: none;
+  will-change: transform;
+}
+html[data-dock-anim="collapsing"] .dw-fl-surface {
+  background: var(--fl-anim-surface);
+  transform: translate3d(var(--fl-slide-tx, 0%), var(--fl-slide-ty, 0%), 0);
+  transition: transform var(--fl-dock-anim-dur, 160ms) var(--w-ease);
+  will-change: transform;
+  pointer-events: none;
+}
+html[data-dock-anim="fin-enter-prep"] .dw-fl-surface {
+  background: transparent;
+  border-color: transparent;
+  border-width: 0;
+  border-radius: 0;
+  box-shadow: none;
+  transition: none;
+}
+html[data-dock-anim="fin-enter-prep"] .dw-fl-surface > :not(.dw-fl-dock-handle) {
+  opacity: 0;
+  pointer-events: none;
+  transition: none;
+}
+html[data-dock-anim="fin-enter-prep"] .dw-fl-root .dw-fl-dock-handle .dw-fl-dock-fin {
+  transform: translate3d(var(--fl-slide-tx, 0%), var(--fl-slide-ty, 0%), 0);
+  transition: none;
+  will-change: transform;
+}
+html[data-dock-anim="fin-enter"] .dw-fl-root .dw-fl-dock-handle .dw-fl-dock-fin {
+  transform: translate3d(0, 0, 0);
+  transition: transform var(--fl-dock-anim-dur, 64ms) var(--w-ease);
+  will-change: transform;
+}
+html[data-dock-anim="fin-exit"] .dw-fl-root .dw-fl-dock-handle .dw-fl-dock-fin {
+  transform: translate3d(var(--fl-slide-tx, 0%), var(--fl-slide-ty, 0%), 0);
+  transition: transform var(--fl-dock-anim-dur, 64ms) var(--w-ease);
+  will-change: transform;
+  pointer-events: none;
+}
+html[data-dock-anim="expand-prep"] .dw-fl-surface {
+  background: var(--fl-anim-surface);
+  transform: translate3d(var(--fl-slide-tx, 0%), var(--fl-slide-ty, 0%), 0);
+  transition: none;
+  will-change: transform;
+  pointer-events: none;
+}
+html[data-dock-anim="expand-prep"] .dw-fl-surface > :not(.dw-fl-dock-handle):not(.dw-fl-snap-guide) {
+  transition: none;
+}
+html[data-dock-anim="expanding"] .dw-fl-surface {
+  background: var(--fl-anim-surface);
+  transform: translate3d(0, 0, 0);
+  transition: transform var(--fl-dock-anim-dur, 160ms) var(--w-ease);
+  will-change: transform;
+}
+
 .dw-fl-surface > :not(.dw-fl-dock-handle):not(.dw-fl-snap-guide) {
   transition: opacity 130ms var(--w-ease);
 }
 .dw-fl-root[data-dock-collapsed="true"] .dw-fl-surface > :not(.dw-fl-dock-handle) {
   opacity: 0;
   pointer-events: none;
+  transition: none;
 }
 
 /* Soft Fluent accent guide strip while dragging within edge snap threshold */
@@ -3035,6 +3117,7 @@ html.dw-floating-doc .dw-tooltip-sub {
   border-radius: 0;
   box-shadow: none;
   overflow: visible;
+  transition: none;
 }
 
 .dw-fl-dock-handle {
@@ -3184,16 +3267,16 @@ html.dw-floating-doc .dw-tooltip-sub {
 }
 
 @media (hover: hover) {
-  .dw-fl-dock-handle.is-edge-right:hover .dw-fl-dock-fin {
+  html:not([data-dock-anim]) .dw-fl-dock-handle.is-edge-right:hover .dw-fl-dock-fin {
     transform: translate3d(-1px, 0, 0);
   }
-  .dw-fl-dock-handle.is-edge-left:hover .dw-fl-dock-fin {
+  html:not([data-dock-anim]) .dw-fl-dock-handle.is-edge-left:hover .dw-fl-dock-fin {
     transform: translate3d(1px, 0, 0);
   }
-  .dw-fl-dock-handle.is-edge-top:hover .dw-fl-dock-fin {
+  html:not([data-dock-anim]) .dw-fl-dock-handle.is-edge-top:hover .dw-fl-dock-fin {
     transform: translate3d(0, 1px, 0);
   }
-  .dw-fl-dock-handle.is-edge-bottom:hover .dw-fl-dock-fin {
+  html:not([data-dock-anim]) .dw-fl-dock-handle.is-edge-bottom:hover .dw-fl-dock-fin {
     transform: translate3d(0, -1px, 0);
   }
   .dw-fl-dock-handle:hover .dw-fl-dock-fill {
@@ -3239,6 +3322,8 @@ html.dw-floating-doc .dw-tooltip-sub {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html[data-dock-anim] .dw-fl-surface,
+  html[data-dock-anim] .dw-fl-root .dw-fl-dock-handle .dw-fl-dock-fin,
   .dw-fl-dock-fin,
   .dw-fl-dock-fill,
   .dw-fl-dock-rim,
@@ -3262,6 +3347,7 @@ html.dw-floating-doc .dw-tooltip-sub {
    Dark Mode — Semantic Token Calibration (Synced Across All 3 Themes)
    ========================================================================= */
 .dw-fl-root[data-theme="dark"] {
+  --fl-anim-surface: color-mix(in oklab, var(--w-canvas) calc(min(92%, var(--fl-alpha) * 100% + 42%)), transparent);
   --fl-tools-idle-opacity: 0.48;
   --fl-ink-primary: var(--w-text);
   --fl-ink-secondary: var(--w-text-2);

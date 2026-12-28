@@ -2070,7 +2070,7 @@ export function SettingsView({
                         <div>
                           <div className="dw-settings-row-title">边缘吸附与自动收起</div>
                           <div className="dw-settings-row-sub">
-                            拖至无任务栏的屏幕外边缘（左 / 右 / 顶 / 底）自动吸附；置顶悬浮与贴靠桌面均支持自动收起为紧凑边缘标签，仅悬停或点击标签时平滑展开
+                            拖至屏幕外边缘（左 / 右 / 顶 / 底，含任务栏贴边）自动吸附；置顶悬浮与贴靠桌面均支持自动收起为紧凑边缘标签，收起动画严格裁剪在工作区内，仅悬停或点击标签时平滑展开
                           </div>
                         </div>
                         <button

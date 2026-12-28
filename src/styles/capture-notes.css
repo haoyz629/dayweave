@@ -826,31 +826,44 @@
   gap: 12px;
 }
 .dw-notes-view .dw-rt-prosemirror {
-  font-size: 15px;
-  line-height: 1.9;
+  font-size: 14.5px;
+  line-height: 1.78;
   padding-left: 0;
   padding-right: 0;
 }
+.dw-notes-view .dw-rt-prosemirror h1 {
+  font-size: 23px;
+  line-height: 1.35;
+  margin: 24px 0 10px;
+}
 .dw-notes-view .dw-rt-prosemirror h2 {
-  font-size: 18px;
-  line-height: 1.6;
+  font-size: 18.5px;
+  line-height: 1.45;
   padding: 0;
   border: 0;
-  margin: 24px 0 6px;
+  margin: 22px 0 8px;
+}
+.dw-notes-view .dw-rt-prosemirror h3 {
+  font-size: 15.5px;
+  line-height: 1.48;
+  margin: 18px 0 6px;
 }
 .dw-notes-view .dw-rt-prosemirror p {
-  margin: 0 0 12px;
+  margin: 0 0 10px;
 }
 .dw-notes-view .dw-rt-prosemirror blockquote {
-  background: var(--wash);
-  border-left: 3px solid var(--w-accent);
-  padding: 9px 16px;
-  margin: 15px 0;
+  background: color-mix(in srgb, var(--w-subtle) 38%, transparent);
+  border-left: 3px solid color-mix(in srgb, var(--w-border-strong) 72%, var(--w-accent) 28%);
+  padding: 6px 15px;
+  margin: 12px 0;
+}
+[data-theme="dark"] .dw-notes-view .dw-rt-prosemirror blockquote {
+  background: oklch(98% 0 0 / 0.032);
 }
 .dw-notes-view .dw-rt-prosemirror ul[data-type="taskList"] li {
   align-items: flex-start;
-  gap: 10px;
-  margin: 5px 0;
+  gap: 9px;
+  margin: 4px 0;
 }
 .dw-notes-view .dw-rt-prosemirror ul[data-type="taskList"] li > div > p {
   margin: 0;
@@ -858,7 +871,7 @@
 .dw-notes-view .dw-rt-prosemirror ul[data-type="taskList"] li > label {
   margin: 0;
   padding: 0;
-  height: 28px;
+  height: 25px;
   display: flex;
   align-items: center;
 }

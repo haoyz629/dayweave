@@ -7,6 +7,7 @@ import {
   indentMarkdownLines,
   parseMarkdownBlocks,
   toggleMarkdownChecklistLine,
+  type MarkdownBlock,
   type MarkdownInlineToken,
   type MarkdownSnippetKind,
 } from "../utils/markdownNote";
@@ -152,89 +153,106 @@ export function MarkdownNotePreview({
     );
   }
 
+  const renderBlocks = (list: MarkdownBlock[], keyPrefix = "") =>
+    list.map((block, idx) => {
+      const key = `${keyPrefix}${idx}`;
+      if (block.type === "heading") {
+        if (block.level === 1) return <h1 key={key}>{renderTokens(block.tokens)}</h1>;
+        if (block.level === 2) return <h2 key={key}>{renderTokens(block.tokens)}</h2>;
+        return <h3 key={key}>{renderTokens(block.tokens)}</h3>;
+      }
+      if (block.type === "paragraph") {
+        return <p key={key}>{renderTokens(block.tokens)}</p>;
+      }
+      if (block.type === "blockquote") {
+        return <blockquote key={key}>{renderTokens(block.tokens)}</blockquote>;
+      }
+      if (block.type === "ul") {
+        return (
+          <ul key={key}>
+            {block.items.map((item, j) => (
+              <li key={j}>{renderTokens(item)}</li>
+            ))}
+          </ul>
+        );
+      }
+      if (block.type === "ol") {
+        return (
+          <ol key={key}>
+            {block.items.map((item, j) => (
+              <li key={j}>{renderTokens(item)}</li>
+            ))}
+          </ol>
+        );
+      }
+      if (block.type === "checklist") {
+        return (
+          <ul key={key} className="dw-md-checklist">
+            {block.items.map((item) => (
+              <li key={item.lineIndex} className={`dw-md-check-item${item.done ? " is-done" : ""}`}>
+                <input
+                  type="checkbox"
+                  checked={item.done}
+                  disabled={readOnly || !onChange}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={() => {
+                    if (!readOnly && onChange) {
+                      onChange(toggleMarkdownChecklistLine(value, item.lineIndex));
+                    }
+                  }}
+                />
+                <span>{renderTokens(item.tokens)}</span>
+              </li>
+            ))}
+          </ul>
+        );
+      }
+      if (block.type === "details") {
+        return (
+          <details key={key} className="dw-md-details" open={block.open}>
+            <summary
+              className="dw-md-details-summary"
+              onDoubleClick={(e) => e.stopPropagation()}
+            >
+              {renderTokens(block.summary)}
+            </summary>
+            <div className="dw-md-details-content">{renderBlocks(block.blocks, `${key}-`)}</div>
+          </details>
+        );
+      }
+      return (
+        <div key={key} className="dw-md-code-block">
+          <div className="dw-md-code-head">
+            <span>{block.lang}</span>
+            <button
+              type="button"
+              className={`dw-md-code-copy${copiedIndex === idx && !keyPrefix ? " is-copied" : ""}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleCopyCode(idx, block.code);
+              }}
+            >
+              {copiedIndex === idx && !keyPrefix ? "已复制" : "复制"}
+            </button>
+          </div>
+          <pre>
+            <code>{block.code}</code>
+          </pre>
+        </div>
+      );
+    });
+
   return (
     <div
       className={`dw-md-render ${className}`}
       onDoubleClick={(e) => {
         if (readOnly) return;
         const target = e.target as HTMLElement;
-        if (target.closest("a, button, input")) return;
+        if (target.closest("a, button, input, summary")) return;
         onRequestEdit?.();
       }}
     >
-      {blocks.map((block, idx) => {
-        if (block.type === "heading") {
-          if (block.level === 1) return <h1 key={idx}>{renderTokens(block.tokens)}</h1>;
-          if (block.level === 2) return <h2 key={idx}>{renderTokens(block.tokens)}</h2>;
-          return <h3 key={idx}>{renderTokens(block.tokens)}</h3>;
-        }
-        if (block.type === "paragraph") {
-          return <p key={idx}>{renderTokens(block.tokens)}</p>;
-        }
-        if (block.type === "blockquote") {
-          return <blockquote key={idx}>{renderTokens(block.tokens)}</blockquote>;
-        }
-        if (block.type === "ul") {
-          return (
-            <ul key={idx}>
-              {block.items.map((item, j) => (
-                <li key={j}>{renderTokens(item)}</li>
-              ))}
-            </ul>
-          );
-        }
-        if (block.type === "ol") {
-          return (
-            <ol key={idx}>
-              {block.items.map((item, j) => (
-                <li key={j}>{renderTokens(item)}</li>
-              ))}
-            </ol>
-          );
-        }
-        if (block.type === "checklist") {
-          return (
-            <ul key={idx} className="dw-md-checklist">
-              {block.items.map((item) => (
-                <li key={item.lineIndex} className={`dw-md-check-item${item.done ? " is-done" : ""}`}>
-                  <input
-                    type="checkbox"
-                    checked={item.done}
-                    disabled={readOnly || !onChange}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={() => {
-                      if (!readOnly && onChange) {
-                        onChange(toggleMarkdownChecklistLine(value, item.lineIndex));
-                      }
-                    }}
-                  />
-                  <span>{renderTokens(item.tokens)}</span>
-                </li>
-              ))}
-            </ul>
-          );
-        }
-        return (
-          <div key={idx} className="dw-md-code-block">
-            <div className="dw-md-code-head">
-              <span>{block.lang}</span>
-              <button
-                type="button"
-                className={`dw-md-code-copy${copiedIndex === idx ? " is-copied" : ""}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void handleCopyCode(idx, block.code);
-                }}
-              >
-                {copiedIndex === idx ? "已复制" : "复制"}
-              </button>
-            </div>
-            <pre>
-              <code>{block.code}</code>
-            </pre>
-          </div>
-        );
-      })}
+      {renderBlocks(blocks)}
     </div>
   );
 }
@@ -265,6 +283,7 @@ const MODAL_SOURCE_SNIPPETS: { kind: MarkdownSnippetKind; label: string; title: 
   { kind: "ul", label: "列表", title: "无序列表" },
   { kind: "quote", label: "引用", title: "引用块" },
   { kind: "code", label: "代码", title: "代码块" },
+  { kind: "details", label: "折叠", title: "折叠块 (<details>)" },
   { kind: "table", label: "表格", title: "表格" },
   { kind: "link", label: "链接", title: "链接 (Ctrl+K)" },
 ];

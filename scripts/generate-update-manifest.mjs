@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -171,6 +171,15 @@ export function buildReleaseDownloadUrl(version, filename, releaseBase = DEFAULT
   return `${base}/v${ver}/${filename}`;
 }
 
+export function installerFilename(version, platformKey) {
+  switch (platformKey) {
+    case "windows-x86_64": return `dayweave_${version}_x64-setup.exe`;
+    case "darwin-aarch64": return `Dayweave_${version}_aarch64.app.tar.gz`;
+    case "darwin-x86_64": return `Dayweave_${version}_x64.app.tar.gz`;
+    default: throw new Error(`不支持的更新平台：${platformKey}`);
+  }
+}
+
 export function validateInstallerUrl(rawUrl, version, platformKey) {
   const spec = PLATFORM_SPECS.find((item) => item.key === platformKey);
   if (!spec) {
@@ -198,11 +207,9 @@ export function validateInstallerUrl(rawUrl, version, platformKey) {
       `平台 ${platformKey} 的下载地址不符合客户端安全校验规则（需为 https://github.com${expectedPrefix}<文件名>）：${rawUrl}`,
     );
   }
-  const filename = parsed.pathname.slice(expectedPrefix.length);
-  if (!filename || filename.includes("/") || !filename.endsWith(spec.ext)) {
-    throw new Error(
-      `平台 ${platformKey} 的安装包文件名必须以 ${spec.ext} 结尾且不含子路径：${rawUrl}`,
-    );
+  const expected = installerFilename(ver, platformKey);
+  if (rawUrl !== buildReleaseDownloadUrl(ver, expected)) {
+    throw new Error(`平台 ${platformKey} 的安装包必须为 ${expected}：${rawUrl}`);
   }
 }
 
@@ -270,6 +277,9 @@ export function buildUpdateManifest({
     });
 
     const filename = path.basename(item.filePath);
+    if (filename !== installerFilename(ver, spec.key)) {
+      throw new Error(`平台 ${spec.key} 与本地文件名不匹配：${filename}`);
+    }
     const url = item.url ?? buildReleaseDownloadUrl(ver, filename, releaseBase);
     validateInstallerUrl(url, ver, spec.key);
 
@@ -318,6 +328,38 @@ export function loadDefaultProjectUpdateConfig(rootDir = ROOT) {
   };
 }
 
+export function verifyReleaseDirectory(directory, config = loadDefaultProjectUpdateConfig()) {
+  const { version, pubkey } = config;
+  const files = new Set(["latest.json"]);
+  for (const { key, os } of PLATFORM_SPECS) {
+    const filename = installerFilename(version, key);
+    files.add(filename);
+    if (os === "macos") files.add(filename.replace(".app.tar.gz", ".dmg"));
+  }
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (!files.delete(entry.name) || !entry.isFile() || !statSync(path.join(directory, entry.name)).size) {
+      throw new Error(`发布目录含额外、空或非常规文件：${entry.name}`);
+    }
+  }
+  if (files.size) throw new Error(`发布目录缺少：${[...files].join(", ")}`);
+  const manifest = JSON.parse(readFileSync(path.join(directory, "latest.json"), "utf8"));
+  if (manifest.version !== version || Object.keys(manifest.platforms ?? {}).length !== PLATFORM_SPECS.length) {
+    throw new Error("发布清单必须与源码版本一致，且仅包含 Windows x64 和两种 macOS 架构");
+  }
+  for (const { key } of PLATFORM_SPECS) {
+    const entry = manifest.platforms[key];
+    if (!entry?.signature) throw new Error(`缺少平台或签名：${key}`);
+    validateInstallerUrl(entry.url, version, key);
+    verifyMinisignSignature({
+      pubkey,
+      signature: entry.signature,
+      expectedVersion: version,
+      payloadBytes: readFileSync(path.join(directory, installerFilename(version, key))),
+    });
+  }
+  return version;
+}
+
 export function resolveLocalMacUpdaterArtifacts(version, rootDir = ROOT) {
   const ver = normalizeVersion(version);
   const candidates = {
@@ -347,6 +389,9 @@ export function resolveLocalMacUpdaterArtifacts(version, rootDir = ROOT) {
     if (existsSync(filePath)) {
       found[platformKey] = { filePath, sigPath: `${filePath}.sig` };
     }
+  }
+  if (Object.keys(found).length !== 2) {
+    throw new Error("--auto-mac 需要当前版本的 Apple Silicon 和 Intel 两个更新包，单架构请显式指定文件");
   }
   return found;
 }
@@ -425,7 +470,7 @@ function parseCliArgs(argv) {
 function printHelp() {
   console.log(`用法：node scripts/generate-update-manifest.mjs [选项]
 
-生成并完整验签跨平台 Tauri 更新清单（latest.json），支持全新生成或合并进已有清单。
+生成跨平台 Tauri 更新清单（latest.json）。本地更新包逐个验签，--base 仅核对签名元数据。发布前运行 npm run update:verify。
 
 选项：
   --version <版本>         版本号（默认读取 src-tauri/tauri.conf.json）
@@ -477,11 +522,6 @@ function runCli() {
   const artifacts = { ...opts.artifacts };
   if (opts.autoMac) {
     const discovered = resolveLocalMacUpdaterArtifacts(version, ROOT);
-    if (Object.keys(discovered).length === 0) {
-      throw new Error(
-        `未在 src-tauri/target/*/release/bundle/macos 下找到 v${version} 的 .app.tar.gz 产物，请先执行签名打包`,
-      );
-    }
     for (const [key, item] of Object.entries(discovered)) {
       if (!artifacts[key]) {
         artifacts[key] = item;
@@ -489,6 +529,7 @@ function runCli() {
     }
   }
 
+  if (opts.base) console.error("基础清单仅核对签名元数据，上传前请对最终目录运行 npm run update:verify。");
   const baseManifest = opts.base
     ? JSON.parse(readFileSync(path.resolve(opts.base), "utf8"))
     : null;
@@ -511,7 +552,7 @@ function runCli() {
     mkdirSync(path.dirname(outPath), { recursive: true });
     writeFileSync(outPath, json, "utf8");
     const platforms = Object.keys(manifest.platforms).join(", ");
-    console.log(`✅ 已生成并通过验签：${outPath}（v${manifest.version}，平台：${platforms}）`);
+    console.log(`已生成更新清单：${outPath}（v${manifest.version}，平台：${platforms}）`);
   } else {
     process.stdout.write(json);
   }

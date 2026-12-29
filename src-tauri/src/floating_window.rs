@@ -6,10 +6,44 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
+    AppHandle, Emitter, LogicalSize, Manager, WebviewUrl, WebviewWindow,
 };
 
 use crate::AppState;
+
+// Docking and dragging need one continuous desktop. AppKit and CoreGraphics
+// share points, while Windows APIs use physical desktop pixels. Convert Tauri
+// geometry at this boundary only, including the two auxiliary windows.
+#[cfg(target_os = "macos")]
+pub(crate) use tauri::{LogicalPosition as DesktopPosition, LogicalSize as DesktopSize};
+#[cfg(not(target_os = "macos"))]
+pub(crate) use tauri::{PhysicalPosition as DesktopPosition, PhysicalSize as DesktopSize};
+
+pub(crate) trait DesktopGeometry {
+    fn desktop_position(&self) -> tauri::Result<DesktopPosition<i32>>;
+    fn desktop_size(&self) -> tauri::Result<DesktopSize<u32>>;
+    fn desktop_scale(&self) -> f64;
+}
+
+impl DesktopGeometry for WebviewWindow {
+    fn desktop_position(&self) -> tauri::Result<DesktopPosition<i32>> {
+        let pos = self.outer_position()?;
+        #[cfg(target_os = "macos")]
+        let pos = pos.to_logical(self.scale_factor()?);
+        Ok(pos)
+    }
+
+    fn desktop_size(&self) -> tauri::Result<DesktopSize<u32>> {
+        let size = self.outer_size()?;
+        #[cfg(target_os = "macos")]
+        let size = size.to_logical(self.scale_factor()?);
+        Ok(size)
+    }
+
+    fn desktop_scale(&self) -> f64 {
+        if cfg!(target_os = "macos") { 1.0 } else { self.scale_factor().unwrap_or(1.0) }
+    }
+}
 
 pub const FLOATING_LABEL: &str = "floating";
 pub const DEFAULT_SHORTCUT: &str = "Ctrl+Alt+D";
@@ -43,6 +77,7 @@ pub const KEY_SHARED_BOARD_HEIGHT: &str = "ui.floating.shared_board_height";
 pub const KEY_SHARED_BOARD_WIDTH: &str = "ui.floating.shared_board_width";
 
 const COMPACT_WIDTH: f64 = 364.0;
+const NOTES_WING_WIDTH: f64 = 340.0;
 const SHARED_DEFAULT_COMPACT_HEIGHT: f64 = 540.0;
 const SHARED_DEFAULT_BOARD_HEIGHT: f64 = 540.0;
 const SHARED_MAX_HEIGHT: f64 = 900.0;
@@ -99,6 +134,8 @@ pub struct FloatingStateDto {
     pub edge_snap: bool,
     pub docked_edge: String,
     pub dock_collapsed: bool,
+    pub notes_open: bool,
+    pub notes_side: String,
     pub shortcut: String,
     pub launch_on_start: bool,
 }
@@ -109,6 +146,8 @@ pub struct MainFocusRequest {
     pub date: Option<String>,
     pub task_id: Option<String>,
     pub calendar_view: Option<String>,
+    pub module: Option<String>,
+    pub note_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -193,6 +232,11 @@ pub struct FloatingRuntime {
     hotkey_manager: Mutex<Option<win_impl::HotkeyController>>,
     window_create_lock: Mutex<()>,
     capsule_quick_open: AtomicBool,
+    notes_wing_open: AtomicBool,
+    notes_wing_side: AtomicU8, // 0 = left, 1 = right
+    notes_anim_gen: AtomicU64,
+    notes_animating: AtomicBool,
+    notes_cloaked: AtomicBool,
     pos_save_gen: AtomicU64,
     drag_session: Mutex<Option<DragSession>>,
     resize_session: Mutex<Option<ResizeSession>>,
@@ -227,6 +271,11 @@ impl FloatingRuntime {
             hotkey_manager: Mutex::new(None),
             window_create_lock: Mutex::new(()),
             capsule_quick_open: AtomicBool::new(false),
+            notes_wing_open: AtomicBool::new(false),
+            notes_wing_side: AtomicU8::new(0),
+            notes_anim_gen: AtomicU64::new(0),
+            notes_animating: AtomicBool::new(false),
+            notes_cloaked: AtomicBool::new(false),
             pos_save_gen: AtomicU64::new(0),
             drag_session: Mutex::new(None),
             resize_session: Mutex::new(None),
@@ -1104,7 +1153,7 @@ fn monitor_scale_factor_at(win: &WebviewWindow, x: i32, y: i32) -> f64 {
             return scale;
         }
     }
-    win.scale_factor().unwrap_or(1.0).max(0.5)
+    win.desktop_scale().max(0.5)
 }
 
 fn clamp_origin_in_work_rect(
@@ -1182,6 +1231,7 @@ fn active_expanded_dock_edge(app: &AppHandle) -> Option<&'static str> {
     let rt = app.try_state::<FloatingRuntime>()?;
     if rt.dock_collapsed.load(Ordering::SeqCst)
         || rt.dock_animating.load(Ordering::SeqCst)
+        || rt.notes_animating.load(Ordering::SeqCst)
         || rt.drag_active.load(Ordering::SeqCst)
         || rt.resize_active.load(Ordering::SeqCst)
     {
@@ -1420,12 +1470,37 @@ fn clear_dock_anim_css(app: &AppHandle) {
 fn ensure_floating_uncloaked(app: &AppHandle) {
     let was_cloaked = app
         .try_state::<FloatingRuntime>()
-        .is_some_and(|rt| rt.dock_cloaked.swap(false, Ordering::SeqCst));
-    if was_cloaked {
-        if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+        .is_some_and(|rt| {
+            let dock = rt.dock_cloaked.swap(false, Ordering::SeqCst);
+            let notes = rt.notes_cloaked.swap(false, Ordering::SeqCst);
+            dock || notes
+        });
+    if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+        if was_cloaked {
             set_window_cloaked_sync(&win, false);
+            flush_compositor_sync();
         }
+        hide_notes_freeze_bridge_sync(&win);
     }
+}
+
+fn cancel_notes_animation(app: &AppHandle) -> u64 {
+    let next_gen = if let Some(rt) = app.try_state::<FloatingRuntime>() {
+        let next = rt.notes_anim_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        rt.notes_animating.store(false, Ordering::SeqCst);
+        let was_cloaked = rt.notes_cloaked.swap(false, Ordering::SeqCst);
+        if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+            if was_cloaked {
+                set_window_cloaked_sync(&win, false);
+                flush_compositor_sync();
+            }
+            hide_notes_freeze_bridge_sync(&win);
+        }
+        next
+    } else {
+        0
+    };
+    next_gen
 }
 
 fn cloak_floating_for_anim_gen(app: &AppHandle, win: &WebviewWindow, my_gen: u64) -> bool {
@@ -1497,6 +1572,7 @@ fn clear_floating_clip_if_gen(app: &AppHandle, expected_gen: u64) {
 }
 
 fn cancel_dock_animation_keep_clip(app: &AppHandle) -> u64 {
+    let _ = cancel_notes_animation(app);
     let next_gen = if let Some(rt) = app.try_state::<FloatingRuntime>() {
         let next = rt.dock_anim_gen.fetch_add(1, Ordering::SeqCst) + 1;
         rt.dock_animating.store(false, Ordering::SeqCst);
@@ -2421,6 +2497,46 @@ fn read_saved_width_for_view(app: &AppHandle, view: &str) -> f64 {
     default_w
 }
 
+pub fn is_compact_notes_host_view(view: &str) -> bool {
+    matches!(normalize_view(view), "today" | "week-compact" | "month-compact")
+}
+
+pub fn resolve_notes_wing_side(anchor: ViewHorizontalAnchor) -> &'static str {
+    match anchor {
+        ViewHorizontalAnchor::Left => "right",
+        ViewHorizontalAnchor::Right => "left",
+    }
+}
+
+pub fn notes_wing_width_for_view(view: &str, notes_open: bool) -> f64 {
+    if notes_open && is_compact_notes_host_view(view) {
+        COMPACT_WIDTH + NOTES_WING_WIDTH
+    } else {
+        COMPACT_WIDTH
+    }
+}
+
+/// Only when the window's left origin shifts during a compact <-> notes-wing resize (e.g., right-anchored
+/// left-expanding wing or clamped work-area origin) does WebView2's top-left DirectComposition surface
+/// temporarily misalign during `SetWindowPos`, requiring a 1-frame native freeze bridge.
+pub fn should_bridge_notes_wing_resize(cur_x: i32, target_x: i32) -> bool {
+    cur_x != target_x
+}
+
+/// Exact physical screen rect of the stationary compact schedule pane to snapshot while swapping
+/// between `364px` and `704px` HWND bounds.
+pub fn compute_notes_wing_bridge_rect(
+    open: bool,
+    cur_rect: (i32, i32, i32, i32),
+    target_rect: (i32, i32, i32, i32),
+) -> (i32, i32, i32, i32) {
+    if open {
+        cur_rect
+    } else {
+        target_rect
+    }
+}
+
 /// Logical window dimensions (flush with native Win11 DWMWCP_ROUND Acrylic frame)
 pub fn logical_size_for_view(app: &AppHandle, view: &str, panel_open: bool) -> (f64, f64) {
     let view = normalize_view(view);
@@ -2430,10 +2546,13 @@ pub fn logical_size_for_view(app: &AppHandle, view: &str, panel_open: bool) -> (
     if let Some(size) = fixed_view_size(view, panel_open) {
         return size;
     }
+    let notes_open = app
+        .try_state::<FloatingRuntime>()
+        .is_some_and(|rt| rt.notes_wing_open.load(Ordering::SeqCst));
     let width = if is_wide_board_view(view) {
         read_saved_width_for_view(app, view)
     } else {
-        COMPACT_WIDTH
+        notes_wing_width_for_view(view, notes_open)
     };
     (width, read_saved_height(app, view))
 }
@@ -2528,6 +2647,23 @@ pub fn read_state(app: &AppHandle) -> FloatingStateDto {
         false
     };
 
+    let notes_open = is_compact_notes_host_view(&view)
+        && app
+            .try_state::<FloatingRuntime>()
+            .is_some_and(|rt| rt.notes_wing_open.load(Ordering::Relaxed));
+    let notes_side = if edge_snap && docked_edge == "left" {
+        "right".to_string()
+    } else if edge_snap && docked_edge == "right" {
+        "left".to_string()
+    } else if app
+        .try_state::<FloatingRuntime>()
+        .is_some_and(|rt| rt.notes_wing_side.load(Ordering::Relaxed) == 1)
+    {
+        "right".to_string()
+    } else {
+        "left".to_string()
+    };
+
     FloatingStateDto {
         visible,
         view,
@@ -2540,6 +2676,8 @@ pub fn read_state(app: &AppHandle) -> FloatingStateDto {
         edge_snap,
         docked_edge,
         dock_collapsed,
+        notes_open,
+        notes_side,
         shortcut: resolve_saved_shortcut(saved_shortcut),
         launch_on_start,
     }
@@ -2634,8 +2772,8 @@ fn monitor_for_window_dock(
     docked_edge: &str,
 ) -> Option<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
     let rect = get_window_rect(win).or_else(|| {
-        let pos = win.outer_position().ok()?;
-        let size = win.outer_size().ok()?;
+        let pos = win.desktop_position().ok()?;
+        let size = win.desktop_size().ok()?;
         Some((pos.x, pos.y, pos.x + size.width as i32, pos.y + size.height as i32))
     })?;
     #[cfg(any(windows, target_os = "macos"))]
@@ -3209,7 +3347,7 @@ fn animate_window_pos_to(
 
     let start_pos = get_window_rect(win)
         .map(|(l, t, _, _)| (l, t))
-        .or_else(|| win.outer_position().ok().map(|p| (p.x, p.y)));
+        .or_else(|| win.desktop_position().ok().map(|p| (p.x, p.y)));
     let Some((start_x, start_y)) = start_pos else {
         move_window_direct(win, target_x, target_y);
         if !next_collapsed {
@@ -3298,8 +3436,8 @@ fn animate_dock_transition(
     };
     let (target_x, target_y, target_w, target_h) = target_rect;
     let cur_rect = get_window_rect(win).or_else(|| {
-        let p = win.outer_position().ok()?;
-        let s = win.outer_size().ok()?;
+        let p = win.desktop_position().ok()?;
+        let s = win.desktop_size().ok()?;
         Some((p.x, p.y, p.x + s.width as i32, p.y + s.height as i32))
     });
     let Some((start_x, start_y, start_r, start_b)) = cur_rect else {
@@ -3701,8 +3839,8 @@ fn trigger_dock_collapse(app: &AppHandle, collapse: bool, duration_ms: u64) {
         resize_preserving_anchor(app, &win, &state.view, false);
     }
     let Some(cur_rect) = get_window_rect(&win).or_else(|| {
-        let p = win.outer_position().ok()?;
-        let s = win.outer_size().ok()?;
+        let p = win.desktop_position().ok()?;
+        let s = win.desktop_size().ok()?;
         Some((p.x, p.y, p.x + s.width as i32, p.y + s.height as i32))
     }) else {
         return;
@@ -3828,7 +3966,8 @@ fn dock_watch_tick(
     let work_cy = work_rect.1 + (work_rect.3 - work_rect.1) / 2;
     let scale = monitor_scale_factor_at(&win, work_cx, work_cy);
     let tab_size = dock_tab_size_for_view_px(&state.docked_edge, &state.view, scale);
-    let animating = rt.dock_animating.load(Ordering::Relaxed);
+    let animating = rt.dock_animating.load(Ordering::Relaxed)
+        || rt.notes_animating.load(Ordering::Relaxed);
     let collapsed = rt.dock_collapsed.load(Ordering::Relaxed);
 
     if !animating {
@@ -3917,7 +4056,7 @@ fn dock_watch_tick(
     let input = DockWatchInput {
         animating,
         collapsed,
-        held: rt.dock_hold.load(Ordering::Relaxed),
+        held: rt.dock_hold.load(Ordering::Relaxed) || rt.notes_animating.load(Ordering::Relaxed),
         in_grace: now < rt.dock_grace_until_ms.load(Ordering::Relaxed),
         in_safe_zone: cursor_in_expanded_safe_zone(cx, cy, win_rect, safe_pad),
         in_trigger,
@@ -4167,7 +4306,10 @@ pub fn set_visible(app: &AppHandle, visible: bool) -> Result<FloatingStateDto, S
         let _ = win.hide();
         // Restore the pre-clamp position before a tray or hotkey wake reuses it.
         let view = read_state(app).view;
-        if app.state::<FloatingRuntime>().close_panel(&view) {
+        let runtime = app.state::<FloatingRuntime>();
+        let closed_panel = runtime.close_panel(&view);
+        let closed_notes = runtime.notes_wing_open.swap(false, Ordering::SeqCst);
+        if closed_panel || closed_notes {
             resize_preserving_anchor(app, &win, &view, false);
         }
     }
@@ -4197,9 +4339,16 @@ pub fn set_view(app: &AppHandle, view: &str) -> Result<FloatingStateDto, String>
     write_setting(app, KEY_VIEW, normalized)?;
     sync_active_view(app, normalized);
     let runtime = app.state::<FloatingRuntime>();
+    let was_notes_animating = runtime.notes_animating.load(Ordering::SeqCst);
     let closed_panel = prev.view != normalized && runtime.close_panel(&prev.view);
+    if !is_compact_notes_host_view(normalized) {
+        runtime.notes_wing_open.store(false, Ordering::SeqCst);
+    }
     if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
         resize_preserving_anchor(app, &win, normalized, runtime.panel_open(normalized));
+        if was_notes_animating && !runtime.dock_collapsed.load(Ordering::SeqCst) {
+            sync_floating_native_backdrop(app, &win);
+        }
         if closed_panel && prev.layer == "desktop" {
             restore_desktop_layer_after_quick(&win);
         }
@@ -4212,6 +4361,270 @@ pub fn set_view(app: &AppHandle, view: &str) -> Result<FloatingStateDto, String>
 
 pub fn set_capsule_quick_open(app: &AppHandle, open: bool, menu: bool) -> Result<(), String> {
     set_temporary_panel_open(app, "capsule", open, menu)
+}
+
+fn compute_notes_wing_target_rect(
+    app: &AppHandle,
+    win: &WebviewWindow,
+    state: &FloatingStateDto,
+    next_open: bool,
+) -> Option<((i32, i32, i32, i32), (i32, i32, i32, i32), f64, ViewResizeAnchor)> {
+    let (cur_x, cur_y, cur_w, cur_h) = get_window_rect(win)
+        .map(|(l, t, r, b)| (l, t, (r - l).max(1), (b - t).max(1)))
+        .or_else(|| {
+            let pos = win.desktop_position().ok()?;
+            let size = win.desktop_size().ok()?;
+            Some((pos.x, pos.y, size.width as i32, size.height as i32))
+        })?;
+    let work_rect = monitor_work_rect_for_window(win, &state.docked_edge)?;
+    let work_cx = work_rect.0 + (work_rect.2 - work_rect.0) / 2;
+    let work_cy = work_rect.1 + (work_rect.3 - work_rect.1) / 2;
+    let scale = monitor_scale_factor_at(win, work_cx, work_cy);
+    let effective_edge = if state.edge_snap {
+        state.docked_edge.as_str()
+    } else {
+        "none"
+    };
+    let next_w_log = notes_wing_width_for_view(&state.view, next_open);
+    let next_h_log = read_saved_height(app, &state.view);
+    let (next_w_phys, next_h_phys) = fit_floating_size_to_work_rect(
+        next_w_log,
+        next_h_log,
+        scale,
+        work_rect,
+        effective_edge,
+    );
+    let runtime = app.state::<FloatingRuntime>();
+    let prev_anchor = runtime.view_anchor.lock().ok().and_then(|g| *g);
+    let anchor = resolve_view_anchor(
+        prev_anchor,
+        (cur_x, cur_y, cur_w, cur_h),
+        work_rect,
+        state.edge_snap,
+        &state.docked_edge,
+    );
+    let (target_x, target_y) = compute_view_resize_pos(
+        anchor,
+        next_w_phys,
+        next_h_phys,
+        work_rect,
+        state.edge_snap,
+        &state.docked_edge,
+    );
+    Some((
+        (cur_x, cur_y, cur_w, cur_h),
+        (target_x, target_y, next_w_phys, next_h_phys),
+        scale,
+        anchor,
+    ))
+}
+
+fn spawn_notes_bridge_watchdog(app: &AppHandle, my_gen: u64) {
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(450));
+        let Some(rt) = app_clone.try_state::<FloatingRuntime>() else {
+            return;
+        };
+        if rt.notes_anim_gen.load(Ordering::SeqCst) != my_gen {
+            return;
+        }
+        let was_cloaked = rt.notes_cloaked.swap(false, Ordering::SeqCst);
+        let was_animating = rt.notes_animating.swap(false, Ordering::SeqCst);
+        if let Some(win) = app_clone.get_webview_window(FLOATING_LABEL) {
+            if was_cloaked {
+                set_window_cloaked_sync(&win, false);
+                flush_compositor_sync();
+            }
+            hide_notes_freeze_bridge_sync(&win);
+            if was_animating && !rt.dock_collapsed.load(Ordering::SeqCst) {
+                sync_floating_native_backdrop_sync(&app_clone, &win, false);
+            }
+        }
+    });
+}
+
+pub fn set_notes_open(app: &AppHandle, open: bool) -> Result<FloatingStateDto, String> {
+    let _ = cancel_notes_animation(app);
+    let state = read_state(app);
+    if open && (!is_compact_notes_host_view(&state.view) || !state.visible || state.dock_collapsed) {
+        return Ok(state);
+    }
+    let runtime = app.state::<FloatingRuntime>();
+    if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+        if open {
+            if let Some((_, _, _, anchor)) = compute_notes_wing_target_rect(app, &win, &state, true) {
+                let side_code = if resolve_notes_wing_side(anchor.horizontal) == "right" {
+                    1
+                } else {
+                    0
+                };
+                runtime.notes_wing_side.store(side_code, Ordering::SeqCst);
+            }
+        }
+        let changed = runtime.notes_wing_open.swap(open, Ordering::SeqCst) != open;
+        if changed {
+            resize_preserving_anchor(app, &win, &state.view, runtime.panel_open(&state.view));
+        }
+        if !runtime.dock_collapsed.load(Ordering::SeqCst) {
+            sync_floating_native_backdrop_sync(app, &win, false);
+        }
+    } else {
+        runtime.notes_wing_open.store(open, Ordering::SeqCst);
+    }
+    let next = read_state(app);
+    emit_floating_state(app);
+    crate::pomodoro_window::sync_sidebar_avoidance(app);
+    Ok(next)
+}
+
+/// Phase-synchronized native choreography for silky GPU left/right Notes Wing expand & collapse:
+/// - `prep` (`open=true`): disables native Acrylic (frontend already painted `--fl-anim-surface`),
+///   snapshots the stationary schedule pane if `x` shifts, cloaks, expands HWND `364 -> 704`, returns `notesOpen=true`.
+/// - `reveal` (`open=true`): uncloaks live `704px` HWND behind the freeze bridge, flushes DWM, destroys bridge.
+/// - `prep` (`open=false`): disables native Acrylic while keeping HWND `704px` so GPU slide-in reveals real desktop.
+/// - `shrink` (`open=false`): after GPU slide-in finishes, snapshots schedule pane if `x` shifts, cloaks,
+///   shrinks HWND `704 -> 364`, returns `notesOpen=false`.
+/// - `finish`: uncloaks & destroys bridge if active, re-enables native Acrylic, emits final state.
+pub fn animate_notes_wing(app: &AppHandle, phase: &str, open: bool) -> Result<FloatingStateDto, String> {
+    let state = read_state(app);
+    if open && phase == "prep" && (!is_compact_notes_host_view(&state.view) || !state.visible || state.dock_collapsed) {
+        return Ok(state);
+    }
+    let Some(win) = app.get_webview_window(FLOATING_LABEL) else {
+        return set_notes_open(app, open);
+    };
+    let runtime = app.state::<FloatingRuntime>();
+
+    match phase {
+        "prep" => {
+            cancel_dock_animation(app);
+            let my_gen = runtime.notes_anim_gen.fetch_add(1, Ordering::SeqCst) + 1;
+            runtime.notes_animating.store(true, Ordering::SeqCst);
+            if state.layer == "top" {
+                verify_and_restore_topmost(&win);
+            }
+            // Frontend already committed `--fl-anim-surface`, so disabling native Acrylic causes zero flash.
+            sync_floating_native_backdrop_sync(app, &win, true);
+            flush_compositor_sync();
+
+            if open {
+                if let Some((cur_rect, target_rect, scale, anchor)) =
+                    compute_notes_wing_target_rect(app, &win, &state, true)
+                {
+                    let side_code = if resolve_notes_wing_side(anchor.horizontal) == "right" {
+                        1
+                    } else {
+                        0
+                    };
+                    runtime.notes_wing_side.store(side_code, Ordering::SeqCst);
+                    if let Ok(mut guard) = runtime.view_anchor.lock() {
+                        *guard = Some(anchor);
+                    }
+                    if should_bridge_notes_wing_resize(cur_rect.0, target_rect.0) {
+                        let (bx, by, bw, bh) =
+                            compute_notes_wing_bridge_rect(true, cur_rect, target_rect);
+                        if show_notes_freeze_bridge_sync(&win, bx, by, bw, bh) {
+                            if set_window_cloaked_sync(&win, true) {
+                                runtime.notes_cloaked.store(true, Ordering::SeqCst);
+                                spawn_notes_bridge_watchdog(app, my_gen);
+                            } else {
+                                hide_notes_freeze_bridge_sync(&win);
+                            }
+                        }
+                    }
+                    runtime.notes_wing_open.store(true, Ordering::SeqCst);
+                    let (tx, ty, tw, th) = target_rect;
+                    apply_window_bounds(
+                        &win,
+                        tx,
+                        ty,
+                        tw,
+                        th,
+                        tw as f64 / scale,
+                        th as f64 / scale,
+                    );
+                    remember_expanded_rect(app, (tx, ty, tx + tw, ty + th));
+                    save_window_position(app, tx, ty);
+                    if state.edge_snap && normalize_docked_edge(&state.docked_edge) != "none" {
+                        set_dock_grace(app, 900);
+                    }
+                } else {
+                    runtime.notes_wing_open.store(true, Ordering::SeqCst);
+                    resize_preserving_anchor(app, &win, &state.view, runtime.panel_open(&state.view));
+                }
+            }
+            Ok(read_state(app))
+        }
+        "reveal" => {
+            let was_cloaked = runtime.notes_cloaked.swap(false, Ordering::SeqCst);
+            if was_cloaked {
+                set_window_cloaked_sync(&win, false);
+                flush_compositor_sync();
+            }
+            hide_notes_freeze_bridge_sync(&win);
+            Ok(read_state(app))
+        }
+        "shrink" => {
+            let my_gen = runtime.notes_anim_gen.load(Ordering::SeqCst);
+            if let Some((cur_rect, target_rect, scale, anchor)) =
+                compute_notes_wing_target_rect(app, &win, &state, false)
+            {
+                if let Ok(mut guard) = runtime.view_anchor.lock() {
+                    *guard = Some(anchor);
+                }
+                if should_bridge_notes_wing_resize(cur_rect.0, target_rect.0) {
+                    let (bx, by, bw, bh) =
+                        compute_notes_wing_bridge_rect(false, cur_rect, target_rect);
+                    if show_notes_freeze_bridge_sync(&win, bx, by, bw, bh) {
+                        if set_window_cloaked_sync(&win, true) {
+                            runtime.notes_cloaked.store(true, Ordering::SeqCst);
+                            spawn_notes_bridge_watchdog(app, my_gen);
+                        } else {
+                            hide_notes_freeze_bridge_sync(&win);
+                        }
+                    }
+                }
+                runtime.notes_wing_open.store(false, Ordering::SeqCst);
+                let (tx, ty, tw, th) = target_rect;
+                apply_window_bounds(
+                    &win,
+                    tx,
+                    ty,
+                    tw,
+                    th,
+                    tw as f64 / scale,
+                    th as f64 / scale,
+                );
+                remember_expanded_rect(app, (tx, ty, tx + tw, ty + th));
+                save_window_position(app, tx, ty);
+                if state.edge_snap && normalize_docked_edge(&state.docked_edge) != "none" {
+                    set_dock_grace(app, 900);
+                }
+            } else {
+                runtime.notes_wing_open.store(false, Ordering::SeqCst);
+                resize_preserving_anchor(app, &win, &state.view, runtime.panel_open(&state.view));
+            }
+            Ok(read_state(app))
+        }
+        "finish" => {
+            let was_cloaked = runtime.notes_cloaked.swap(false, Ordering::SeqCst);
+            if was_cloaked {
+                set_window_cloaked_sync(&win, false);
+                flush_compositor_sync();
+            }
+            hide_notes_freeze_bridge_sync(&win);
+            runtime.notes_animating.store(false, Ordering::SeqCst);
+            if !runtime.dock_collapsed.load(Ordering::SeqCst) {
+                sync_floating_native_backdrop_sync(app, &win, false);
+            }
+            let next = read_state(app);
+            emit_floating_state(app);
+            crate::pomodoro_window::sync_sidebar_avoidance(app);
+            Ok(next)
+        }
+        _ => set_notes_open(app, open),
+    }
 }
 
 fn set_temporary_panel_open(app: &AppHandle, view: &str, open: bool, menu: bool) -> Result<(), String> {
@@ -4278,8 +4691,8 @@ pub fn set_edge_snap(app: &AppHandle, enabled: bool) -> Result<FloatingStateDto,
                 let state = read_state(app);
                 if let (Some(cur_rect), Some((mon_rect, work_rect))) = (
                     get_window_rect(&win).or_else(|| {
-                        let p = win.outer_position().ok()?;
-                        let s = win.outer_size().ok()?;
+                        let p = win.desktop_position().ok()?;
+                        let s = win.desktop_size().ok()?;
                         Some((p.x, p.y, p.x + s.width as i32, p.y + s.height as i32))
                     }),
                     monitor_for_window_dock(&win, &prev_edge),
@@ -4377,8 +4790,8 @@ pub fn undock(app: &AppHandle) -> Result<FloatingStateDto, String> {
                 .is_some_and(|rt| rt.dock_collapsed.load(Ordering::Relaxed));
             if let (Some(cur_rect), Some((mon_rect, work_rect))) = (
                 get_window_rect(&win).or_else(|| {
-                    let p = win.outer_position().ok()?;
-                    let s = win.outer_size().ok()?;
+                    let p = win.desktop_position().ok()?;
+                    let s = win.desktop_size().ok()?;
                     Some((p.x, p.y, p.x + s.width as i32, p.y + s.height as i32))
                 }),
                 monitor_for_window_dock(&win, normalized),
@@ -4621,9 +5034,16 @@ pub fn open_main_with_focus(
     date: Option<String>,
     task_id: Option<String>,
     calendar_view: Option<String>,
+    module: Option<String>,
+    note_id: Option<String>,
 ) {
     crate::show_main_window(app);
-    if date.is_some() || task_id.is_some() || calendar_view.is_some() {
+    if date.is_some()
+        || task_id.is_some()
+        || calendar_view.is_some()
+        || module.is_some()
+        || note_id.is_some()
+    {
         let _ = app.emit_to(
             "main",
             "main-focus-request",
@@ -4631,6 +5051,8 @@ pub fn open_main_with_focus(
                 date,
                 task_id,
                 calendar_view,
+                module,
+                note_id,
             },
         );
     }
@@ -4685,19 +5107,22 @@ pub fn begin_drag(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     };
     let was_animating = runtime.dock_animating.load(Ordering::SeqCst);
+    let was_notes_animating = runtime.notes_animating.load(Ordering::SeqCst);
     cancel_dock_animation(app);
     clear_view_anchor(app);
     clear_wake_expand_suppression(app);
     runtime.dock_collapsed.store(false, Ordering::SeqCst);
 
-    let scale = win.scale_factor().unwrap_or(1.0);
-    if was_animating {
+    let scale = win.desktop_scale();
+    if was_animating || was_notes_animating {
         sync_floating_native_backdrop(app, &win);
+    }
+    if was_animating {
         let (exp_w_log, exp_h_log) =
             logical_size_for_view(app, &state.view, runtime.panel_open(&state.view));
         let exp_w = (exp_w_log * scale).round() as i32;
         let exp_h = (exp_h_log * scale).round() as i32;
-        if let (Ok(cur_pos), Ok(cur_size)) = (win.outer_position(), win.outer_size()) {
+        if let (Ok(cur_pos), Ok(cur_size)) = (win.desktop_position(), win.desktop_size()) {
             if (cur_size.width as i32 - exp_w).abs() > 2
                 || (cur_size.height as i32 - exp_h).abs() > 2
             {
@@ -4707,7 +5132,7 @@ pub fn begin_drag(app: &AppHandle) -> Result<(), String> {
         }
     }
 
-    let pos = win.outer_position().map_err(|e| e.to_string())?;
+    let pos = win.desktop_position().map_err(|e| e.to_string())?;
     let (w_log, h_log) = logical_size_for_view(app, &state.view, runtime.panel_open(&state.view));
     if let Ok(mut guard) = runtime.drag_session.lock() {
         *guard = Some(DragSession {
@@ -4790,7 +5215,7 @@ pub fn end_drag(app: &AppHandle) -> Result<(), String> {
             verify_and_restore_topmost(&win);
         }
 
-        if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
+        if let (Ok(pos), Ok(size)) = (win.desktop_position(), win.desktop_size()) {
             let w = size.width as i32;
             let h = size.height as i32;
             let (probe_x, probe_y) = get_cursor_pos().unwrap_or((pos.x + w / 2, pos.y + 24));
@@ -4833,6 +5258,16 @@ pub fn end_drag(app: &AppHandle) -> Result<(), String> {
                 let (target_x, target_y) =
                     docked_expanded_pos(snap_edge, pos.x, pos.y, target_w, target_h, work_rect)
                         .unwrap_or((work_rect.0, work_rect.1));
+                let next_side_code = match snap_edge {
+                    "left" => 1,
+                    "right" => 0,
+                    _ => {
+                        let win_center_2 = target_x.saturating_mul(2).saturating_add(target_w);
+                        let work_mid_2 = work_rect.0.saturating_add(work_rect.2);
+                        if win_center_2 >= work_mid_2 { 0 } else { 1 }
+                    }
+                };
+                runtime.notes_wing_side.store(next_side_code, Ordering::SeqCst);
                 let _ = write_setting(app, KEY_DOCKED_EDGE, snap_edge);
                 sync_active_dock_edge(app, true, snap_edge);
                 remember_expanded_rect(
@@ -4867,6 +5302,12 @@ pub fn end_drag(app: &AppHandle) -> Result<(), String> {
                 runtime.dock_collapsed.store(false, Ordering::SeqCst);
                 let clamped =
                     clamp_origin_in_work_rect(pos.x, pos.y, target_w, target_h, work_rect);
+                let win_center_2 = clamped.0.saturating_mul(2).saturating_add(target_w);
+                let work_mid_2 = work_rect.0.saturating_add(work_rect.2);
+                runtime.notes_wing_side.store(
+                    if win_center_2 >= work_mid_2 { 0 } else { 1 },
+                    Ordering::SeqCst,
+                );
                 if size_changed {
                     apply_window_bounds(
                         &win,
@@ -4914,9 +5355,15 @@ pub fn begin_resize(app: &AppHandle, edge: &str) -> Result<(), String> {
     let Some((cx, cy)) = get_cursor_pos() else {
         return Ok(());
     };
+    let was_notes_animating = app
+        .try_state::<FloatingRuntime>()
+        .is_some_and(|rt| rt.notes_animating.load(Ordering::SeqCst));
     cancel_dock_animation(app);
-    let pos = win.outer_position().map_err(|e| e.to_string())?;
-    let size = win.outer_size().map_err(|e| e.to_string())?;
+    if was_notes_animating {
+        sync_floating_native_backdrop(app, &win);
+    }
+    let pos = win.desktop_position().map_err(|e| e.to_string())?;
+    let size = win.desktop_size().map_err(|e| e.to_string())?;
     let mid_x = pos.x + size.width as i32 / 2;
     let mid_y = pos.y + size.height as i32 / 2;
     let scale = monitor_scale_factor_at(&win, mid_x, mid_y);
@@ -5008,7 +5455,7 @@ pub fn end_resize(app: &AppHandle) -> Result<(), String> {
     };
     let state = read_state(app);
     if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
-        if let Ok(size) = win.outer_size() {
+        if let Ok(size) = win.desktop_size() {
             if let Some(db_state) = app.try_state::<AppState>() {
                 if let Ok(mut db) = db_state.database.lock() {
                     seed_shared_size_from_view_in_db(&mut db, &state.view);
@@ -5021,7 +5468,7 @@ pub fn end_resize(app: &AppHandle) -> Result<(), String> {
                     );
                 }
             }
-            if let Ok(pos) = win.outer_position() {
+            if let Ok(pos) = win.desktop_position() {
                 let w = size.width as i32;
                 let h = size.height as i32;
                 let threshold = (DOCK_SNAP_THRESHOLD_LOGICAL * session.scale).round() as i32;
@@ -5142,7 +5589,7 @@ fn apply_window_bounds(
     if set_window_rect_sync(win, x, y, w_phys, h_phys) {
         return;
     }
-    let _ = win.set_position(PhysicalPosition::new(x, y));
+    let _ = win.set_position(DesktopPosition::new(x, y));
     let _ = win.set_size(LogicalSize::new(w_log, h_log));
 }
 
@@ -5168,8 +5615,8 @@ fn resize_preserving_anchor(
         verify_and_restore_topmost(win);
     }
     let (next_w_log, next_h_log) = logical_size_for_view(app, view, panel_open);
-    let old_pos = win.outer_position().ok();
-    let old_size = win.outer_size().ok();
+    let old_pos = win.desktop_position().ok();
+    let old_size = win.desktop_size().ok();
     let work_rect = monitor_work_rect_for_window(win, &state.docked_edge);
 
     if let (Some(pos), Some(size), Some(work_rect)) = (old_pos, old_size, work_rect) {
@@ -5237,6 +5684,9 @@ fn resize_preserving_anchor(
 }
 
 fn primary_monitor_work_and_scale(win: &WebviewWindow) -> ((i32, i32, i32, i32), f64) {
+    if cfg!(target_os = "macos") {
+        return (monitor_work_rect(0, 0), 1.0);
+    }
     if let Ok(Some(monitor)) = win.primary_monitor() {
         let pos = monitor.position();
         let size = monitor.size();
@@ -5257,7 +5707,7 @@ fn primary_monitor_work_and_scale(win: &WebviewWindow) -> ((i32, i32, i32, i32),
         let scale = monitor_scale_factor_at(win, cx, cy);
         return (work, scale);
     }
-    ((0, 0, 1920, 1080), win.scale_factor().unwrap_or(1.0).max(0.5))
+    ((0, 0, 1920, 1080), win.desktop_scale().max(0.5))
 }
 
 fn position_window_safely(
@@ -5481,8 +5931,8 @@ mod win_impl {
     use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
     use std::sync::{
-        atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering},
-        mpsc, Arc, Mutex,
+        atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering},
+        mpsc, Arc, Mutex, Once,
     };
     use std::thread;
     use std::time::Duration;
@@ -5494,17 +5944,20 @@ mod win_impl {
         LRESULT, POINT, RECT, WPARAM,
     };
     use windows_sys::Win32::Graphics::Dwm::{
-        DwmGetWindowAttribute, DwmSetWindowAttribute, DWMSBT_NONE, DWMWA_BORDER_COLOR, DWMWA_CLOAK,
-        DWMWA_CLOAKED, DWMWA_COLOR_DEFAULT, DWMWA_COLOR_NONE, DWMWA_EXTENDED_FRAME_BOUNDS,
-        DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-        DWMWCP_DONOTROUND, DWMWCP_ROUND,
+        DwmFlush, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMSBT_NONE, DWMWA_BORDER_COLOR,
+        DWMWA_CLOAK, DWMWA_CLOAKED, DWMWA_COLOR_DEFAULT, DWMWA_COLOR_NONE,
+        DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TRANSITIONS_FORCEDISABLED,
+        DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+        DWMWCP_ROUND,
     };
     use windows_sys::Win32::Graphics::Gdi::{
-        CreateRectRgn, DeleteObject, EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint,
-        RedrawWindow, SetWindowRgn, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-        MONITOR_DEFAULTTONULL, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
+        BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateRectRgn, DeleteDC,
+        DeleteObject, EndPaint, EnumDisplayMonitors, GetDC, GetMonitorInfoW, MonitorFromPoint,
+        RedrawWindow, ReleaseDC, SelectObject, SetWindowRgn, UpdateWindow, HBITMAP, HDC, HMONITOR,
+        MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, PAINTSTRUCT, RDW_ALLCHILDREN,
+        RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, SRCCOPY,
     };
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryA};
     use windows_sys::Win32::System::Power::{
         RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY,
         POWERBROADCAST_SETTING,
@@ -5518,19 +5971,21 @@ mod win_impl {
         MOD_SHIFT, MOD_WIN, VK_LBUTTON, VK_RBUTTON,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallWindowProcW, EnumWindows, FindWindowExW, FindWindowW, FlashWindowEx, GetCursorPos,
-        GetForegroundWindow, GetLayeredWindowAttributes, GetMessageW, GetShellWindow,
-        GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-        IsChild, IsIconic, IsWindow, IsWindowVisible, PeekMessageW, PostQuitMessage,
-        PostThreadMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-        DEVICE_NOTIFY_WINDOW_HANDLE, FLASHWINFO, FLASHW_TRAY, GWL_EXSTYLE, GWLP_HWNDPARENT,
-        GWLP_WNDPROC, GW_OWNER, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, LWA_ALPHA,
-        MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE, PM_NOREMOVE,
-        PM_REMOVE, SM_SWAPBUTTON, SPI_SETWORKAREA, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW,
+        CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, EnumWindows,
+        FindWindowExW, FindWindowW, FlashWindowEx, GetCursorPos, GetForegroundWindow,
+        GetLayeredWindowAttributes, GetMessageW, GetShellWindow, GetSystemMetrics, GetWindow,
+        GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsChild, IsIconic, IsWindow,
+        IsWindowVisible, PeekMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassW,
+        SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, DEVICE_NOTIFY_WINDOW_HANDLE,
+        FLASHWINFO, FLASHW_TRAY, GWL_EXSTYLE, GWLP_HWNDPARENT, GWLP_WNDPROC, GW_HWNDPREV,
+        GW_OWNER, HTTRANSPARENT, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, LWA_ALPHA,
+        MA_NOACTIVATE, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE,
+        PM_NOREMOVE, PM_REMOVE, SM_SWAPBUTTON, SPI_SETWORKAREA, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW,
         SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_APP,
-        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_NCDESTROY, WM_POWERBROADCAST,
-        WM_QUIT, WM_SETTINGCHANGE, WM_USER, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
-        WS_EX_LAYERED,
+        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_MOUSEACTIVATE, WM_NCDESTROY,
+        WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST, WM_QUIT, WM_SETTINGCHANGE, WM_USER,
+        WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
     use super::{
@@ -6327,18 +6782,6 @@ mod win_impl {
         }).is_ok()
     }
 
-    pub fn lift_for_alert(win: &WebviewWindow, layer: &str) -> bool {
-        let Ok(raw_hwnd) = win.hwnd() else { return false };
-        let hwnd = raw_hwnd.0 as HWND;
-        unsafe {
-            if layer == "desktop" {
-                TEMP_FRONT_ACTIVE.store(true, Ordering::Relaxed);
-                clear_desktop_owner(hwnd);
-            }
-            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, LAYER_FLAGS) != 0
-        }
-    }
-
     #[allow(dead_code)]
     pub fn show_window_no_activate(win: &WebviewWindow) {
         let Ok(raw_hwnd) = win.hwnd() else { return };
@@ -6781,6 +7224,230 @@ mod win_impl {
             return true;
         }
         false
+    }
+
+    static NOTES_BRIDGE_CLASS_ONCE: Once = Once::new();
+    static NOTES_BRIDGE_HWND: AtomicIsize = AtomicIsize::new(0);
+    static NOTES_BRIDGE_BITMAP: AtomicIsize = AtomicIsize::new(0);
+    static NOTES_BRIDGE_W: AtomicI32 = AtomicI32::new(0);
+    static NOTES_BRIDGE_H: AtomicI32 = AtomicI32::new(0);
+
+    fn notes_bridge_class_name() -> Vec<u16> {
+        OsStr::new("DayweaveNotesAnimBridge")
+            .encode_wide()
+            .chain(Some(0))
+            .collect()
+    }
+
+    unsafe extern "system" fn notes_bridge_wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_ERASEBKGND => 1,
+            WM_NCHITTEST => HTTRANSPARENT as isize,
+            WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
+            WM_PAINT => {
+                let mut ps: PAINTSTRUCT = std::mem::zeroed();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let bmp = NOTES_BRIDGE_BITMAP.load(Ordering::Acquire) as HBITMAP;
+                let w = NOTES_BRIDGE_W.load(Ordering::Acquire);
+                let h = NOTES_BRIDGE_H.load(Ordering::Acquire);
+                if !hdc.is_null() && !bmp.is_null() && w > 0 && h > 0 {
+                    let mem_dc = CreateCompatibleDC(hdc);
+                    if !mem_dc.is_null() {
+                        let old = SelectObject(mem_dc, bmp);
+                        let _ = BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
+                        SelectObject(mem_dc, old);
+                        DeleteDC(mem_dc);
+                    }
+                }
+                EndPaint(hwnd, &ps);
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    unsafe fn destroy_notes_bridge_on_ui_thread() {
+        let old_hwnd = NOTES_BRIDGE_HWND.swap(0, Ordering::SeqCst) as HWND;
+        if !old_hwnd.is_null() && IsWindow(old_hwnd) != 0 {
+            let _ = DestroyWindow(old_hwnd);
+        }
+        let old_bmp = NOTES_BRIDGE_BITMAP.swap(0, Ordering::SeqCst) as HBITMAP;
+        if !old_bmp.is_null() {
+            let _ = DeleteObject(old_bmp);
+        }
+        NOTES_BRIDGE_W.store(0, Ordering::SeqCst);
+        NOTES_BRIDGE_H.store(0, Ordering::SeqCst);
+    }
+
+    pub fn flush_compositor_sync() {
+        unsafe {
+            let _ = DwmFlush();
+        }
+    }
+
+    pub fn show_notes_freeze_bridge_sync(
+        win: &WebviewWindow,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    ) -> bool {
+        if w <= 0 || h <= 0 {
+            return false;
+        }
+        let Ok(raw_hwnd) = win.hwnd() else {
+            return false;
+        };
+        let shown = Arc::new(AtomicBool::new(false));
+        let shown_flag = Arc::clone(&shown);
+        let dispatched = run_hwnd_on_ui_thread_sync(win, raw_hwnd.0 as isize, 250, move |floating_hwnd| {
+            unsafe {
+                destroy_notes_bridge_on_ui_thread();
+
+                let screen_dc = GetDC(std::ptr::null_mut());
+                if screen_dc.is_null() {
+                    return;
+                }
+                let mem_dc = CreateCompatibleDC(screen_dc);
+                let bmp = if !mem_dc.is_null() {
+                    CreateCompatibleBitmap(screen_dc, w, h)
+                } else {
+                    std::ptr::null_mut()
+                };
+                let copied = if !mem_dc.is_null() && !bmp.is_null() {
+                    let old = SelectObject(mem_dc, bmp);
+                    let ok = BitBlt(mem_dc, 0, 0, w, h, screen_dc, x, y, SRCCOPY) != 0;
+                    SelectObject(mem_dc, old);
+                    ok
+                } else {
+                    false
+                };
+                if !mem_dc.is_null() {
+                    DeleteDC(mem_dc);
+                }
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+                if !copied {
+                    if !bmp.is_null() {
+                        DeleteObject(bmp);
+                    }
+                    return;
+                }
+
+                let hinstance = GetModuleHandleW(std::ptr::null());
+                let class_name = notes_bridge_class_name();
+                NOTES_BRIDGE_CLASS_ONCE.call_once(|| {
+                    let wc = WNDCLASSW {
+                        style: 0,
+                        lpfnWndProc: Some(notes_bridge_wndproc),
+                        cbClsExtra: 0,
+                        cbWndExtra: 0,
+                        hInstance: hinstance,
+                        hIcon: std::ptr::null_mut(),
+                        hCursor: std::ptr::null_mut(),
+                        hbrBackground: std::ptr::null_mut(),
+                        lpszMenuName: std::ptr::null(),
+                        lpszClassName: class_name.as_ptr(),
+                    };
+                    let _ = RegisterClassW(&wc);
+                });
+
+                let floating_ex = GetWindowLongPtrW(floating_hwnd, GWL_EXSTYLE);
+                let is_topmost = has_topmost_ex_style(floating_ex);
+                let mut ex_style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+                if is_topmost {
+                    ex_style |= WS_EX_TOPMOST;
+                }
+
+                NOTES_BRIDGE_BITMAP.store(bmp as isize, Ordering::Release);
+                NOTES_BRIDGE_W.store(w, Ordering::Release);
+                NOTES_BRIDGE_H.store(h, Ordering::Release);
+
+                let bridge = CreateWindowExW(
+                    ex_style,
+                    class_name.as_ptr(),
+                    std::ptr::null(),
+                    WS_POPUP,
+                    x,
+                    y,
+                    w,
+                    h,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    hinstance,
+                    std::ptr::null(),
+                );
+                if bridge.is_null() {
+                    destroy_notes_bridge_on_ui_thread();
+                    return;
+                }
+                NOTES_BRIDGE_HWND.store(bridge as isize, Ordering::SeqCst);
+
+                let disable_anim: i32 = 1;
+                let _ = DwmSetWindowAttribute(
+                    bridge,
+                    DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                    (&disable_anim as *const i32).cast::<c_void>(),
+                    std::mem::size_of::<i32>() as u32,
+                );
+                let corner: i32 = DWMWCP_DONOTROUND;
+                let _ = DwmSetWindowAttribute(
+                    bridge,
+                    DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                    (&corner as *const i32).cast::<c_void>(),
+                    std::mem::size_of::<i32>() as u32,
+                );
+                let border_none: u32 = DWMWA_COLOR_NONE;
+                let _ = DwmSetWindowAttribute(
+                    bridge,
+                    DWMWA_BORDER_COLOR as u32,
+                    (&border_none as *const u32).cast::<c_void>(),
+                    std::mem::size_of::<u32>() as u32,
+                );
+
+                let insert_after = if is_topmost {
+                    HWND_TOPMOST
+                } else {
+                    let prev = GetWindow(floating_hwnd, GW_HWNDPREV);
+                    if prev.is_null() {
+                        HWND_TOP
+                    } else {
+                        prev
+                    }
+                };
+                SetWindowPos(
+                    bridge,
+                    insert_after,
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                let _ = UpdateWindow(bridge);
+                let _ = DwmFlush();
+                shown_flag.store(true, Ordering::SeqCst);
+            }
+        });
+        dispatched && shown.load(Ordering::SeqCst)
+    }
+
+    pub fn hide_notes_freeze_bridge_sync(win: &WebviewWindow) {
+        if NOTES_BRIDGE_HWND.load(Ordering::SeqCst) == 0
+            && NOTES_BRIDGE_BITMAP.load(Ordering::SeqCst) == 0
+        {
+            return;
+        }
+        let Ok(raw_hwnd) = win.hwnd() else {
+            return;
+        };
+        let _ = run_hwnd_on_ui_thread_sync(win, raw_hwnd.0 as isize, 250, move |_| unsafe {
+            destroy_notes_bridge_on_ui_thread();
+        });
     }
 
     pub fn clear_window_clip_rgn_guarded_sync(
@@ -7782,6 +8449,17 @@ mod win_impl {
     {
         false
     }
+    pub fn show_notes_freeze_bridge_sync(
+        _win: &WebviewWindow,
+        _x: i32,
+        _y: i32,
+        _w: i32,
+        _h: i32,
+    ) -> bool {
+        false
+    }
+    pub fn hide_notes_freeze_bridge_sync(_win: &WebviewWindow) {}
+    pub fn flush_compositor_sync() {}
     pub fn install_floating_window_hooks(_win: &WebviewWindow) {}
     pub fn force_window_repaint(_win: &WebviewWindow) {}
     pub fn apply_layer_to_window(win: &WebviewWindow, layer: &str) {
@@ -7790,7 +8468,6 @@ mod win_impl {
     pub fn verify_and_restore_topmost(_win: &WebviewWindow) -> bool { false }
     pub fn verify_and_restore_window_topmost(_win: &WebviewWindow) -> bool { false }
     pub fn lift_for_quick_capture(_win: &WebviewWindow, _layer: &str) {}
-    pub fn lift_for_alert(_win: &WebviewWindow, _layer: &str) -> bool { true }
     #[allow(dead_code)]
     pub fn show_window_no_activate(win: &WebviewWindow) {
         let _ = win.show();
@@ -7908,15 +8585,17 @@ use win_impl::{
     apply_layer_to_window, apply_main_window_chrome, apply_native_backdrop,
     apply_native_backdrop_sync, can_snap_outer_edges, capture_previous_foreground,
     clamp_to_monitor_work_area, clear_window_clip_rgn_guarded_sync, clip_taskbar_rects,
-    enum_monitors, enum_monitors_fresh, flash_window_taskbar, force_window_repaint,
-    get_cursor_pos, get_window_rect, install_floating_window_hooks,
+    enum_monitors, enum_monitors_fresh, flash_window_taskbar, flush_compositor_sync,
+    force_window_repaint, get_cursor_pos, get_window_rect, hide_notes_freeze_bridge_sync,
+    install_floating_window_hooks,
     invalidate_third_party_edge_bar_cache, is_point_on_any_monitor, is_primary_mouse_button_down,
     lift_for_quick_capture, monitor_rect_and_work, monitor_scale_factor_for_point,
     monitor_work_rect, move_and_clip_window_sync, move_window_direct, move_window_hwnd_async,
     move_window_hwnd_sync, raise_visible_window_no_activate, raise_window_no_activate,
     read_system_prefers_dark, release_floating_focus, restore_desktop_layer_after_quick,
     set_window_cloaked_if, set_window_cloaked_sync, set_window_rect_direct, set_window_rect_sync,
-    show_window_no_activate, swap_window_rect_and_clip_sync, taskbar_autohide_state,
+    show_notes_freeze_bridge_sync, show_window_no_activate, swap_window_rect_and_clip_sync,
+    taskbar_autohide_state,
     verify_and_restore_topmost, verify_and_restore_window_topmost, visible_taskbar_rects,
     window_hwnd_raw,
 };
@@ -8023,8 +8702,8 @@ pub(crate) fn active_sidebar_rect(app: &AppHandle) -> Option<(i32, i32, i32, i32
         return None;
     }
     get_window_rect(&win).or_else(|| {
-        let p = win.outer_position().ok()?;
-        let s = win.outer_size().ok()?;
+        let p = win.desktop_position().ok()?;
+        let s = win.desktop_size().ok()?;
         Some((p.x, p.y, p.x + s.width as i32, p.y + s.height as i32))
     })
 }
@@ -8310,6 +8989,35 @@ mod tests {
             assert!(fixed_view_size(view, true).is_none());
             assert!(height_key_for_view(view).is_some());
         }
+    }
+
+    #[test]
+    fn notes_wing_expands_only_compact_views_and_follows_opposite_side_of_anchor() {
+        for view in ["today", "week-compact", "month-compact"] {
+            assert!(is_compact_notes_host_view(view));
+            assert_eq!(notes_wing_width_for_view(view, false), COMPACT_WIDTH);
+            assert_eq!(notes_wing_width_for_view(view, true), COMPACT_WIDTH + NOTES_WING_WIDTH);
+        }
+        for view in ["week-board", "month-board", "capsule"] {
+            assert!(!is_compact_notes_host_view(view));
+            assert_eq!(notes_wing_width_for_view(view, true), COMPACT_WIDTH);
+        }
+        assert_eq!(resolve_notes_wing_side(ViewHorizontalAnchor::Right), "left");
+        assert_eq!(resolve_notes_wing_side(ViewHorizontalAnchor::Left), "right");
+
+        // Right-anchored (left-expanding) shifts x -> needs freeze bridge covering stationary schedule pane
+        let right_closed = (1556, 120, 364, 600);
+        let right_open = (1216, 120, 704, 600);
+        assert!(should_bridge_notes_wing_resize(right_closed.0, right_open.0));
+        assert!(should_bridge_notes_wing_resize(right_open.0, right_closed.0));
+        assert_eq!(compute_notes_wing_bridge_rect(true, right_closed, right_open), right_closed);
+        assert_eq!(compute_notes_wing_bridge_rect(false, right_open, right_closed), right_closed);
+
+        // Left-anchored (right-expanding) keeps x stationary -> zero bridge needed
+        let left_closed = (0, 120, 364, 600);
+        let left_open = (0, 120, 704, 600);
+        assert!(!should_bridge_notes_wing_resize(left_closed.0, left_open.0));
+        assert!(!should_bridge_notes_wing_resize(left_open.0, left_closed.0));
     }
 
     #[test]

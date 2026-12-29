@@ -113,6 +113,10 @@ export function MarkdownNotePreview({
       if (tok.type === "text") return <span key={i}>{tok.text}</span>;
       if (tok.type === "strong") return <strong key={i}>{tok.text}</strong>;
       if (tok.type === "em") return <em key={i}>{tok.text}</em>;
+      if (tok.type === "strong_em") return <strong key={i}><em>{tok.text}</em></strong>;
+      if (tok.type === "strike") return <del key={i}>{tok.text}</del>;
+      if (tok.type === "highlight") return <mark key={i}>{tok.text}</mark>;
+      if (tok.type === "br") return <br key={i} />;
       if (tok.type === "code") {
         return (
           <code key={i} className="dw-md-inline-code">
@@ -163,16 +167,29 @@ export function MarkdownNotePreview({
         return <h3 key={key}>{renderTokens(block.tokens)}</h3>;
       }
       if (block.type === "paragraph") {
-        return <p key={key}>{renderTokens(block.tokens)}</p>;
+        return (
+          <p key={key} style={block.indent ? { paddingLeft: block.indent * 18 } : undefined}>
+            {renderTokens(block.tokens)}
+          </p>
+        );
+      }
+      if (block.type === "hr") {
+        return <hr key={key} />;
       }
       if (block.type === "blockquote") {
-        return <blockquote key={key}>{renderTokens(block.tokens)}</blockquote>;
+        return (
+          <blockquote key={key} style={block.indent ? { marginLeft: block.indent * 18 } : undefined}>
+            {block.blocks.length > 0 ? renderBlocks(block.blocks, `${key}-q-`) : renderTokens(block.tokens)}
+          </blockquote>
+        );
       }
       if (block.type === "ul") {
         return (
           <ul key={key}>
             {block.items.map((item, j) => (
-              <li key={j}>{renderTokens(item)}</li>
+              <li key={j} style={item.depth > 0 ? { marginLeft: item.depth * 18 } : undefined}>
+                {renderTokens(item.tokens)}
+              </li>
             ))}
           </ul>
         );
@@ -181,7 +198,9 @@ export function MarkdownNotePreview({
         return (
           <ol key={key}>
             {block.items.map((item, j) => (
-              <li key={j}>{renderTokens(item)}</li>
+              <li key={j} value={item.num} style={item.depth > 0 ? { marginLeft: item.depth * 18 } : undefined}>
+                {renderTokens(item.tokens)}
+              </li>
             ))}
           </ol>
         );
@@ -190,7 +209,11 @@ export function MarkdownNotePreview({
         return (
           <ul key={key} className="dw-md-checklist">
             {block.items.map((item) => (
-              <li key={item.lineIndex} className={`dw-md-check-item${item.done ? " is-done" : ""}`}>
+              <li
+                key={item.lineIndex}
+                className={`dw-md-check-item${item.done ? " is-done" : ""}`}
+                style={item.depth > 0 ? { paddingLeft: item.depth * 18 } : undefined}
+              >
                 <input
                   type="checkbox"
                   checked={item.done}
@@ -206,6 +229,34 @@ export function MarkdownNotePreview({
               </li>
             ))}
           </ul>
+        );
+      }
+      if (block.type === "table") {
+        return (
+          <div key={key} className="dw-md-table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  {block.headers.map((cells, ci) => (
+                    <th key={ci} style={{ textAlign: block.alignments[ci] ?? "left" }}>
+                      {renderTokens(cells)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {block.rows.map((row, ri) => (
+                  <tr key={ri}>
+                    {row.map((cells, ci) => (
+                      <td key={ci} style={{ textAlign: block.alignments[ci] ?? "left" }}>
+                        {renderTokens(cells)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         );
       }
       if (block.type === "details") {

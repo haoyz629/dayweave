@@ -11,21 +11,23 @@ use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{Bool, ProtocolObject};
-use objc2::MainThreadOnly;
+use objc2::runtime::{AnyClass, AnyObject, Bool, ProtocolObject};
+use objc2::{msg_send, sel, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSApplication, NSApplicationActivationOptions,
-    NSApplicationDidChangeScreenParametersNotification, NSAutoresizingMaskOptions, NSBezierPath,
-    NSColor, NSImage, NSImageResizingMode, NSRequestUserAttentionType, NSRunningApplication,
-    NSScreen, NSUserInterfaceItemIdentification, NSView, NSVisualEffectBlendingMode,
+    NSApplicationDidChangeScreenParametersNotification, NSAutoresizingMaskOptions,
+    NSBackingStoreType, NSBezierPath, NSColor, NSImage, NSImageResizingMode,
+    NSRequestUserAttentionType, NSRunningApplication, NSScreen,
+    NSUserInterfaceItemIdentification, NSView, NSVisualEffectBlendingMode,
     NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
-    NSWindowCollectionBehavior, NSWindowOrderingMode, NSWorkspace, NSWorkspaceDidWakeNotification,
+    NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowOrderingMode,
+    NSWindowStyleMask, NSWorkspace, NSWorkspaceDidWakeNotification,
     NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    CGDirectDisplayID, CGDisplayBounds, CGDisplayPixelsHigh, CGError, CGEvent, CGEventSource,
+    CGDirectDisplayID, CGDisplayBounds, CGError, CGEvent, CGEventSource,
     CGEventSourceStateID, CGGetActiveDisplayList, CGMainDisplayID, CGMouseButton,
     CGWindowLevelForKey, CGWindowLevelKey,
 };
@@ -34,12 +36,12 @@ use objc2_foundation::{
     NSPoint, NSRect, NSSize, NSString,
 };
 use objc2_quartz_core::{CALayer, CATransaction};
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewWindow};
 
 use crate::AppState;
 
 use super::{
-    clamp_probe_to_monitor, dock_debug_log, handle_display_power_off, normalize_docked_edge,
+    DesktopGeometry, clamp_probe_to_monitor, dock_debug_log, handle_display_power_off, normalize_docked_edge,
     normalize_resolved_theme, schedule_display_recovery, trigger_quick_capture, ParsedShortcut,
     FLOATING_LABEL, KEY_DOCKED_EDGE, KEY_EDGE_SNAP,
 };
@@ -266,6 +268,8 @@ static SCREEN_CACHE: Mutex<Option<ScreenSnapshot>> = Mutex::new(None);
 static DOCK_PREF_CACHE: Mutex<Option<(Instant, DockPrefs)>> = Mutex::new(None);
 static HOOKS_INSTALLED: AtomicBool = AtomicBool::new(false);
 static OBSERVER_TOKENS: Mutex<Vec<SendObserverToken>> = Mutex::new(Vec::new());
+static NOTES_BRIDGE_WINDOW: Mutex<Option<SendBridgeWindow>> = Mutex::new(None);
+static NOTES_BRIDGE_SEQ: AtomicU64 = AtomicU64::new(0);
 static DESKTOP_LAYER_ACTIVE: AtomicBool = AtomicBool::new(false);
 static TEMP_FRONT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LAYER_APPLY_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -274,6 +278,10 @@ struct SendObserverToken(#[allow(dead_code)] Retained<ProtocolObject<dyn NSObjec
 // Notification observer tokens returned by NSNotificationCenter are opaque objects kept alive
 // for the lifetime of the application and never mutated across threads.
 unsafe impl Send for SendObserverToken {}
+
+struct SendBridgeWindow(Retained<NSWindow>);
+// Bridge NSWindow is created, ordered, and released strictly on the AppKit main thread.
+unsafe impl Send for SendBridgeWindow {}
 
 #[derive(Debug, Clone, Copy)]
 struct DockPrefs {
@@ -290,19 +298,17 @@ enum DockOrientation {
 
 #[derive(Debug, Clone, Copy)]
 struct MacMonitorInfo {
-    scale: f64,
     /// Top-left logical points `(left, top, right, bottom)`.
     frame_pt: (f64, f64, f64, f64),
-    /// Top-left physical pixels matching `tao` `(left, top, right, bottom)`.
-    mon_phys: (i32, i32, i32, i32),
-    /// Top-left physical work area matching `tauri` `(left, top, right, bottom)`.
-    work_phys: (i32, i32, i32, i32),
+    /// Rounded global points, independent of the screen backing scale.
+    mon_rect: (i32, i32, i32, i32),
+    /// Visible work area in the same space.
+    work_rect: (i32, i32, i32, i32),
 }
 
 #[derive(Debug, Clone)]
 struct ScreenSnapshot {
     primary_height_pt: f64,
-    primary_scale: f64,
     monitors: Vec<MacMonitorInfo>,
 }
 
@@ -396,19 +402,14 @@ fn convert_cocoa_rect_to_top_left_pt(rect: NSRect, primary_height_pt: f64) -> (f
     (left, top, right, bottom)
 }
 
-fn scale_rect_to_phys(rect_pt: (f64, f64, f64, f64), scale: f64) -> (i32, i32, i32, i32) {
-    (
-        (rect_pt.0 * scale).round() as i32,
-        (rect_pt.1 * scale).round() as i32,
-        (rect_pt.2 * scale).round() as i32,
-        (rect_pt.3 * scale).round() as i32,
-    )
+fn desktop_rect(rect: (f64, f64, f64, f64)) -> (i32, i32, i32, i32) {
+    (rect.0.round() as i32, rect.1.round() as i32, rect.2.round() as i32, rect.3.round() as i32)
 }
 
 fn capture_screens_on_main(mtm: MainThreadMarker) -> ScreenSnapshot {
     let screens = NSScreen::screens(mtm);
     let count = screens.count();
-    let cg_main_h = CGDisplayPixelsHigh(CGMainDisplayID()) as f64;
+    let cg_main_h = CGDisplayBounds(CGMainDisplayID()).size.height;
     let primary_height_pt = if count > 0 {
         let first = screens.objectAtIndex(0);
         let h = first.frame().size.height;
@@ -416,29 +417,20 @@ fn capture_screens_on_main(mtm: MainThreadMarker) -> ScreenSnapshot {
     } else {
         cg_main_h.max(1.0)
     };
-    let primary_scale = if count > 0 {
-        screens.objectAtIndex(0).backingScaleFactor().max(1.0)
-    } else {
-        1.0
-    };
-
     let mut monitors = Vec::with_capacity(count);
     for i in 0..count {
         let screen = screens.objectAtIndex(i);
-        let scale = screen.backingScaleFactor().max(1.0);
         let frame_pt = convert_cocoa_rect_to_top_left_pt(screen.frame(), primary_height_pt);
         let work_pt = convert_cocoa_rect_to_top_left_pt(screen.visibleFrame(), primary_height_pt);
         monitors.push(MacMonitorInfo {
-            scale,
             frame_pt,
-            mon_phys: scale_rect_to_phys(frame_pt, scale),
-            work_phys: scale_rect_to_phys(work_pt, scale),
+            mon_rect: desktop_rect(frame_pt),
+            work_rect: desktop_rect(work_pt),
         });
     }
 
     let snapshot = ScreenSnapshot {
         primary_height_pt,
-        primary_scale,
         monitors,
     };
     if let Ok(mut guard) = SCREEN_CACHE.lock() {
@@ -468,28 +460,25 @@ fn capture_screens_cg_fallback() -> ScreenSnapshot {
                 b.origin.x + b.size.width,
                 b.origin.y + b.size.height,
             );
-            let phys = scale_rect_to_phys(frame_pt, 1.0);
+            let rect = desktop_rect(frame_pt);
             monitors.push(MacMonitorInfo {
-                scale: 1.0,
                 frame_pt,
-                mon_phys: phys,
-                work_phys: phys,
+                mon_rect: rect,
+                work_rect: rect,
             });
         }
     }
     if monitors.is_empty() {
         let frame_pt = (0.0, 0.0, 1920.0, 1080.0);
-        let phys = (0, 0, 1920, 1080);
+        let rect = (0, 0, 1920, 1080);
         monitors.push(MacMonitorInfo {
-            scale: 1.0,
             frame_pt,
-            mon_phys: phys,
-            work_phys: phys,
+            mon_rect: rect,
+            work_rect: rect,
         });
     }
     ScreenSnapshot {
         primary_height_pt,
-        primary_scale: 1.0,
         monitors,
     }
 }
@@ -572,17 +561,17 @@ fn primary_height_pt() -> f64 {
     if h > 0.0 { h } else { 1080.0 }
 }
 
-fn find_monitor_for_phys_point(snap: &ScreenSnapshot, x: i32, y: i32) -> Option<MacMonitorInfo> {
+fn find_monitor_for_point(snap: &ScreenSnapshot, x: i32, y: i32) -> Option<MacMonitorInfo> {
     if let Some(exact) = snap.monitors.iter().find(|m| {
-        x >= m.mon_phys.0 && x < m.mon_phys.2 && y >= m.mon_phys.1 && y < m.mon_phys.3
+        x >= m.mon_rect.0 && x < m.mon_rect.2 && y >= m.mon_rect.1 && y < m.mon_rect.3
     }) {
         return Some(*exact);
     }
     snap.monitors
         .iter()
         .min_by_key(|m| {
-            let cx = x.clamp(m.mon_phys.0, (m.mon_phys.2 - 1).max(m.mon_phys.0));
-            let cy = y.clamp(m.mon_phys.1, (m.mon_phys.3 - 1).max(m.mon_phys.1));
+            let cx = x.clamp(m.mon_rect.0, (m.mon_rect.2 - 1).max(m.mon_rect.0));
+            let cy = y.clamp(m.mon_rect.1, (m.mon_rect.3 - 1).max(m.mon_rect.1));
             let dx = i64::from(x - cx);
             let dy = i64::from(y - cy);
             dx * dx + dy * dy
@@ -594,7 +583,7 @@ pub fn enum_monitors() -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
     current_screens()
         .monitors
         .into_iter()
-        .map(|m| (m.mon_phys, m.work_phys))
+        .map(|m| (m.mon_rect, m.work_rect))
         .collect()
 }
 
@@ -609,7 +598,7 @@ pub fn enum_monitors_fresh() -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))
     };
     snap.monitors
         .into_iter()
-        .map(|m| (m.mon_phys, m.work_phys))
+        .map(|m| (m.mon_rect, m.work_rect))
         .collect()
 }
 
@@ -619,8 +608,8 @@ pub fn invalidate_third_party_edge_bar_cache() {
 
 pub fn monitor_rect_and_work(x: i32, y: i32) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
     let snap = current_screens();
-    find_monitor_for_phys_point(&snap, x, y)
-        .map(|m| (m.mon_phys, m.work_phys))
+    find_monitor_for_point(&snap, x, y)
+        .map(|m| (m.mon_rect, m.work_rect))
         .unwrap_or(((0, 0, 1920, 1080), (0, 0, 1920, 1080)))
 }
 
@@ -628,16 +617,15 @@ pub fn monitor_work_rect(x: i32, y: i32) -> (i32, i32, i32, i32) {
     monitor_rect_and_work(x, y).1
 }
 
-pub fn monitor_scale_factor_for_point(x: i32, y: i32) -> Option<f64> {
-    let snap = current_screens();
-    find_monitor_for_phys_point(&snap, x, y).map(|m| m.scale)
+pub fn monitor_scale_factor_for_point(_x: i32, _y: i32) -> Option<f64> {
+    Some(1.0)
 }
 
 pub fn is_point_on_any_monitor(x: i32, y: i32) -> bool {
     let snap = current_screens();
     snap.monitors
         .iter()
-        .any(|m| x >= m.mon_phys.0 && x < m.mon_phys.2 && y >= m.mon_phys.1 && y < m.mon_phys.3)
+        .any(|m| x >= m.mon_rect.0 && x < m.mon_rect.2 && y >= m.mon_rect.1 && y < m.mon_rect.3)
 }
 
 pub fn clamp_to_monitor_work_area(x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
@@ -658,16 +646,16 @@ pub fn can_snap_outer_edges(
     let Some(target) = snap
         .monitors
         .iter()
-        .find(|m| m.mon_phys == mon_rect)
+        .find(|m| m.mon_rect == mon_rect)
         .copied()
-        .or_else(|| find_monitor_for_phys_point(&snap, mid_x, mid_y))
+        .or_else(|| find_monitor_for_point(&snap, mid_x, mid_y))
     else {
         return (true, true, true, true);
     };
 
-    let (clamped_x, clamped_y) = clamp_probe_to_monitor(target.mon_phys, mid_x, mid_y);
-    let px = (f64::from(clamped_x) / target.scale).clamp(target.frame_pt.0, target.frame_pt.2 - 1.0);
-    let py = (f64::from(clamped_y) / target.scale).clamp(target.frame_pt.1, target.frame_pt.3 - 1.0);
+    let (clamped_x, clamped_y) = clamp_probe_to_monitor(target.mon_rect, mid_x, mid_y);
+    let px = f64::from(clamped_x).clamp(target.frame_pt.0, target.frame_pt.2 - 1.0);
+    let py = f64::from(clamped_y).clamp(target.frame_pt.1, target.frame_pt.3 - 1.0);
     let (ml, mt, mr, mb) = target.frame_pt;
 
     let contains_logical = |lx: f64, ly: f64| {
@@ -707,8 +695,8 @@ pub fn visible_taskbar_rects() -> Vec<(i32, i32, i32, i32)> {
     let snap = current_screens();
     let mut rects = Vec::with_capacity(snap.monitors.len());
     for m in snap.monitors {
-        let (ml, mt, mr, mb) = m.mon_phys;
-        let sliver = (2.0 * m.scale).round() as i32;
+        let (ml, mt, mr, mb) = m.mon_rect;
+        let sliver = 2;
         match prefs.orientation {
             DockOrientation::Bottom => rects.push((ml, mb - sliver, mr, mb + 1)),
             DockOrientation::Left => rects.push((ml - 1, mt, ml + sliver, mb)),
@@ -725,19 +713,7 @@ pub fn visible_taskbar_rects() -> Vec<(i32, i32, i32, i32)> {
 pub fn get_cursor_pos() -> Option<(i32, i32)> {
     let event = CGEvent::new(None)?;
     let pt = CGEvent::location(Some(&event));
-    let snap = current_screens();
-    let scale = snap
-        .monitors
-        .iter()
-        .find(|m| {
-            pt.x >= m.frame_pt.0
-                && pt.x < m.frame_pt.2
-                && pt.y >= m.frame_pt.1
-                && pt.y < m.frame_pt.3
-        })
-        .map(|m| m.scale)
-        .unwrap_or(snap.primary_scale);
-    Some(((pt.x * scale).round() as i32, (pt.y * scale).round() as i32))
+    Some((pt.x.round() as i32, pt.y.round() as i32))
 }
 
 pub fn is_primary_mouse_button_down() -> bool {
@@ -1015,6 +991,248 @@ pub fn set_window_cloaked_sync(win: &WebviewWindow, cloaked: bool) -> bool {
     set_window_cloaked_if(win, cloaked, || true)
 }
 
+fn notes_bridge_snapshot_rect_in_view(
+    win_top_left_pt: (f64, f64),
+    view_size_pt: (f64, f64),
+    bridge_rect_pt: (i32, i32, i32, i32),
+    view_flipped: bool,
+) -> NSRect {
+    let (vw, vh) = (view_size_pt.0.max(1.0), view_size_pt.1.max(1.0));
+    let (bx, by, bw, bh) = bridge_rect_pt;
+    let local_l = (f64::from(bx) - win_top_left_pt.0).clamp(0.0, vw);
+    let local_t = (f64::from(by) - win_top_left_pt.1).clamp(0.0, vh);
+    let local_r = (local_l + f64::from(bw.max(1))).clamp(local_l, vw);
+    let local_b = (local_t + f64::from(bh.max(1))).clamp(local_t, vh);
+    let y = if view_flipped { local_t } else { vh - local_b };
+    NSRect::new(
+        NSPoint::new(local_l, y),
+        NSSize::new((local_r - local_l).max(1.0), (local_b - local_t).max(1.0)),
+    )
+}
+
+unsafe fn find_snapshot_webview_in_subviews(
+    parent: &NSView,
+    depth: usize,
+) -> Option<Retained<NSView>> {
+    let subviews = parent.subviews();
+    for i in 0..subviews.count() {
+        let sub = subviews.objectAtIndex(i);
+        if sub.respondsToSelector(sel!(takeSnapshotWithConfiguration:completionHandler:)) {
+            return Some(sub);
+        }
+        if depth > 0 {
+            if let Some(found) = find_snapshot_webview_in_subviews(&sub, depth - 1) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+unsafe fn destroy_notes_bridge_on_main(_mtm: MainThreadMarker) {
+    let old = NOTES_BRIDGE_WINDOW.lock().ok().and_then(|mut g| g.take());
+    if let Some(SendBridgeWindow(bridge)) = old {
+        bridge.orderOut(None);
+        CATransaction::flush();
+    }
+}
+
+fn notify_bridge_ready(slot: &Mutex<Option<mpsc::SyncSender<bool>>>, ok: bool) {
+    if let Ok(mut guard) = slot.lock() {
+        if let Some(sender) = guard.take() {
+            let _ = sender.send(ok);
+        }
+    }
+}
+
+pub fn show_notes_freeze_bridge_sync(
+    win: &WebviewWindow,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) -> bool {
+    if w <= 0 || h <= 0 {
+        return false;
+    }
+    remember_app_handle(win.app_handle());
+    // Never block the AppKit main runloop waiting for an async WKWebView snapshot callback.
+    if MainThreadMarker::new().is_some() {
+        return false;
+    }
+    let my_seq = NOTES_BRIDGE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let (tx, rx) = mpsc::sync_channel::<bool>(1);
+    let tx_slot = Arc::new(Mutex::new(Some(tx)));
+
+    let win_clone = win.clone();
+    let tx_main = Arc::clone(&tx_slot);
+    if win
+        .run_on_main_thread(move || {
+            let Some(mtm) = MainThreadMarker::new() else {
+                notify_bridge_ready(&tx_main, false);
+                return;
+            };
+            if NOTES_BRIDGE_SEQ.load(Ordering::SeqCst) != my_seq {
+                notify_bridge_ready(&tx_main, false);
+                return;
+            }
+            unsafe {
+                destroy_notes_bridge_on_main(mtm);
+                let Some(ns_win) = ns_window_ref(&win_clone) else {
+                    notify_bridge_ready(&tx_main, false);
+                    return;
+                };
+                let Some(content_view) = ns_win.contentView() else {
+                    notify_bridge_ready(&tx_main, false);
+                    return;
+                };
+                let Some(webview) = find_snapshot_webview_in_subviews(&content_view, 4) else {
+                    notify_bridge_ready(&tx_main, false);
+                    return;
+                };
+                let Some(cfg_cls) = CStr::from_bytes_with_nul(b"WKSnapshotConfiguration\0")
+                    .ok()
+                    .and_then(AnyClass::get)
+                else {
+                    notify_bridge_ready(&tx_main, false);
+                    return;
+                };
+                let config: Option<Retained<AnyObject>> = msg_send![cfg_cls, new];
+                let Some(config) = config else {
+                    notify_bridge_ready(&tx_main, false);
+                    return;
+                };
+
+                let primary_h = primary_height_pt();
+                let win_tl = convert_cocoa_rect_to_top_left_pt(ns_win.frame(), primary_h);
+                let wv_bounds = webview.bounds();
+                let snap_rect = notes_bridge_snapshot_rect_in_view(
+                    (win_tl.0, win_tl.1),
+                    (wv_bounds.size.width, wv_bounds.size.height),
+                    (x, y, w, h),
+                    webview.isFlipped(),
+                );
+                let _: () = msg_send![&*config, setRect: snap_rect];
+                let _: () = msg_send![&*config, setAfterScreenUpdates: Bool::YES];
+
+                let floating_level = ns_win.level();
+                let floating_collection = ns_win.collectionBehavior();
+                let floating_scale = ns_win.backingScaleFactor().max(1.0);
+                let floating_win_num = ns_win.windowNumber();
+                let bridge_rect = NSRect::new(
+                    NSPoint::new(f64::from(x), primary_h - (f64::from(y) + f64::from(h))),
+                    NSSize::new(f64::from(w), f64::from(h)),
+                );
+
+                let tx_cb = Arc::clone(&tx_main);
+                let block: RcBlock<dyn Fn(*mut AnyObject, *mut AnyObject)> =
+                    RcBlock::new(move |img_ptr: *mut AnyObject, _err_ptr: *mut AnyObject| {
+                        if NOTES_BRIDGE_SEQ.load(Ordering::SeqCst) != my_seq || img_ptr.is_null() {
+                            notify_bridge_ready(&tx_cb, false);
+                            return;
+                        }
+                        let Some(mtm) = MainThreadMarker::new() else {
+                            notify_bridge_ready(&tx_cb, false);
+                            return;
+                        };
+                        unsafe {
+                            let bridge = NSWindow::initWithContentRect_styleMask_backing_defer(
+                                NSWindow::alloc(mtm),
+                                bridge_rect,
+                                NSWindowStyleMask::Borderless,
+                                NSBackingStoreType::Buffered,
+                                false,
+                            );
+                            bridge.setReleasedWhenClosed(false);
+                            bridge.setOpaque(false);
+                            bridge.setBackgroundColor(Some(&NSColor::clearColor()));
+                            bridge.setHasShadow(false);
+                            bridge.setIgnoresMouseEvents(true);
+                            bridge.setAnimationBehavior(NSWindowAnimationBehavior::None);
+                            bridge.setLevel(floating_level);
+                            bridge.setCollectionBehavior(floating_collection);
+
+                            let Some(cv) = bridge.contentView() else {
+                                notify_bridge_ready(&tx_cb, false);
+                                return;
+                            };
+                            cv.setWantsLayer(true);
+                            let Some(layer) = cv.layer() else {
+                                notify_bridge_ready(&tx_cb, false);
+                                return;
+                            };
+                            layer.setContentsScale(floating_scale);
+                            layer.setContents(Some(&*img_ptr));
+
+                            destroy_notes_bridge_on_main(mtm);
+                            bridge.orderWindow_relativeTo(
+                                NSWindowOrderingMode::Above,
+                                floating_win_num,
+                            );
+                            CATransaction::flush();
+                            if let Ok(mut guard) = NOTES_BRIDGE_WINDOW.lock() {
+                                *guard = Some(SendBridgeWindow(bridge));
+                            } else {
+                                bridge.orderOut(None);
+                                notify_bridge_ready(&tx_cb, false);
+                                return;
+                            }
+                            notify_bridge_ready(&tx_cb, true);
+                        }
+                    });
+
+                let _: () = msg_send![
+                    &*webview,
+                    takeSnapshotWithConfiguration: &*config,
+                    completionHandler: &*block
+                ];
+            }
+        })
+        .is_err()
+    {
+        return false;
+    }
+
+    match rx.recv_timeout(Duration::from_millis(220)) {
+        Ok(true) => true,
+        _ => {
+            let _ = NOTES_BRIDGE_SEQ.compare_exchange(
+                my_seq,
+                my_seq.wrapping_add(1),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+            false
+        }
+    }
+}
+
+pub fn hide_notes_freeze_bridge_sync(win: &WebviewWindow) {
+    NOTES_BRIDGE_SEQ.fetch_add(1, Ordering::SeqCst);
+    let has_bridge = NOTES_BRIDGE_WINDOW
+        .lock()
+        .ok()
+        .is_some_and(|g| g.is_some());
+    if !has_bridge {
+        return;
+    }
+    let _ = run_win_on_main_sync(win, 250, |mtm, _w| unsafe {
+        destroy_notes_bridge_on_main(mtm);
+    });
+}
+
+pub fn flush_compositor_sync() {
+    if MainThreadMarker::new().is_some() {
+        CATransaction::flush();
+        return;
+    }
+    if let Some(app) = current_app_handle() {
+        let _ = run_on_main_sync(&app, 120, |_mtm| {
+            CATransaction::flush();
+        });
+    }
+}
+
 pub fn set_window_cloaked_if<F>(win: &WebviewWindow, cloaked: bool, should_apply: F) -> bool
 where
     F: FnOnce() -> bool + Send + 'static,
@@ -1276,24 +1494,6 @@ pub fn lift_for_quick_capture(win: &WebviewWindow, layer: &str) {
 }
 
 #[allow(dead_code)]
-pub fn lift_for_alert(win: &WebviewWindow, layer: &str) -> bool {
-    let is_desktop = layer == "desktop";
-    let win_clone = win.clone();
-    run_win_on_main_sync(win, 200, move |_mtm, _w| unsafe {
-        let Some(ns_win) = ns_window_ref(&win_clone) else {
-            return false;
-        };
-        if is_desktop {
-            TEMP_FRONT_ACTIVE.store(true, Ordering::SeqCst);
-        }
-        ns_win.setLevel(floating_window_level());
-        ns_win.orderFrontRegardless();
-        true
-    })
-    .unwrap_or(false)
-}
-
-#[allow(dead_code)]
 pub fn show_window_no_activate(win: &WebviewWindow) {
     let win_clone = win.clone();
     let _ = win.run_on_main_thread(move || unsafe {
@@ -1395,8 +1595,8 @@ pub fn release_floating_focus(win: &WebviewWindow, prev_fg_raw: isize) {
 // =========================================================================
 
 pub fn get_window_rect(win: &WebviewWindow) -> Option<(i32, i32, i32, i32)> {
-    let pos = win.outer_position().ok()?;
-    let size = win.outer_size().ok()?;
+    let pos = win.desktop_position().ok()?;
+    let size = win.desktop_size().ok()?;
     Some((
         pos.x,
         pos.y,
@@ -1471,11 +1671,10 @@ fn compute_clamped_slide_layout(
     }
 }
 
-unsafe fn set_ns_window_origin_phys(ns_win: &NSWindow, x: i32, y: i32) {
-    let scale = ns_win.backingScaleFactor().max(1.0);
+unsafe fn set_ns_window_origin_pt(ns_win: &NSWindow, x: i32, y: i32) {
     let mut frame = ns_win.frame();
-    let lx = f64::from(x) / scale;
-    let ly = f64::from(y) / scale;
+    let lx = f64::from(x);
+    let ly = f64::from(y);
     frame.origin = NSPoint::new(lx, primary_height_pt() - (ly + frame.size.height));
     CATransaction::begin();
     CATransaction::setDisableActions(true);
@@ -1483,12 +1682,11 @@ unsafe fn set_ns_window_origin_phys(ns_win: &NSWindow, x: i32, y: i32) {
     CATransaction::commit();
 }
 
-unsafe fn set_ns_window_rect_phys(ns_win: &NSWindow, x: i32, y: i32, w: i32, h: i32) {
-    let scale = ns_win.backingScaleFactor().max(1.0);
-    let lx = f64::from(x) / scale;
-    let ly = f64::from(y) / scale;
-    let lw = (f64::from(w.max(1)) / scale).max(1.0);
-    let lh = (f64::from(h.max(1)) / scale).max(1.0);
+unsafe fn set_ns_window_rect_pt(ns_win: &NSWindow, x: i32, y: i32, w: i32, h: i32) {
+    let lx = f64::from(x);
+    let ly = f64::from(y);
+    let lw = f64::from(w.max(1));
+    let lh = f64::from(h.max(1));
     let frame = NSRect::new(
         NSPoint::new(lx, primary_height_pt() - (ly + lh)),
         NSSize::new(lw, lh),
@@ -1619,16 +1817,15 @@ unsafe fn apply_layer_clip_for_desired_pos(
     desired_y: i32,
     clip: Option<(i32, i32, i32, i32)>,
 ) {
-    let scale = ns_win.backingScaleFactor().max(1.0);
     let actual_frame = ns_win.frame();
     let actual_top_left = convert_cocoa_rect_to_top_left_pt(actual_frame, primary_height_pt());
-    let desired_origin_pt = (f64::from(desired_x) / scale, f64::from(desired_y) / scale);
+    let desired_origin_pt = (f64::from(desired_x), f64::from(desired_y));
     let clip_pt = clip.map(|(l, t, r, b)| {
         (
-            f64::from(l) / scale,
-            f64::from(t) / scale,
-            f64::from(r) / scale,
-            f64::from(b) / scale,
+            f64::from(l),
+            f64::from(t),
+            f64::from(r),
+            f64::from(b),
         )
     });
     let layout = compute_clamped_slide_layout(
@@ -1653,7 +1850,7 @@ pub fn move_window_hwnd_async(hwnd_raw: isize, x: i32, y: i32) {
             if win.ns_window().ok().map(|p| p as isize) == Some(hwnd_raw) {
                 unsafe {
                     if let Some(ns_win) = ns_window_ref(&win) {
-                        set_ns_window_origin_phys(ns_win, x, y);
+                        set_ns_window_origin_pt(ns_win, x, y);
                     }
                 }
             }
@@ -1674,7 +1871,7 @@ pub fn move_window_hwnd_sync(hwnd_raw: isize, x: i32, y: i32) {
             if win.ns_window().ok().map(|p| p as isize) == Some(hwnd_raw) {
                 unsafe {
                     if let Some(ns_win) = ns_window_ref(&win) {
-                        set_ns_window_origin_phys(ns_win, x, y);
+                        set_ns_window_origin_pt(ns_win, x, y);
                     }
                 }
             }
@@ -1725,7 +1922,7 @@ pub fn move_and_clip_window_sync(
             };
             CATransaction::begin();
             CATransaction::setDisableActions(true);
-            set_ns_window_origin_phys(ns_win, x, y);
+            set_ns_window_origin_pt(ns_win, x, y);
             apply_layer_clip_for_desired_pos(ns_win, x, y, clip);
             CATransaction::commit();
         }
@@ -1769,7 +1966,7 @@ pub fn swap_window_rect_and_clip_sync(
                     root_layer.setMask(Some(&empty_mask));
                 }
             }
-            set_ns_window_rect_phys(ns_win, x, y, w, h);
+            set_ns_window_rect_pt(ns_win, x, y, w, h);
             apply_layer_clip_for_desired_pos(ns_win, x, y, clip);
             CATransaction::commit();
         }
@@ -1782,9 +1979,9 @@ pub fn move_window_direct(win: &WebviewWindow, x: i32, y: i32) {
     let win_clone = win.clone();
     let _ = win.run_on_main_thread(move || unsafe {
         if let Some(ns_win) = ns_window_ref(&win_clone) {
-            set_ns_window_origin_phys(ns_win, x, y);
+            set_ns_window_origin_pt(ns_win, x, y);
         } else {
-            let _ = win_clone.set_position(PhysicalPosition::new(x, y));
+            let _ = win_clone.set_position(LogicalPosition::new(x, y));
         }
     });
 }
@@ -1793,10 +1990,10 @@ pub fn set_window_rect_direct(win: &WebviewWindow, x: i32, y: i32, w: i32, h: i3
     let win_clone = win.clone();
     let _ = win.run_on_main_thread(move || unsafe {
         if let Some(ns_win) = ns_window_ref(&win_clone) {
-            set_ns_window_rect_phys(ns_win, x, y, w, h);
+            set_ns_window_rect_pt(ns_win, x, y, w, h);
         } else {
-            let _ = win_clone.set_position(PhysicalPosition::new(x, y));
-            let _ = win_clone.set_size(PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
+            let _ = win_clone.set_position(LogicalPosition::new(x, y));
+            let _ = win_clone.set_size(LogicalSize::new(w.max(1) as u32, h.max(1) as u32));
         }
     });
 }
@@ -1805,11 +2002,11 @@ pub fn set_window_rect_sync(win: &WebviewWindow, x: i32, y: i32, w: i32, h: i32)
     let win_clone = win.clone();
     run_win_on_main_sync(win, 250, move |_mtm, _w| unsafe {
         if let Some(ns_win) = ns_window_ref(&win_clone) {
-            set_ns_window_rect_phys(ns_win, x, y, w, h);
+            set_ns_window_rect_pt(ns_win, x, y, w, h);
             true
         } else {
-            let _ = win_clone.set_position(PhysicalPosition::new(x, y));
-            let _ = win_clone.set_size(PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
+            let _ = win_clone.set_position(LogicalPosition::new(x, y));
+            let _ = win_clone.set_size(LogicalSize::new(w.max(1) as u32, h.max(1) as u32));
             true
         }
     })
@@ -2374,7 +2571,7 @@ mod tests {
     }
 
     #[test]
-    fn cocoa_rect_flips_y_origin_and_scales_to_physical_coordinates() {
+    fn cocoa_rect_flips_y_origin_and_keeps_desktop_points() {
         // 1440x900 logical Retina (2x) display with 25pt top menu bar and 65pt bottom Dock.
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1440.0, 900.0));
         let visible = NSRect::new(NSPoint::new(0.0, 65.0), NSSize::new(1440.0, 810.0));
@@ -2382,8 +2579,26 @@ mod tests {
         let work_pt = convert_cocoa_rect_to_top_left_pt(visible, 900.0);
         assert_eq!(frame_pt, (0.0, 0.0, 1440.0, 900.0));
         assert_eq!(work_pt, (0.0, 25.0, 1440.0, 835.0));
-        assert_eq!(scale_rect_to_phys(frame_pt, 2.0), (0, 0, 2880, 1800));
-        assert_eq!(scale_rect_to_phys(work_pt, 2.0), (0, 50, 2880, 1670));
+        assert_eq!(desktop_rect(frame_pt), (0, 0, 1440, 900));
+        assert_eq!(desktop_rect(work_pt), (0, 25, 1440, 835));
+    }
+
+    #[test]
+    fn mixed_density_desktops_are_contiguous_in_both_orders() {
+        for (left_scale, right_scale) in [(2.0, 1.0), (1.0, 2.0)] {
+            let monitor = |frame_pt| MacMonitorInfo {
+                frame_pt, mon_rect: desktop_rect(frame_pt), work_rect: desktop_rect(frame_pt),
+            };
+            let left = monitor((0.0, 0.0, 1440.0, 900.0));
+            let right = monitor((1440.0, 0.0, 3360.0, 1080.0));
+            let snap = ScreenSnapshot { primary_height_pt: 900.0, monitors: vec![left, right] };
+            let pos = |x, scale| tauri::PhysicalPosition::new(x, 0).to_logical::<i32>(scale).x;
+            let before = pos((1439.0 * left_scale) as i32, left_scale);
+            let after = pos((1440.0 * right_scale) as i32, right_scale);
+            assert_eq!(after - before, 1);
+            assert_eq!(find_monitor_for_point(&snap, before, 10).unwrap().mon_rect, left.mon_rect);
+            assert_eq!(find_monitor_for_point(&snap, after, 10).unwrap().mon_rect, right.mon_rect);
+        }
     }
 
     #[test]
@@ -2510,6 +2725,57 @@ mod tests {
             }
         );
         assert_eq!(img.resizingMode(), MACOS_IMAGE_RESIZING_MODE_STRETCH);
+    }
+
+    #[test]
+    fn notes_bridge_snapshot_rect_maps_expand_and_left_collapse_in_both_orientations() {
+        // Expand on left side: capture full 364x640 schedule pane at origin (0, 0).
+        let expand_unflipped = notes_bridge_snapshot_rect_in_view(
+            (1076.0, 100.0),
+            (364.0, 640.0),
+            (1076, 100, 364, 640),
+            false,
+        );
+        let expand_flipped = notes_bridge_snapshot_rect_in_view(
+            (1076.0, 100.0),
+            (364.0, 640.0),
+            (1076, 100, 364, 640),
+            true,
+        );
+        assert_eq!(expand_unflipped, NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(364.0, 640.0)));
+        assert_eq!(expand_flipped, NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(364.0, 640.0)));
+
+        // Collapse on left side: capture stationary right-side schedule slice [340..704].
+        let collapse_unflipped = notes_bridge_snapshot_rect_in_view(
+            (736.0, 100.0),
+            (704.0, 640.0),
+            (1076, 100, 364, 640),
+            false,
+        );
+        let collapse_flipped = notes_bridge_snapshot_rect_in_view(
+            (736.0, 100.0),
+            (704.0, 640.0),
+            (1076, 100, 364, 640),
+            true,
+        );
+        assert_eq!(collapse_unflipped, NSRect::new(NSPoint::new(340.0, 0.0), NSSize::new(364.0, 640.0)));
+        assert_eq!(collapse_flipped, NSRect::new(NSPoint::new(340.0, 0.0), NSSize::new(364.0, 640.0)));
+
+        // Sub-height vertical offset respects flipped vs AppKit bottom-left Y coordinates.
+        let sub_flipped = notes_bridge_snapshot_rect_in_view(
+            (736.0, 100.0),
+            (704.0, 640.0),
+            (1076, 120, 364, 500),
+            true,
+        );
+        let sub_unflipped = notes_bridge_snapshot_rect_in_view(
+            (736.0, 100.0),
+            (704.0, 640.0),
+            (1076, 120, 364, 500),
+            false,
+        );
+        assert_eq!(sub_flipped, NSRect::new(NSPoint::new(340.0, 20.0), NSSize::new(364.0, 500.0)));
+        assert_eq!(sub_unflipped, NSRect::new(NSPoint::new(340.0, 120.0), NSSize::new(364.0, 500.0)));
     }
 
     #[test]

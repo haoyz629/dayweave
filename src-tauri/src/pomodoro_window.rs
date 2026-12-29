@@ -5,8 +5,9 @@ use std::sync::{
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow};
 
+use crate::floating_window::{DesktopGeometry, DesktopPosition};
 use crate::{floating_window, pomodoro::PomodoroRuntime, AppState};
 
 pub const POMODORO_LABEL: &str = "pomodoro";
@@ -638,7 +639,7 @@ fn active_probe_point(app: &AppHandle) -> (i32, i32) {
     }
     if let Some(main_win) = app.get_webview_window("main") {
         if main_win.is_visible().unwrap_or(false) {
-            if let (Ok(pos), Ok(size)) = (main_win.outer_position(), main_win.outer_size()) {
+            if let (Ok(pos), Ok(size)) = (main_win.desktop_position(), main_win.desktop_size()) {
                 return (pos.x + size.width as i32 / 2, pos.y + size.height as i32 / 2);
             }
         }
@@ -652,12 +653,12 @@ fn active_probe_point(app: &AppHandle) -> (i32, i32) {
 fn animate_window_to(app: &AppHandle, win: &WebviewWindow, target_x: i32, target_y: i32) {
     let rt = app.state::<PomodoroWindowRuntime>();
     let gen = rt.anim_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    let Ok(cur) = win.outer_position() else {
-        let _ = win.set_position(PhysicalPosition::new(target_x, target_y));
+    let Ok(cur) = win.desktop_position() else {
+        let _ = win.set_position(DesktopPosition::new(target_x, target_y));
         return;
     };
     if (cur.x - target_x).abs() <= 2 && (cur.y - target_y).abs() <= 2 {
-        let _ = win.set_position(PhysicalPosition::new(target_x, target_y));
+        let _ = win.set_position(DesktopPosition::new(target_x, target_y));
         return;
     }
 
@@ -685,7 +686,7 @@ fn animate_window_to(app: &AppHandle, win: &WebviewWindow, target_x: i32, target
                 #[cfg(target_os = "macos")]
                 floating_window::win_move_direct(&w, x, y);
                 #[cfg(not(target_os = "macos"))]
-                let _ = w.set_position(PhysicalPosition::new(x, y));
+                let _ = w.set_position(DesktopPosition::new(x, y));
             } else {
                 return;
             }
@@ -795,8 +796,8 @@ fn ensure_hover_watcher(app: &AppHandle) {
 
             if let (Some((cx, cy)), Ok(pos), Ok(size)) = (
                 floating_window::win_get_cursor_pos(),
-                win.outer_position(),
-                win.outer_size(),
+                win.desktop_position(),
+                win.desktop_size(),
             ) {
                 let win_rect = (
                     pos.x,
@@ -804,7 +805,7 @@ fn ensure_hover_watcher(app: &AppHandle) {
                     pos.x + size.width as i32,
                     pos.y + size.height as i32,
                 );
-                let scale = win.scale_factor().unwrap_or(1.0);
+                let scale = win.desktop_scale();
                 let collapsed = dock_collapsed(&app_clone);
                 let slim_fin = is_dock_slim_active(&app_clone);
                 let mut hovered = cursor_in_pomodoro_hover_zone(
@@ -1071,7 +1072,7 @@ pub fn set_mini(app: &AppHandle, mini: bool) -> Result<PomodoroWindowStateDto, S
         let (next_w_log, next_h_log) = logical_size_for_mode(app, mini);
 
         if let Some((ax, ay)) = current_anchor_position(app).or_else(|| {
-            win.outer_position().ok().map(|p| (p.x, p.y))
+            win.desktop_position().ok().map(|p| (p.x, p.y))
         }) {
             let (probe_x, probe_y) = probe_point_for_anchor(&win, ax, ay, prev_w_log, prev_h_log);
             let work_rect = floating_window::win_monitor_work_rect(probe_x, probe_y);
@@ -1135,7 +1136,7 @@ pub fn set_mini_width(app: &AppHandle, width: f64) -> Result<(), String> {
         if let Some(win) = app.get_webview_window(POMODORO_LABEL) {
             let cur_h = current_mini_height(app);
             if let Some((ax, ay)) = current_anchor_position(app).or_else(|| {
-                win.outer_position().ok().map(|p| (p.x, p.y))
+                win.desktop_position().ok().map(|p| (p.x, p.y))
             }) {
                 let (probe_x, probe_y) = probe_point_for_anchor(&win, ax, ay, prev_width, cur_h);
                 let work_rect = floating_window::win_monitor_work_rect(probe_x, probe_y);
@@ -1231,8 +1232,8 @@ pub fn begin_mini_resize(app: &AppHandle, edge_str: &str) -> Result<(), String> 
     let Some((cx, cy)) = floating_window::win_get_cursor_pos() else {
         return Ok(());
     };
-    let pos = win.outer_position().map_err(|e| e.to_string())?;
-    let size = win.outer_size().map_err(|e| e.to_string())?;
+    let pos = win.desktop_position().map_err(|e| e.to_string())?;
+    let size = win.desktop_size().map_err(|e| e.to_string())?;
     let mid_x = pos.x + (size.width as i32) / 2;
     let mid_y = pos.y + (size.height as i32) / 2;
     let scale = floating_window::win_monitor_scale_factor(&win, mid_x, mid_y);
@@ -1305,7 +1306,7 @@ pub fn end_mini_resize(app: &AppHandle) -> Result<PomodoroWindowStateDto, String
                 );
                 floating_window::win_set_rect_direct(&win, nx, ny, nw, nh);
             }
-            if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
+            if let (Ok(pos), Ok(size)) = (win.desktop_position(), win.desktop_size()) {
                 let scale = s.scale.max(0.5);
                 let h_log = ((size.height as f64) / scale).clamp(MINI_MIN_HEIGHT, MINI_MAX_HEIGHT).round();
                 let min_w_log = min_mini_window_width_for_height(h_log);
@@ -1357,7 +1358,7 @@ pub fn reset_mini_size(app: &AppHandle) -> Result<PomodoroWindowStateDto, String
     if read_mini(app) {
         if let Some(win) = app.get_webview_window(POMODORO_LABEL) {
             if let Some((ax, ay)) = current_anchor_position(app).or_else(|| {
-                win.outer_position().ok().map(|p| (p.x, p.y))
+                win.desktop_position().ok().map(|p| (p.x, p.y))
             }) {
                 let (probe_x, probe_y) = probe_point_for_anchor(&win, ax, ay, prev_w, MINI_HEIGHT);
                 let work_rect = floating_window::win_monitor_work_rect(probe_x, probe_y);
@@ -1501,13 +1502,13 @@ fn sync_sidebar_avoidance_internal(app: &AppHandle, animate: bool) {
         (dock.origin(w_phys, h_phys, work), work, w_phys, h_phys, scale)
     } else if dock_released {
         let (raw_x, raw_y) = win
-            .outer_position()
+            .desktop_position()
             .ok()
             .map(|p| (p.x, p.y))
             .or_else(|| current_anchor_position(app))
             .unwrap_or((120, 120));
         let (probe_x, probe_y) = win
-            .outer_size()
+            .desktop_size()
             .ok()
             .map(|s| (raw_x + (s.width as i32) / 2, raw_y + (s.height as i32) / 2))
             .unwrap_or_else(|| probe_point_for_anchor(&win, raw_x, raw_y, w_log, h_log));
@@ -1521,7 +1522,7 @@ fn sync_sidebar_avoidance_internal(app: &AppHandle, animate: bool) {
     } else {
         let Some((x, y)) = current_anchor_position(app)
             .filter(|(ax, ay)| floating_window::win_is_point_on_any_monitor(*ax, *ay))
-            .or_else(|| win.outer_position().ok().map(|p| (p.x, p.y)))
+            .or_else(|| win.desktop_position().ok().map(|p| (p.x, p.y)))
         else {
             return;
         };
@@ -1549,10 +1550,10 @@ fn sync_sidebar_avoidance_internal(app: &AppHandle, animate: bool) {
     let prev_dodging = rt.dodging.swap(dodging, Ordering::SeqCst);
     let visible = win.is_visible().unwrap_or(false);
     let moved = win
-        .outer_position()
+        .desktop_position()
         .ok()
         .is_none_or(|p| (p.x - eff_x).abs() > 1 || (p.y - eff_y).abs() > 1);
-    let resized = win.outer_size().is_ok_and(|s| {
+    let resized = win.desktop_size().is_ok_and(|s| {
         (s.width as i32 - w_phys).abs() > 1 || (s.height as i32 - h_phys).abs() > 1
     });
     if resized || dock_released || (dock.is_some() && !animate && moved) {
@@ -1593,7 +1594,7 @@ pub fn begin_drag(app: &AppHandle) -> Result<(), String> {
     };
     let rt = app.state::<PomodoroWindowRuntime>();
     rt.anim_gen.fetch_add(1, Ordering::SeqCst);
-    let pos = win.outer_position().map_err(|e| e.to_string())?;
+    let pos = win.desktop_position().map_err(|e| e.to_string())?;
     if let Ok(mut guard) = rt.drag_session.lock() {
         *guard = Some(DragSession {
             start_cursor_x: cx,
@@ -1659,7 +1660,7 @@ pub fn update_drag(app: &AppHandle) -> Result<(), String> {
             DockEdge::Left | DockEdge::Right => (DOCK_SIDE_WIDTH, DOCK_SIDE_HEIGHT),
         };
         let (win_w, win_h) = win
-            .outer_size()
+            .desktop_size()
             .map(|s| (s.width as i32, s.height as i32))
             .unwrap_or_else(|_| ((fallback_w * scale).round() as i32, (fallback_h * scale).round() as i32));
         let cand_mid_x = (session.start_win_x + dx).clamp(dock_work.0, (dock_work.2 - win_w).max(dock_work.0)) + win_w / 2;
@@ -1705,7 +1706,7 @@ pub fn end_drag(app: &AppHandle) -> Result<(), String> {
         sync_sidebar_avoidance_internal(app, false);
         return Ok(());
     }
-    let size = win.outer_size().map_err(|e| e.to_string())?;
+    let size = win.desktop_size().map_err(|e| e.to_string())?;
     let (w, h) = (size.width as i32, size.height as i32);
     let (x, y) = (s.start_win_x + dx, s.start_win_y + dy);
     let previous = current_dock(app);

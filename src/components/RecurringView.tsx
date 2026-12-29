@@ -30,13 +30,23 @@ import {
   MIN_RECURRING_INTERVAL,
   normalizeRecurringInterval,
 } from "../utils/recurring";
+import { copyTextToClipboard } from "../utils/clipboard";
+import { formatTaskNotePreview } from "../utils/markdownNote";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
 import type { RecurringViewSnapshot } from "../utils/workspaceViewState";
+import { CopyIcon } from "./CopyIcon";
 import { FluentDatePicker } from "./FluentDatePicker";
 import { FluentSelect } from "./FluentSelect";
 import { FluentTimeField } from "./FluentTimeField";
+import { MarkdownNoteField } from "./MarkdownNoteEditor";
 import { SortableSubtasks } from "./SortableSubtasks";
-import { tip } from "./TooltipHost";
+import { noteTip, tip } from "./TooltipHost";
+
+const NoteIcon = () => (
+  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M3 4.25h10M3 8h7.5M3 11.75h5.25" />
+  </svg>
+);
 
 interface RecurringViewProps {
   rules: RecurringRule[];
@@ -52,6 +62,7 @@ interface RecurringViewProps {
   onToggleRule: (rule: RecurringRule) => void;
   onArchiveRule: (ruleId: string) => Promise<boolean>;
   onRestoreRule: (rule: RecurringRule) => Promise<boolean>;
+  onNotify?: (msg: string, isError?: boolean) => void;
 }
 
 type RecurringConfirmAction =
@@ -72,6 +83,7 @@ export function RecurringView({
   onToggleRule,
   onArchiveRule,
   onRestoreRule,
+  onNotify,
 }: RecurringViewProps) {
   const [tab, setTab] = useState<"active" | "archived">(() => initialSnapshot?.tab ?? "active");
   const scrollBodyRef = useRef<HTMLDivElement>(null);
@@ -103,7 +115,16 @@ export function RecurringView({
   const [subtasks, setSubtasks] = useState<RecurringSubtaskTemplate[]>([]);
   const [newSubText, setNewSubText] = useState("");
   const [editingSubtask, setEditingSubtask] = useState<{ id: string; text: string } | null>(null);
+  const [modalOpenSeq, setModalOpenSeq] = useState(0);
+  const [noteCopied, setNoteCopied] = useState(false);
+  const noteCopyTimerRef = useRef<number | null>(null);
   const subtaskEditBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    return () => {
+      if (noteCopyTimerRef.current) window.clearTimeout(noteCopyTimerRef.current);
+    };
+  }, []);
 
   const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags]);
 
@@ -127,7 +148,15 @@ export function RecurringView({
   useEffect(() => {
     if (!modalOpen) return;
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || pending.current) return;
+      if (
+        e.key !== "Escape" ||
+        e.defaultPrevented ||
+        e.isComposing ||
+        pending.current ||
+        document.querySelector("dialog[open]")
+      ) {
+        return;
+      }
       e.preventDefault();
       setModalOpen(false);
     }
@@ -195,6 +224,8 @@ export function RecurringView({
     setSubtasks([]);
     setNewSubText("");
     setEditingSubtask(null);
+    setNoteCopied(false);
+    setModalOpenSeq((n) => n + 1);
     setModalOpen(true);
   }
 
@@ -216,7 +247,26 @@ export function RecurringView({
     setSubtasks((rule.subtasks ?? []).map((s) => ({ id: s.id, text: s.text })));
     setNewSubText("");
     setEditingSubtask(null);
+    setNoteCopied(false);
+    setModalOpenSeq((n) => n + 1);
     setModalOpen(true);
+  }
+
+  async function handleCopyRuleNote() {
+    const text = note.trim();
+    if (!text) return;
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      setNoteCopied(true);
+      if (noteCopyTimerRef.current) window.clearTimeout(noteCopyTimerRef.current);
+      noteCopyTimerRef.current = window.setTimeout(() => {
+        setNoteCopied(false);
+        noteCopyTimerRef.current = null;
+      }, 1800);
+      onNotify?.("已复制备注");
+    } else {
+      onNotify?.("复制失败，请稍后重试", true);
+    }
   }
 
   function handleFrequencyChange(next: RecurrenceFrequency) {
@@ -439,6 +489,20 @@ export function RecurringView({
                         ? `归档于 ${formatRelativeTimestamp(r.updatedAt, todayDate)}`
                         : `下次安排：${computeNextOccurrenceLabel(r, todayDate, isStatutoryWorkday)}`}
                     </div>
+
+                    {(() => {
+                      const rawNote = r.note.trim();
+                      const preview = formatTaskNotePreview(r.note);
+                      if (!preview) return null;
+                      return (
+                        <div className="dw-recurring-card-note" {...noteTip(rawNote)}>
+                          <span className="dw-recurring-card-note-ico" aria-hidden="true">
+                            <NoteIcon />
+                          </span>
+                          <span className="dw-recurring-card-note-text">{preview}</span>
+                        </div>
+                      );
+                    })()}
 
                     <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 4 }}>
                       {isArchived ? (
@@ -905,6 +969,43 @@ export function RecurringView({
                         </p>
                       </div>
                     </div>
+                  </div>
+                  <div className="dw-insp-box dw-recurring-section dw-recurring-note-card">
+                    <div className="dw-recurring-section-head">
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                        <label className="dw-recurring-section-title" htmlFor="dw-recurring-note-field">
+                          备注模板
+                        </label>
+                        <span className="dw-recurring-note-hint">
+                          每次自动带出到任务块，也可在单次任务块中单独修改
+                        </span>
+                      </div>
+                      {note.trim().length > 0 && (
+                        <button
+                          type="button"
+                          className={`dw-drawer-note-copy-btn${noteCopied ? " is-copied" : ""}`}
+                          aria-label={noteCopied ? "已复制备注" : "复制备注"}
+                          onClick={() => void handleCopyRuleNote()}
+                          {...tip(noteCopied ? "已复制备注" : "复制备注", { side: "left" })}
+                        >
+                          <CopyIcon copied={noteCopied} size={13} />
+                        </button>
+                      )}
+                    </div>
+                    <MarkdownNoteField
+                      id="dw-recurring-note-field"
+                      value={note}
+                      onChange={setNote}
+                      readOnly={saving}
+                      defaultMode="wysiwyg"
+                      resetKey={`${editingRule?.id ?? "new"}:${modalOpenSeq}`}
+                      fixedHeight={116}
+                      compact
+                      placeholder="补充固定说明、会议链接或检查清单，支持 Markdown 与 / 插入格式…"
+                      expandTitle={`重复规则备注模板${title.trim() ? ` · ${title.trim()}` : ""}`}
+                      expandSubtitle="保存后默认应用到未单独改写备注的当日与后续重复任务块"
+                      onNotify={onNotify}
+                    />
                   </div>
                 </div>
 

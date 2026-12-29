@@ -71,6 +71,7 @@ interface WeekViewProps {
   subtaskParents: Task[];
   occurrences: RecurringOccurrence[];
   selectedTaskId: string | null;
+  selectedOccurrenceId?: string | null;
   justWovenTaskId?: string | null;
   pointerDropGhost?: { date: string; top: number; height: number; title: string } | null;
   allDayDropDate?: string | null;
@@ -79,6 +80,7 @@ interface WeekViewProps {
   onSelectDate: (date: string) => void;
   onEnterDayView: (date: string) => void;
   onOpenInspector: (taskId: string) => void;
+  onOpenOccurrenceInspector?: (occ: RecurringOccurrence) => void;
   onInspectRecurringRule?: (ruleId: string) => void;
   onToggleTaskDone: (task: Task) => void;
   onToggleSubtaskDone: (task: Task, subtaskId: string) => void;
@@ -198,6 +200,7 @@ export function WeekView({
   subtaskParents,
   occurrences,
   selectedTaskId,
+  selectedOccurrenceId = null,
   justWovenTaskId,
   pointerDropGhost = null,
   allDayDropDate = null,
@@ -206,6 +209,7 @@ export function WeekView({
   onSelectDate,
   onEnterDayView,
   onOpenInspector,
+  onOpenOccurrenceInspector,
   onInspectRecurringRule,
   onToggleTaskDone,
   onToggleSubtaskDone,
@@ -578,6 +582,7 @@ export function WeekView({
     occurrences,
     subtaskParents,
     onOpenInspector,
+    onOpenOccurrenceInspector,
     onInspectRecurringRule,
     onMoveOrResizeTask,
     onRequestRescheduleOccurrence,
@@ -591,6 +596,7 @@ export function WeekView({
     occurrences,
     subtaskParents,
     onOpenInspector,
+    onOpenOccurrenceInspector,
     onInspectRecurringRule,
     onMoveOrResizeTask,
     onRequestRescheduleOccurrence,
@@ -802,7 +808,10 @@ export function WeekView({
             deps.onOpenInspector(fin.entityId);
           } else if (fin.entityKind === "occ") {
             const occ = deps.occurrences.find((o) => o.id === fin.entityId);
-            if (occ) deps.onInspectRecurringRule?.(occ.ruleId);
+            if (occ) {
+              if (deps.onOpenOccurrenceInspector) deps.onOpenOccurrenceInspector(occ);
+              else deps.onInspectRecurringRule?.(occ.ruleId);
+            }
           } else if (fin.entityKind === "subtask") {
             const parentId = fin.entityId.split(":")[0];
             if (parentId) deps.onOpenInspector(parentId);
@@ -1311,15 +1320,17 @@ export function WeekView({
                         }}
                         onClick={(e) => {
                           e.stopPropagation();
-                          onInspectRecurringRule?.(occ.ruleId);
+                          if (onOpenOccurrenceInspector) onOpenOccurrenceInspector(occ);
+                          else onInspectRecurringRule?.(occ.ruleId);
                         }}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" || e.key === " ") {
                             e.preventDefault();
-                            onInspectRecurringRule?.(occ.ruleId);
+                            if (onOpenOccurrenceInspector) onOpenOccurrenceInspector(occ);
+                            else onInspectRecurringRule?.(occ.ruleId);
                           }
                         }}
-                        className={`dw-week-allday-bar ev-${getColorClass(occ.tagId)}${occ.done ? " is-done" : ""}`}
+                        className={`dw-week-allday-bar ev-${getColorClass(occ.tagId)}${occ.done ? " is-done" : ""}${selectedOccurrenceId === occ.id ? " is-selected" : ""}`}
                         {...taskTip(
                           {
                             title: occ.title,
@@ -2040,6 +2051,8 @@ export function WeekView({
                       const isShort = height <= 36;
                       const isTall = height >= 64;
                       const showMeta = height >= 44;
+                      const noteText = formatTaskNotePreview(occ.note);
+                      const showNote = height >= 82 && noteText.length > 0 && pos.density === "full";
                       const occSubs = occ.subtasks ?? [];
                       const subDone = occSubs.filter((s) => s.done).length;
                       const tg = getTag(occ.tagId);
@@ -2066,7 +2079,7 @@ export function WeekView({
                           }}
                           className={`dw-wk-event ev-${getColorClass(occ.tagId)} is-density-${pos.density}${
                             occ.done ? " is-done" : ""
-                          }${isShort ? " is-short" : ""}${isTall ? " is-tall" : ""}${
+                          }${selectedOccurrenceId === occ.id ? " is-selected" : ""}${isShort ? " is-short" : ""}${isTall ? " is-tall" : ""}${
                             isDragging ? " is-dragging" : ""
                           }${isPending ? " is-pending-reschedule" : ""}${
                             justWovenTaskId === occ.id ? " is-just-woven" : ""
@@ -2126,6 +2139,7 @@ export function WeekView({
                                 )}
                               </div>
                             )}
+                            {showNote && <div className="dw-wk-note">{noteText}</div>}
                           </div>
                           {isDragging && renderDragHud(startMin, duration, false, null)}
                           <div
@@ -2271,7 +2285,8 @@ export function WeekView({
                 onToggle: () => onToggleOccurrenceDone(o),
                 onOpen: () => {
                   setOverlapPopover(null);
-                  onInspectRecurringRule?.(o.ruleId);
+                  if (onOpenOccurrenceInspector) onOpenOccurrenceInspector(o);
+                  else onInspectRecurringRule?.(o.ruleId);
                 },
               };
             }

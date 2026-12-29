@@ -4,17 +4,41 @@ export type MarkdownInlineToken =
   | { type: "text"; text: string }
   | { type: "strong"; text: string }
   | { type: "em"; text: string }
+  | { type: "strong_em"; text: string }
+  | { type: "strike"; text: string }
+  | { type: "highlight"; text: string }
   | { type: "code"; text: string }
-  | { type: "link"; label: string; url: string };
+  | { type: "link"; label: string; url: string }
+  | { type: "br" };
+
+export interface MarkdownChecklistItem {
+  lineIndex: number;
+  done: boolean;
+  depth: number;
+  tokens: MarkdownInlineToken[];
+}
+
+export interface MarkdownListItem {
+  depth: number;
+  num?: number;
+  tokens: MarkdownInlineToken[];
+}
 
 export type MarkdownBlock =
-  | { type: "heading"; level: 1 | 2 | 3; tokens: MarkdownInlineToken[] }
-  | { type: "paragraph"; tokens: MarkdownInlineToken[] }
-  | { type: "blockquote"; tokens: MarkdownInlineToken[] }
-  | { type: "ul"; items: MarkdownInlineToken[][] }
-  | { type: "ol"; items: MarkdownInlineToken[][] }
-  | { type: "checklist"; items: { lineIndex: number; done: boolean; tokens: MarkdownInlineToken[] }[] }
+  | { type: "heading"; level: 1 | 2 | 3 | 4 | 5 | 6; tokens: MarkdownInlineToken[] }
+  | { type: "paragraph"; tokens: MarkdownInlineToken[]; indent?: number }
+  | { type: "blockquote"; blocks: MarkdownBlock[]; tokens: MarkdownInlineToken[]; indent?: number }
+  | { type: "ul"; items: MarkdownListItem[] }
+  | { type: "ol"; items: MarkdownListItem[] }
+  | { type: "checklist"; items: MarkdownChecklistItem[] }
   | { type: "code"; lang: string; code: string }
+  | { type: "hr" }
+  | {
+      type: "table";
+      headers: MarkdownInlineToken[][];
+      alignments: ("left" | "center" | "right")[];
+      rows: MarkdownInlineToken[][][];
+    }
   | { type: "details"; open: boolean; summary: MarkdownInlineToken[]; blocks: MarkdownBlock[] };
 
 export type MarkdownSnippetKind =
@@ -69,119 +93,509 @@ function trimUrlTrailing(rawUrl: string): { url: string; trailing: string } {
   return { url, trailing };
 }
 
-export function parseInlineMarkdown(raw: string): MarkdownInlineToken[] {
-  const tokens: MarkdownInlineToken[] = [];
-  const pattern =
-    /(`[^`\n]+`)|(\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\))|(\*\*([^*\n]+)\*\*)|(\*([^*\n]+)\*)|(https?:\/\/[^\s<>\u3000-\u303F\uFF00-\uFFEF\u4E00-\u9FFF]+)/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
+const HTML_NAMED_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+};
 
-  while ((match = pattern.exec(raw)) !== null) {
-    if (match.index > lastIndex) {
-      tokens.push({ type: "text", text: raw.slice(lastIndex, match.index) });
+function decodeProseHtmlEntities(raw: string): string {
+  if (!raw || !raw.includes("&")) return raw;
+  return raw.replace(/&(?:(amp|lt|gt|quot|apos|nbsp)|#(\d{1,7})|#x([0-9a-fA-F]{1,6}));/gi, (match, named, dec, hex) => {
+    if (named) {
+      return HTML_NAMED_ENTITIES[String(named).toLowerCase()] ?? match;
     }
-    if (match[1]) {
-      tokens.push({ type: "code", text: match[1].slice(1, -1) });
-    } else if (match[2]) {
-      tokens.push({ type: "link", label: match[3], url: match[4] });
-    } else if (match[5]) {
-      tokens.push({ type: "strong", text: match[6] });
-    } else if (match[7]) {
-      tokens.push({ type: "em", text: match[8] });
-    } else if (match[9]) {
-      const { url, trailing } = trimUrlTrailing(match[9]);
-      if (url.length > 8) {
-        tokens.push({ type: "link", label: url, url });
-        if (trailing) tokens.push({ type: "text", text: trailing });
-      } else {
-        tokens.push({ type: "text", text: match[9] });
+    const codePoint = dec ? Number.parseInt(dec, 10) : Number.parseInt(hex, 16);
+    if (!Number.isFinite(codePoint) || codePoint <= 0 || codePoint > 0x10ffff) return match;
+    if (codePoint === 0x00a0) return " ";
+    try {
+      return String.fromCodePoint(codePoint);
+    } catch {
+      return match;
+    }
+  });
+}
+
+function unescapeAndDecodeInlineText(raw: string): string {
+  if (!raw) return "";
+  const unescaped = raw.replace(/\\([\\`*_{}[\]()#+\-.!~|>=<])/g, "$1");
+  return decodeProseHtmlEntities(unescaped);
+}
+
+function isWordChar(ch: string | undefined): boolean {
+  return Boolean(ch && /[A-Za-z0-9_]/.test(ch));
+}
+
+function findDelimitedSpan(
+  raw: string,
+  start: number,
+  delim: string,
+  wordBoundary = false,
+): { inner: string; nextIndex: number } | null {
+  const len = delim.length;
+  if (!raw.startsWith(delim, start)) return null;
+  if (wordBoundary && start > 0 && isWordChar(raw[start - 1])) return null;
+  const contentStart = start + len;
+  if (contentStart >= raw.length) return null;
+  const firstCh = raw[contentStart];
+  if (firstCh === " " || firstCh === "\t" || firstCh === "\n" || firstCh === delim[0]) return null;
+
+  let i = contentStart;
+  while (i <= raw.length - len) {
+    if (raw[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (raw[i] === "\n") return null;
+    if (raw.startsWith(delim, i)) {
+      const prevCh = raw[i - 1];
+      const afterIdx = i + len;
+      const nextCh = raw[afterIdx];
+      const boundaryOk = !wordBoundary || !isWordChar(nextCh);
+      const notExtraSame = delim.length === 1 ? nextCh !== delim[0] : true;
+      if (prevCh !== " " && prevCh !== "\t" && boundaryOk && notExtraSame && i > contentStart) {
+        return { inner: raw.slice(contentStart, i), nextIndex: afterIdx };
       }
     }
-    lastIndex = pattern.lastIndex;
+    i += 1;
+  }
+  return null;
+}
+
+export function parseInlineMarkdown(raw: string): MarkdownInlineToken[] {
+  const tokens: MarkdownInlineToken[] = [];
+  if (!raw) return tokens;
+
+  const pushText = (text: string) => {
+    if (!text) return;
+    const prev = tokens[tokens.length - 1];
+    if (prev && prev.type === "text") {
+      prev.text += text;
+    } else {
+      tokens.push({ type: "text", text });
+    }
+  };
+
+  let i = 0;
+  const n = raw.length;
+  while (i < n) {
+    const ch = raw[i];
+
+    // CommonMark backslash escape
+    if (ch === "\\" && i + 1 < n && /[\\`*_{}[\]()#+\-.!~|>=<]/.test(raw[i + 1])) {
+      pushText(raw[i + 1]);
+      i += 2;
+      continue;
+    }
+
+    // Inline code span (supports single or multi-backtick spans)
+    if (ch === "`") {
+      let tickLen = 1;
+      while (i + tickLen < n && raw[i + tickLen] === "`") tickLen += 1;
+      const fence = "`".repeat(tickLen);
+      let searchFrom = i + tickLen;
+      let closeIdx = -1;
+      while (searchFrom < n) {
+        const found = raw.indexOf(fence, searchFrom);
+        if (found === -1) break;
+        const beforeOk = found === 0 || raw[found - 1] !== "`";
+        const afterOk = found + tickLen >= n || raw[found + tickLen] !== "`";
+        if (beforeOk && afterOk) {
+          closeIdx = found;
+          break;
+        }
+        searchFrom = found + 1;
+      }
+      if (closeIdx !== -1 && !raw.slice(i + tickLen, closeIdx).includes("\n")) {
+        let code = raw.slice(i + tickLen, closeIdx);
+        if (code.length >= 2 && code.startsWith(" ") && code.endsWith(" ") && code.trim().length > 0) {
+          code = code.slice(1, -1);
+        }
+        tokens.push({ type: "code", text: code });
+        i = closeIdx + tickLen;
+        continue;
+      }
+      pushText(fence);
+      i += tickLen;
+      continue;
+    }
+
+    // Safe inline HTML tags & autolinks
+    if (ch === "<") {
+      const brMatch = raw.slice(i).match(/^<br\s*\/?>/i);
+      if (brMatch) {
+        tokens.push({ type: "br" });
+        i += brMatch[0].length;
+        continue;
+      }
+      const autoLink = raw.slice(i).match(/^<(https?:\/\/[^<>\s]+|mailto:[^<>\s]+)>/i);
+      if (autoLink) {
+        const url = decodeProseHtmlEntities(autoLink[1]);
+        const label = url.replace(/^mailto:/i, "");
+        tokens.push({ type: "link", label, url });
+        i += autoLink[0].length;
+        continue;
+      }
+      const htmlTag = raw.slice(i).match(/^<(mark|del|s|strong|b|em|i)\b[^>]*>([\s\S]*?)<\/\1>/i);
+      if (htmlTag && !htmlTag[2].includes("\n")) {
+        const tagName = htmlTag[1].toLowerCase();
+        const inner = unescapeAndDecodeInlineText(htmlTag[2]);
+        if (tagName === "mark") {
+          tokens.push({ type: "highlight", text: inner });
+        } else if (tagName === "del" || tagName === "s") {
+          tokens.push({ type: "strike", text: inner });
+        } else if (tagName === "strong" || tagName === "b") {
+          tokens.push({ type: "strong", text: inner });
+        } else {
+          tokens.push({ type: "em", text: inner });
+        }
+        i += htmlTag[0].length;
+        continue;
+      }
+    }
+
+    // Markdown link [label](url)
+    if (ch === "[") {
+      const parsedLabel = parseMarkdownLinkLabel(raw, i);
+      if (parsedLabel && raw[parsedLabel.closeBracket + 1] === "(") {
+        const parsedDest = parseMarkdownLinkDestination(raw, parsedLabel.closeBracket + 1);
+        if (parsedDest) {
+          const url = decodeProseHtmlEntities(parsedDest.dest.trim());
+          if (/^(?:https?:\/\/|mailto:)/i.test(url)) {
+            const label = unescapeAndDecodeInlineText(parsedLabel.label.trim()) || url;
+            tokens.push({ type: "link", label, url });
+            i = parsedDest.closeParen + 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    // Delimited emphasis / strike / highlight
+    if (ch === "*") {
+      const triple = findDelimitedSpan(raw, i, "***");
+      if (triple) {
+        tokens.push({ type: "strong_em", text: unescapeAndDecodeInlineText(triple.inner) });
+        i = triple.nextIndex;
+        continue;
+      }
+      const dbl = findDelimitedSpan(raw, i, "**");
+      if (dbl) {
+        tokens.push({ type: "strong", text: unescapeAndDecodeInlineText(dbl.inner) });
+        i = dbl.nextIndex;
+        continue;
+      }
+      const single = findDelimitedSpan(raw, i, "*");
+      if (single) {
+        tokens.push({ type: "em", text: unescapeAndDecodeInlineText(single.inner) });
+        i = single.nextIndex;
+        continue;
+      }
+    }
+
+    if (ch === "_") {
+      const triple = findDelimitedSpan(raw, i, "___", true);
+      if (triple) {
+        tokens.push({ type: "strong_em", text: unescapeAndDecodeInlineText(triple.inner) });
+        i = triple.nextIndex;
+        continue;
+      }
+      const dbl = findDelimitedSpan(raw, i, "__", true);
+      if (dbl) {
+        tokens.push({ type: "strong", text: unescapeAndDecodeInlineText(dbl.inner) });
+        i = dbl.nextIndex;
+        continue;
+      }
+      const single = findDelimitedSpan(raw, i, "_", true);
+      if (single) {
+        tokens.push({ type: "em", text: unescapeAndDecodeInlineText(single.inner) });
+        i = single.nextIndex;
+        continue;
+      }
+    }
+
+    if (ch === "~") {
+      const strike = findDelimitedSpan(raw, i, "~~");
+      if (strike) {
+        tokens.push({ type: "strike", text: unescapeAndDecodeInlineText(strike.inner) });
+        i = strike.nextIndex;
+        continue;
+      }
+    }
+
+    if (ch === "=") {
+      const hl = findDelimitedSpan(raw, i, "==");
+      if (hl) {
+        tokens.push({ type: "highlight", text: unescapeAndDecodeInlineText(hl.inner) });
+        i = hl.nextIndex;
+        continue;
+      }
+    }
+
+    // Bare HTTP(S) URL
+    if ((ch === "h" || ch === "H") && /^https?:\/\//i.test(raw.slice(i))) {
+      const urlMatch = raw.slice(i).match(/^https?:\/\/[^\s<>\u3000-\u303F\uFF00-\uFFEF\u4E00-\u9FFF]+/i);
+      if (urlMatch) {
+        const { url, trailing } = trimUrlTrailing(urlMatch[0]);
+        const decodedUrl = decodeProseHtmlEntities(url);
+        if (decodedUrl.length > 8) {
+          tokens.push({ type: "link", label: decodedUrl, url: decodedUrl });
+          if (trailing) pushText(decodeProseHtmlEntities(trailing));
+        } else {
+          pushText(decodeProseHtmlEntities(urlMatch[0]));
+        }
+        i += urlMatch[0].length;
+        continue;
+      }
+    }
+
+    // HTML entity in prose (e.g. &amp; &lt; &gt; &nbsp; &#39;)
+    if (ch === "&") {
+      const entMatch = raw.slice(i).match(/^&(?:(?:amp|lt|gt|quot|apos|nbsp)|#\d{1,7}|#x[0-9a-fA-F]{1,6});/i);
+      if (entMatch) {
+        pushText(decodeProseHtmlEntities(entMatch[0]));
+        i += entMatch[0].length;
+        continue;
+      }
+    }
+
+    pushText(ch);
+    i += 1;
   }
 
-  if (lastIndex < raw.length) {
-    tokens.push({ type: "text", text: raw.slice(lastIndex) });
-  }
   return tokens;
 }
 
-export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
+function measureIndentWidth(ws: string): number {
+  let width = 0;
+  for (let i = 0; i < ws.length; i += 1) {
+    width += ws[i] === "\t" ? 4 : 1;
+  }
+  return width;
+}
+
+function resolveNestingDepth(indentWidth: number, stack: number[]): number {
+  while (stack.length > 0 && indentWidth < stack[stack.length - 1]) {
+    stack.pop();
+  }
+  if (stack.length === 0) {
+    stack.push(indentWidth);
+    return 0;
+  }
+  if (indentWidth > stack[stack.length - 1]) {
+    stack.push(indentWidth);
+  }
+  return Math.min(4, stack.length - 1);
+}
+
+function splitTableCells(line: string): string[] {
+  let trimmed = line.trim();
+  if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith("|") && !trimmed.endsWith("\\|")) trimmed = trimmed.slice(0, -1);
+  const cells: string[] = [];
+  let cur = "";
+  let inCode = false;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (ch === "\\" && i + 1 < trimmed.length) {
+      cur += ch + trimmed[i + 1];
+      i += 1;
+      continue;
+    }
+    if (ch === "`") {
+      inCode = !inCode;
+      cur += ch;
+      continue;
+    }
+    if (ch === "|" && !inCode) {
+      cells.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function parseTableAlignments(line: string): ("left" | "center" | "right")[] {
+  return splitTableCells(line).map((cell) => {
+    const c = cell.trim();
+    const left = c.startsWith(":");
+    const right = c.endsWith(":");
+    if (left && right) return "center";
+    if (right) return "right";
+    return "left";
+  });
+}
+
+function isEmptyPlaceholderOnly(text: string): boolean {
+  const t = text.trim();
+  return t === "" || t === "&nbsp;" || t === "\u00A0";
+}
+
+export function parseMarkdownBlocks(raw: string, lineOffset = 0): MarkdownBlock[] {
   const normalized = (raw ?? "").replace(/\r\n/g, "\n");
   if (!normalized.trim()) return [];
 
   const lines = normalized.split("\n");
   const blocks: MarkdownBlock[] = [];
-  let inCode = false;
+  let fenceChar = "";
+  let fenceLen = 0;
   let codeLang = "";
   let codeLines: string[] = [];
+  let listIndentStack: number[] = [];
+  let lastListDepth: number | null = null;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     const trimmed = line.trim();
 
-    if (trimmed.startsWith("```")) {
-      if (!inCode) {
-        inCode = true;
-        codeLang = trimmed.slice(3).trim();
-        codeLines = [];
-      } else {
+    if (fenceChar) {
+      const closeMatch = trimmed.match(/^(`{3,}|~{3,})[ \t]*$/);
+      if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
         blocks.push({ type: "code", lang: codeLang || "text", code: codeLines.join("\n") });
-        inCode = false;
+        fenceChar = "";
+        fenceLen = 0;
         codeLang = "";
         codeLines = [];
+      } else {
+        codeLines.push(line);
       }
       continue;
     }
 
-    if (inCode) {
-      codeLines.push(line);
+    const openFence = line.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
+    if (openFence && !(openFence[1][0] === "`" && openFence[2].includes("`"))) {
+      fenceChar = openFence[1][0];
+      fenceLen = openFence[1].length;
+      codeLang = openFence[2].trim().split(/\s+/)[0] ?? "";
+      codeLines = [];
+      listIndentStack = [];
+      lastListDepth = null;
       continue;
     }
 
-    if (!trimmed) continue;
+    if (!trimmed) {
+      continue;
+    }
+
+    if (isEmptyPlaceholderOnly(trimmed)) {
+      continue;
+    }
 
     if (/^[ \t]{0,3}<details(?:\s[^>]*)?>/i.test(line)) {
       const remaining = lines.slice(i).join("\n");
       const extracted = extractDetailsBlock(remaining);
       if (extracted) {
+        const bodyRaw = extracted.bodyRaw;
+        const bodyCharOffset = bodyRaw ? extracted.raw.indexOf(bodyRaw) : -1;
+        const bodyLineDelta =
+          bodyCharOffset > 0 ? extracted.raw.slice(0, bodyCharOffset).split("\n").length - 1 : 0;
         blocks.push({
           type: "details",
           open: extracted.open,
           summary: parseInlineMarkdown(extracted.summaryRaw || "折叠内容"),
-          blocks: parseMarkdownBlocks(extracted.bodyRaw),
+          blocks: parseMarkdownBlocks(bodyRaw, lineOffset + i + bodyLineDelta),
         });
         const consumedLines = extracted.raw.replace(/\n$/, "").split("\n").length;
         i += Math.max(0, consumedLines - 1);
+        listIndentStack = [];
+        lastListDepth = null;
         continue;
       }
     }
 
-    const headingMatch = line.match(/^(#{1,3})\s+(.+)$/);
+    // Horizontal rule (---, ***, ___)
+    if (isHorizontalRuleLine(line)) {
+      blocks.push({ type: "hr" });
+      listIndentStack = [];
+      lastListDepth = null;
+      continue;
+    }
+
+    // Headings (# through ######)
+    const headingMatch = line.match(/^[ \t]{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
     if (headingMatch) {
       blocks.push({
         type: "heading",
-        level: headingMatch[1].length as 1 | 2 | 3,
+        level: headingMatch[1].length as 1 | 2 | 3 | 4 | 5 | 6,
         tokens: parseInlineMarkdown(headingMatch[2]),
       });
+      listIndentStack = [];
+      lastListDepth = null;
       continue;
     }
 
-    const quoteMatch = line.match(/^>\s?(.*)$/);
-    if (quoteMatch) {
+    // GFM Table
+    if (trimmed.includes("|") && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
+      const headers = splitTableCells(line).map((cell) => parseInlineMarkdown(cell));
+      const alignments = parseTableAlignments(lines[i + 1]);
+      const rows: MarkdownInlineToken[][][] = [];
+      let rowIdx = i + 2;
+      while (rowIdx < lines.length) {
+        const rowLine = lines[rowIdx];
+        const rowTrim = rowLine.trim();
+        if (!rowTrim || !rowTrim.includes("|")) break;
+        if (/^[ \t]{0,3}(?:```|~~~|#{1,6}\s|>)/.test(rowLine)) break;
+        const cells = splitTableCells(rowLine);
+        while (cells.length < headers.length) cells.push("");
+        rows.push(cells.slice(0, headers.length).map((cell) => parseInlineMarkdown(cell)));
+        rowIdx += 1;
+      }
+      blocks.push({ type: "table", headers, alignments, rows });
+      i = rowIdx - 1;
+      listIndentStack = [];
+      lastListDepth = null;
+      continue;
+    }
+
+    // Blockquote (merges consecutive > lines and recursively parses inner blocks preserving exact lineIndex)
+    const quoteStartMatch = line.match(/^([ \t]*)>[ \t]?(.*)$/);
+    if (quoteStartMatch) {
+      const quoteIndentWidth = measureIndentWidth(quoteStartMatch[1]);
+      const quoteVisualIndent =
+        lastListDepth !== null && quoteIndentWidth >= 2 ? Math.min(4, lastListDepth + 1) : undefined;
+      const innerLines: string[] = [quoteStartMatch[2]];
+      const startLine = i;
+      let j = i + 1;
+      while (j < lines.length) {
+        const nextQuote = lines[j].match(/^([ \t]*)>[ \t]?(.*)$/);
+        if (!nextQuote) break;
+        innerLines.push(nextQuote[2]);
+        j += 1;
+      }
+      const childBlocks = parseMarkdownBlocks(innerLines.join("\n"), lineOffset + startLine);
+      const fallbackText = innerLines.map((l) => l.trim()).filter(Boolean).join(" ");
       blocks.push({
         type: "blockquote",
-        tokens: parseInlineMarkdown(quoteMatch[1]),
+        blocks: childBlocks,
+        tokens: parseInlineMarkdown(fallbackText),
+        indent: quoteVisualIndent,
       });
+      i = j - 1;
+      if (quoteVisualIndent === undefined) {
+        listIndentStack = [];
+        lastListDepth = null;
+      }
       continue;
     }
 
-    const checkMatch = line.match(/^[-*]\s+\[([ xX])\]\s+(.*)$/);
+    // Checklist (- [ ] / * [x] / + [ ], supporting nested indentation & empty items)
+    const checkMatch = line.match(/^([ \t]*)[-*+]\s+\[([ xX])\](?:[ \t]+(.*)|[ \t]*)$/);
     if (checkMatch) {
-      const item = {
-        lineIndex: i,
-        done: checkMatch[1].toLowerCase() === "x",
-        tokens: parseInlineMarkdown(checkMatch[2]),
+      const indentWidth = measureIndentWidth(checkMatch[1]);
+      const depth = resolveNestingDepth(indentWidth, listIndentStack);
+      lastListDepth = depth;
+      const rawText = checkMatch[3] ?? "";
+      const item: MarkdownChecklistItem = {
+        lineIndex: lineOffset + i,
+        done: checkMatch[2].toLowerCase() === "x",
+        depth,
+        tokens: isEmptyPlaceholderOnly(rawText) ? [] : parseInlineMarkdown(rawText),
       };
       const prev = blocks[blocks.length - 1];
       if (prev && prev.type === "checklist") {
@@ -192,37 +606,63 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       continue;
     }
 
-    const ulMatch = line.match(/^[-*]\s+(.+)$/);
+    // Unordered list (- / * / +, supporting nested indentation)
+    const ulMatch = line.match(/^([ \t]*)[-*+][ \t]+(.*)$/);
     if (ulMatch) {
-      const tokens = parseInlineMarkdown(ulMatch[1]);
+      const indentWidth = measureIndentWidth(ulMatch[1]);
+      const depth = resolveNestingDepth(indentWidth, listIndentStack);
+      lastListDepth = depth;
+      const rawText = ulMatch[2];
+      const item: MarkdownListItem = {
+        depth,
+        tokens: isEmptyPlaceholderOnly(rawText) ? [] : parseInlineMarkdown(rawText),
+      };
       const prev = blocks[blocks.length - 1];
       if (prev && prev.type === "ul") {
-        prev.items.push(tokens);
+        prev.items.push(item);
       } else {
-        blocks.push({ type: "ul", items: [tokens] });
+        blocks.push({ type: "ul", items: [item] });
       }
       continue;
     }
 
-    const olMatch = line.match(/^\d+\.\s+(.+)$/);
+    // Ordered list (1. / 1), supporting nested indentation)
+    const olMatch = line.match(/^([ \t]*)(\d+)[.)][ \t]+(.*)$/);
     if (olMatch) {
-      const tokens = parseInlineMarkdown(olMatch[1]);
+      const indentWidth = measureIndentWidth(olMatch[1]);
+      const depth = resolveNestingDepth(indentWidth, listIndentStack);
+      lastListDepth = depth;
+      const rawText = olMatch[3];
+      const item: MarkdownListItem = {
+        depth,
+        num: Number.parseInt(olMatch[2], 10),
+        tokens: isEmptyPlaceholderOnly(rawText) ? [] : parseInlineMarkdown(rawText),
+      };
       const prev = blocks[blocks.length - 1];
       if (prev && prev.type === "ol") {
-        prev.items.push(tokens);
+        prev.items.push(item);
       } else {
-        blocks.push({ type: "ol", items: [tokens] });
+        blocks.push({ type: "ol", items: [item] });
       }
       continue;
     }
 
+    // Paragraph (preserve subtle visual indent if indented continuation under a list item)
+    const leadWsMatch = line.match(/^([ \t]*)/);
+    const indentWidth = leadWsMatch ? measureIndentWidth(leadWsMatch[1]) : 0;
+    const isListContinuation = lastListDepth !== null && indentWidth >= 2;
+    if (!isListContinuation) {
+      listIndentStack = [];
+      lastListDepth = null;
+    }
     blocks.push({
       type: "paragraph",
-      tokens: parseInlineMarkdown(line),
+      tokens: parseInlineMarkdown(isListContinuation ? trimmed : line),
+      indent: isListContinuation ? Math.min(4, (lastListDepth ?? 0) + 1) : undefined,
     });
   }
 
-  if (inCode) {
+  if (fenceChar) {
     blocks.push({ type: "code", lang: codeLang || "text", code: codeLines.join("\n") });
   }
 
@@ -233,9 +673,10 @@ export function toggleMarkdownChecklistLine(content: string, lineIndex: number):
   const hasCrlf = content.includes("\r\n");
   const lines = content.replace(/\r\n/g, "\n").split("\n");
   if (lineIndex < 0 || lineIndex >= lines.length) return content;
-  lines[lineIndex] = lines[lineIndex].replace(/^([-*]\s+\[)([ xX])(\]\s+)/, (_, p1, mark, p3) => {
-    return `${p1}${mark.toLowerCase() === "x" ? " " : "x"}${p3}`;
-  });
+  lines[lineIndex] = lines[lineIndex].replace(
+    /^((?:[ \t]*>[ \t]?)*[ \t]*[-*+]\s+\[)([ xX])(\](?:[ \t]+|$))/,
+    (_, p1, mark, p3) => `${p1}${mark.toLowerCase() === "x" ? " " : "x"}${p3}`,
+  );
   return lines.join(hasCrlf ? "\r\n" : "\n");
 }
 
@@ -637,6 +1078,27 @@ function stripInlineMarkdown(
     if (line === prev) break;
   }
 
+  // Decode common HTML entities in prose (single pass, leaving protected inline code & URLs untouched).
+  line = line.replace(/&(amp|lt|gt|quot|apos|#39|nbsp);/gi, (match, name: string) => {
+    switch (name.toLowerCase()) {
+      case "amp":
+        return "&";
+      case "lt":
+        return "<";
+      case "gt":
+        return ">";
+      case "quot":
+        return '"';
+      case "apos":
+      case "#39":
+        return "'";
+      case "nbsp":
+        return " ";
+      default:
+        return match;
+    }
+  });
+
   if (saved.length > 0) {
     const tokenRe = new RegExp(`${sentinel}(\\d+)\uE001`, "g");
     line = line.replace(tokenRe, (_, rawIdx: string) => saved[Number(rawIdx)] ?? "");
@@ -800,7 +1262,8 @@ function markdownToPlainText(content: string, options: PlainTextMarkdownOptions 
         line = line
           .replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, "")
           .replace(/^\s*[-*+]\s+\[[ xX]\]\s*$/, "")
-          .replace(/^\s*[-*+]\s+/, "");
+          .replace(/^\s*[-*+]\s+/, "")
+          .replace(/^\s*[-*+]\s*$/, "");
         if (stripOrderedListMarkers) {
           line = line.replace(/^\s*\d+\.\s+/, "");
         } else {
@@ -940,7 +1403,7 @@ export function getNoteContentStats(content: string): NoteContentStats {
       continue;
     }
     if (inFence) continue;
-    const check = line.match(/^\s*[-*]\s+\[([ xX])\]\s+/);
+    const check = line.match(/^(?:[ \t]*>[ \t]?)*[ \t]*[-*+]\s+\[([ xX])\](?:[ \t]+|$)/);
     if (check) {
       tasksTotal += 1;
       if (check[1].toLowerCase() === "x") tasksDone += 1;

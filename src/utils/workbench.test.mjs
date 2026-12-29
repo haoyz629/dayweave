@@ -207,6 +207,7 @@ test("newTaskShortcut validates, normalizes, blocks reserved/floating conflicts,
   assert.equal(parseSettingsMap({}).newTaskShortcut, "Ctrl+N");
   assert.equal(parseSettingsMap({ "ui.shortcut.new_task": "Ctrl+Shift+N" }).newTaskShortcut, "Ctrl+Shift+N");
   assert.equal(parseSettingsMap({ "ui.shortcut.new_task": "" }).newTaskShortcut, "");
+  assert.equal(parseSettingsMap({ "ui.shortcut.new_task": "Ctrl+Space" }).newTaskShortcut, "Ctrl+Space");
   assert.equal(parseSettingsMap({ "ui.shortcut.new_task": "Ctrl+Z" }).newTaskShortcut, "Ctrl+N");
 });
 
@@ -769,7 +770,7 @@ test("findConflictingSubtaskSchedules detects out-of-range, mode-change, and rem
 });
 
 test("formatSubtaskCompletionMeta formats same-day, cross-day, and cross-year timestamps cleanly", () => {
-  const localIso = (y, m, d, hh, mm) => new Date(y, m - 1, d, hh, mm, 0, 0).toISOString();
+  const localIso = (y, m, d, hh, mm) => new Date(Date.UTC(y, m - 1, d, hh - 8, mm)).toISOString();
   const sameDay = formatSubtaskCompletionMeta(
     { id: "s1", text: "a", done: true, completedAt: localIso(2026, 12, 14, 9, 5) },
     "2026-12-14",

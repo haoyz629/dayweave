@@ -6,7 +6,18 @@ import {
   computeChangedSubtaskDoneIds,
   mergeReorderedSubtaskSubset,
   partitionHistoricalSubtasks,
+  formatSubtaskCompletionMeta,
+  subtaskCompletionDate,
+  subtaskCompletionLabel,
 } from "./subtaskSchedule.ts";
+
+test("completion labels and history share the Shanghai midnight boundary", () => {
+  const task = { completedAt: "2026-12-31T16:05:00Z" };
+  assert.equal(subtaskCompletionDate(task.completedAt), "2027-01-01");
+  assert.equal(subtaskCompletionLabel(task, "2027-01-01"), "✓ 00:05");
+  assert.equal(formatSubtaskCompletionMeta(task, "2027-01-01").full, "完成于 2027-01-01 00:05");
+  assert.equal(subtaskCompletionDate("2026-12-31T15:59:59Z"), "2026-12-31");
+});
 
 function sampleTask(done = false, subtasks = []) {
   return {

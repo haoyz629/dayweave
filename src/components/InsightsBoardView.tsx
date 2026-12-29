@@ -75,11 +75,13 @@ interface InsightsBoardViewProps {
   recurringRules: RecurringRule[];
   todayDate: string;
   selectedTaskId: string | null;
+  selectedOccurrenceId?: string | null;
   holidayKey: string;
   occurrenceVersion: number;
   initialSnapshot?: InsightsViewSnapshot;
   snapshotGetterRef?: MutableRefObject<(() => InsightsViewSnapshot) | null>;
   onOpenInspector: (taskId: string) => void;
+  onOpenOccurrenceInspector?: (occ: RecurringOccurrence) => void;
   onInspectRecurringRule: (ruleId: string) => void;
   onToggleTaskDone: (task: Task) => void;
   onToggleSubtaskDone: (task: Task, subtaskId: string) => void;
@@ -122,11 +124,13 @@ export function InsightsBoardView({
   recurringRules,
   todayDate,
   selectedTaskId,
+  selectedOccurrenceId = null,
   holidayKey,
   occurrenceVersion,
   initialSnapshot,
   snapshotGetterRef,
   onOpenInspector,
+  onOpenOccurrenceInspector,
   onInspectRecurringRule,
   onToggleTaskDone,
   onToggleSubtaskDone,
@@ -2413,15 +2417,22 @@ export function InsightsBoardView({
                                   key={entry.rowKey}
                                   role="button"
                                   tabIndex={0}
-                                  className={`dw-task-row${it.taskRef && selectedTaskId === it.taskRef.id ? " is-selected" : ""}`}
+                                  className={`dw-task-row${
+                                    (it.taskRef && selectedTaskId === it.taskRef.id) ||
+                                    (it.occRef && selectedOccurrenceId === it.occRef.id)
+                                      ? " is-selected"
+                                      : ""
+                                  }`}
                                   onClick={() => {
                                     if (it.taskRef) onOpenInspector(it.taskRef.id);
+                                    else if (it.occRef && onOpenOccurrenceInspector) onOpenOccurrenceInspector(it.occRef);
                                     else if (it.ruleId) onInspectRecurringRule(it.ruleId);
                                   }}
                                   onKeyDown={(e) => {
                                     if (e.key === "Enter" || e.key === " ") {
                                       e.preventDefault();
                                       if (it.taskRef) onOpenInspector(it.taskRef.id);
+                                      else if (it.occRef && onOpenOccurrenceInspector) onOpenOccurrenceInspector(it.occRef);
                                       else if (it.ruleId) onInspectRecurringRule(it.ruleId);
                                     }
                                   }}

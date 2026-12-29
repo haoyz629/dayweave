@@ -363,6 +363,17 @@ impl Database {
         self.get_note(&id)
     }
 
+    // Called under the same database lock used by MCP. Preserve both versions
+    // when an editor's debounce overlaps another writer.
+    pub fn save_note_draft(&mut self, note_id: &str, expected_updated_at: &str, mut input: NoteInput) -> AppResult<NoteDto> {
+        let current = self.get_note(note_id)?;
+        if current.updated_at != expected_updated_at || current.deleted_at.is_some() {
+            input.title = format!("{}（冲突副本）", input.title.trim());
+            return self.create_note(input);
+        }
+        self.update_note(note_id, input)
+    }
+
     pub fn update_note(&mut self, note_id: &str, input: NoteInput) -> AppResult<NoteDto> {
         let existing = self.get_note(note_id)?;
         if existing.deleted_at.is_some() {
@@ -558,6 +569,24 @@ mod tests {
         let purged = db.empty_trash(super::super::TrashKind::Note).unwrap();
         assert_eq!(purged, 1);
         assert!(db.get_note(&first.id).is_err());
+    }
+
+    #[test]
+    fn stale_draft_cannot_replace_an_external_append() {
+        let mut db = Database::in_memory().unwrap();
+        let draft = |text: &str| NoteInput {
+            title: "记录".into(), content: text.into(), group_id: String::new(),
+            tag_id: String::new(), pinned: false, linked_date: String::new(),
+        };
+        let note = db.create_note(draft("初稿")).unwrap();
+        let saved = db.save_note_draft(&note.id, &note.updated_at, draft("编辑")).unwrap();
+        assert_eq!(saved.id, note.id);
+        let external = db.append_note(&note.id, "MCP").unwrap();
+        let copy = db.save_note_draft(&note.id, &saved.updated_at, draft("本地")).unwrap();
+        assert_ne!(copy.id, note.id);
+        assert_eq!(copy.content, "本地");
+        assert_eq!(db.get_note(&note.id).unwrap(), external);
+        assert_eq!(db.list_notes(false).unwrap().len(), 2);
     }
 
     #[test]

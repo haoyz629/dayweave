@@ -10,8 +10,11 @@ const ACCELERATOR: &str = "https://gh-proxy.org/";
 const OFFICIAL_GRACE_AFTER_PROXY: Duration = Duration::from_secs(3);
 const VERSION_CHANGED: &str = "可用版本已变化，请重新检查更新";
 
-fn accepts_installer_for_os(url: &Url, version: &str, is_macos: bool) -> bool {
-    let expected_ext = if is_macos { ".app.tar.gz" } else { ".exe" };
+fn accepts_installer_for_os(url: &Url, version: &str, mac_arch: Option<&str>) -> bool {
+    let expected = match mac_arch {
+        Some(arch) => format!("Dayweave_{version}_{arch}.app.tar.gz"),
+        None => format!("dayweave_{version}_x64-setup.exe"),
+    };
     url.scheme() == "https"
         && url.username().is_empty()
         && url.password().is_none()
@@ -19,12 +22,16 @@ fn accepts_installer_for_os(url: &Url, version: &str, is_macos: bool) -> bool {
         && url.host_str() == Some("github.com")
         && url.query().is_none()
         && url.fragment().is_none()
-        && url.path().strip_prefix(&format!("{GITHUB_RELEASE_PATH}v{version}/"))
-            .is_some_and(|name| !name.contains('/') && name.ends_with(expected_ext))
+        && url.path() == format!("{GITHUB_RELEASE_PATH}v{version}/{expected}")
 }
 
 fn accepts_installer(url: &Url, version: &str) -> bool {
-    accepts_installer_for_os(url, version, cfg!(target_os = "macos"))
+    let arch = if cfg!(target_os = "macos") {
+        Some(if cfg!(target_arch = "aarch64") { "aarch64" } else { "x64" })
+    } else {
+        None
+    };
+    accepts_installer_for_os(url, version, arch)
 }
 
 fn accelerated(url: &Url) -> Url {
@@ -280,16 +287,20 @@ mod tests {
     fn only_official_installer_urls_for_the_announced_version_are_accepted() {
         let valid_win = "https://github.com/haoyz629/dayweave/releases/download/v0.2.11/dayweave_0.2.11_x64-setup.exe";
         let url_win = Url::parse(valid_win).unwrap();
-        assert!(accepts_installer_for_os(&url_win, "0.2.11", false));
-        assert!(!accepts_installer_for_os(&url_win, "0.2.11", true));
+        assert!(accepts_installer_for_os(&url_win, "0.2.11", None));
+        assert!(!accepts_installer_for_os(&url_win, "0.2.11", Some("aarch64")));
         assert_eq!(accelerated(&url_win).as_str(), format!("{ACCELERATOR}{valid_win}"));
-        assert!(!accepts_installer_for_os(&url_win, "0.2.12", false));
+        assert!(!accepts_installer_for_os(&url_win, "0.2.12", None));
 
         let valid_mac = "https://github.com/haoyz629/dayweave/releases/download/v0.2.20/Dayweave_0.2.20_aarch64.app.tar.gz";
         let url_mac = Url::parse(valid_mac).unwrap();
-        assert!(accepts_installer_for_os(&url_mac, "0.2.20", true));
-        assert!(!accepts_installer_for_os(&url_mac, "0.2.20", false));
-        assert!(!accepts_installer_for_os(&url_mac, "0.2.19", true));
+        let intel = Url::parse(&valid_mac.replace("aarch64", "x64")).unwrap();
+        assert!(accepts_installer_for_os(&intel, "0.2.20", Some("x64")));
+        assert!(!accepts_installer_for_os(&intel, "0.2.20", Some("aarch64")));
+        assert!(!accepts_installer_for_os(&url_mac, "0.2.20", Some("x64")));
+        assert!(accepts_installer_for_os(&url_mac, "0.2.20", Some("aarch64")));
+        assert!(!accepts_installer_for_os(&url_mac, "0.2.20", None));
+        assert!(!accepts_installer_for_os(&url_mac, "0.2.19", Some("aarch64")));
 
         for invalid in [
             valid_win.replace("https:", "http:"),
@@ -299,7 +310,7 @@ mod tests {
             valid_win.replace("v0.2.11/", "v0.2.11/nested/"),
             format!("{ACCELERATOR}{valid_win}"),
         ] {
-            assert!(!accepts_installer_for_os(&Url::parse(&invalid).unwrap(), "0.2.11", false));
+            assert!(!accepts_installer_for_os(&Url::parse(&invalid).unwrap(), "0.2.11", None));
         }
         for invalid in [
             valid_mac.replace("https:", "http:"),
@@ -308,7 +319,7 @@ mod tests {
             valid_mac.replace("v0.2.20/", "v0.2.20/nested/"),
             format!("{ACCELERATOR}{valid_mac}"),
         ] {
-            assert!(!accepts_installer_for_os(&Url::parse(&invalid).unwrap(), "0.2.20", true));
+            assert!(!accepts_installer_for_os(&Url::parse(&invalid).unwrap(), "0.2.20", Some("aarch64")));
         }
     }
 

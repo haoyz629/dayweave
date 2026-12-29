@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -7,6 +7,8 @@ import test from "node:test";
 import {
   buildUpdateManifest,
   validateInstallerUrl,
+  verifyReleaseDirectory,
+  resolveLocalMacUpdaterArtifacts,
   verifyMinisignSignature,
 } from "./generate-update-manifest.mjs";
 import {
@@ -103,6 +105,42 @@ test("buildUpdateManifest builds and merges Windows + macOS platforms with verif
       merged.platforms["darwin-x86_64"].url,
       "https://github.com/haoyz629/dayweave/releases/download/v0.2.5/Dayweave_0.2.5_x64.app.tar.gz",
     );
+
+    const config = { version: "0.2.5", pubkey: TEST_PUBLIC_KEY };
+    for (const [key, other] of [["darwin-aarch64", "darwin-x86_64"], ["darwin-x86_64", "darwin-aarch64"]]) {
+      assert.throws(() => validateInstallerUrl(merged.platforms[other].url, config.version, key));
+    }
+    assert.throws(() => buildUpdateManifest({ ...config, artifacts: {
+      "darwin-aarch64": { filePath: macX64File, url: merged.platforms["darwin-aarch64"].url },
+    } }), /本地文件名/);
+    const localMac = (target, file) => {
+      const folder = path.join(dir, "src-tauri", "target", target, "release", "bundle", "macos");
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(path.join(folder, path.basename(file)), TEST_PAYLOAD);
+    };
+    localMac("aarch64-apple-darwin", macArmFile);
+    assert.throws(() => resolveLocalMacUpdaterArtifacts(config.version, dir), /两个更新包/);
+    localMac("x86_64-apple-darwin", macX64File);
+    assert.equal(Object.keys(resolveLocalMacUpdaterArtifacts(config.version, dir)).length, 2);
+    const release = mkdtempSync(path.join(dir, "final-"));
+    const verify = () => verifyReleaseDirectory(release, config);
+    const manifestFile = path.join(release, "latest.json");
+    for (const file of [winFile, macArmFile, macX64File]) {
+      writeFileSync(path.join(release, path.basename(file)), TEST_PAYLOAD);
+    }
+    for (const arch of ["aarch64", "x64"]) writeFileSync(path.join(release, `Dayweave_0.2.5_${arch}.dmg`), "dmg");
+    writeFileSync(manifestFile, JSON.stringify(winManifest));
+    assert.throws(verify, /清单/);
+    writeFileSync(manifestFile, JSON.stringify(merged));
+    assert.equal(verify(), config.version);
+    const win = path.join(release, path.basename(winFile));
+    writeFileSync(win, "tampered");
+    assert.throws(verify, /签名/);
+    rmSync(win);
+    assert.throws(verify, /缺少/);
+    writeFileSync(win, TEST_PAYLOAD);
+    writeFileSync(path.join(release, "extra.sig"), "extra");
+    assert.throws(verify, /额外/);
 
     // 3. Merging a mismatched base version must be rejected.
     assert.throws(

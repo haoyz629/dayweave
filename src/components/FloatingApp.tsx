@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useHolidayCalendarSync } from "../holiday-calendar-sync";
 import {
+  animateFloatingNotesWing,
   beginFloatingDrag,
   beginFloatingResize,
   createNote,
@@ -33,6 +34,7 @@ import {
   onWorkspaceUpdated,
   openMainWindowFocus,
   openPomodoroWindow,
+  restoreNote,
   togglePomodoroWindow,
   rescheduleRecurringOccurrence,
   setFloatingAppearance,
@@ -41,16 +43,19 @@ import {
   setFloatingEdgeSnap,
   setFloatingLayer,
   setFloatingLocked,
+  setFloatingNotesOpen,
   setFloatingTheme,
   setFloatingView,
   setRecurringOccurrenceState,
   setRecurringOccurrenceSubtaskDone,
   setSubtaskDone,
   setSubtaskSchedule,
+  softDeleteNote,
   syncMainWindowTheme,
   undockFloatingWindow,
   updateFloatingDrag,
   updateFloatingResize,
+  updateNote,
   updateTask,
 } from "../tauri";
 import { subtaskCompletionLabel } from "../utils/subtaskSchedule";
@@ -65,7 +70,9 @@ import type {
   FloatingState,
   FloatingTheme,
   FloatingView,
+  Note,
   NoteGroup,
+  NoteInput,
   Priority,
   RecurringOccurrence,
   ResolvedTheme,
@@ -126,6 +133,7 @@ import {
   type FloatingOverlapInfo,
 } from "../utils/floatingWeek";
 import { SortableSubtasks } from "./SortableSubtasks";
+import { FloatingNotesWing } from "./FloatingNotesWing";
 import {
   FocusIcon,
   flowTimerText,
@@ -147,6 +155,90 @@ const WEEKDAY_TINY = ["周日", "周一", "周二", "周三", "周四", "周五"
 const WEEKDAY_MON0_FULL = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"] as const;
 const BOARD_SPAN_HEIGHT = 16;
 const BOARD_SPAN_GAP = 2;
+
+type NotesWingAnimState =
+  | null
+  | "prep-open"
+  | "open-start"
+  | "opening"
+  | "prep-close"
+  | "closing"
+  | "close-settle";
+
+function waitFrames(count = 2): Promise<void> {
+  return new Promise((resolve) => {
+    let done = false;
+    let remaining = Math.max(1, count);
+    const finish = () => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(guard);
+      resolve();
+    };
+    const guard = window.setTimeout(finish, Math.max(60, count * 34));
+    const step = () => {
+      if (done) return;
+      remaining -= 1;
+      if (remaining <= 0) finish();
+      else window.requestAnimationFrame(step);
+    };
+    window.requestAnimationFrame(step);
+  });
+}
+
+function waitViewportAndPaint(expectWide: boolean): Promise<void> {
+  return new Promise((resolve) => {
+    let done = false;
+    let painted = 0;
+    const desktop = isDesktopRuntime();
+    const finish = () => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(guard);
+      resolve();
+    };
+    const guard = window.setTimeout(finish, desktop ? 140 : 48);
+    const tick = () => {
+      if (done) return;
+      const w = window.innerWidth;
+      const widthReady = !desktop || (expectWide ? w >= 520 : w <= 460);
+      if (widthReady) {
+        painted += 1;
+        if (painted >= 2) {
+          finish();
+          return;
+        }
+      }
+      window.requestAnimationFrame(tick);
+    };
+    window.requestAnimationFrame(tick);
+  });
+}
+
+function waitWingTransition(el: HTMLElement | null, timeoutMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    if (!el) {
+      resolve();
+      return;
+    }
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      el.removeEventListener("transitionend", onEnd);
+      el.removeEventListener("transitioncancel", onEnd);
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const onEnd = (ev: TransitionEvent) => {
+      if (ev.target !== el || ev.propertyName !== "transform") return;
+      finish();
+    };
+    el.addEventListener("transitionend", onEnd);
+    el.addEventListener("transitioncancel", onEnd);
+    const timer = window.setTimeout(finish, timeoutMs);
+  });
+}
 
 
 interface DayEntry {
@@ -289,6 +381,17 @@ export function FloatingApp() {
 
   const [tags, setTags] = useState<Tag[]>([]);
   const [noteGroups, setNoteGroups] = useState<NoteGroup[]>([]);
+  const [notes, setNotes] = useState<Note[]>([]);
+  const [notesAnim, setNotesAnim] = useState<NotesWingAnimState>(null);
+  const [notesFocusLocked, setNotesFocusLocked] = useState(false);
+  const notesAnimRef = useRef<NotesWingAnimState>(null);
+  const notesAnimSeqRef = useRef(0);
+  const notesWingElRef = useRef<HTMLElement | null>(null);
+  const notesWingFlushRef = useRef<(() => Promise<void>) | null>(null);
+  const setNotesAnimState = useCallback((next: NotesWingAnimState) => {
+    notesAnimRef.current = next;
+    setNotesAnim(next);
+  }, []);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
@@ -496,6 +599,7 @@ export function FloatingApp() {
       if (seq !== refreshSeqRef.current) return;
       setTags(snap.tags);
       setNoteGroups(snap.noteGroups ?? []);
+      setNotes(snap.notes ?? []);
       setTasks(snap.tasks.filter((t) => !t.cancelledAt));
       setSettings(parseSettingsMap(snap.settings));
       setSettingsLoaded(true);
@@ -574,7 +678,27 @@ export function FloatingApp() {
     void onFloatingStateUpdated((next) => {
       if (floatingViewRef.current !== next.view || next.visible === false) void closeCapsuleQuick();
       floatingViewRef.current = next.view;
-      setFlState(next);
+      const inFlight = notesAnimRef.current !== null;
+      if (
+        inFlight &&
+        (!next.visible ||
+          next.dockCollapsed ||
+          next.view === "capsule" ||
+          next.view === "week-board" ||
+          next.view === "month-board")
+      ) {
+        notesAnimSeqRef.current += 1;
+        setNotesAnimState(null);
+        setFlState(next);
+      } else if (inFlight) {
+        setFlState((prev) => ({
+          ...next,
+          notesOpen: prev.notesOpen,
+          notesSide: prev.notesSide,
+        }));
+      } else {
+        setFlState(next);
+      }
       if (next.view === "week-compact" || next.view === "week-board") {
         setLastWeekStyle(next.view);
       }
@@ -636,7 +760,7 @@ export function FloatingApp() {
       stopQuickDismiss?.();
       stopSurfaceRefresh?.();
     };
-  }, [cancelQuickFocus, closeCapsuleQuick, dismissQuickCaptureUi, scheduleQuickFocus, nudgeSurfacePaint]);
+  }, [cancelQuickFocus, closeCapsuleQuick, dismissQuickCaptureUi, scheduleQuickFocus, nudgeSurfacePaint, setNotesAnimState]);
 
   // Close appearance popover on outside pointerdown, Escape key, or when the floating window loses focus
   useEffect(() => {
@@ -768,13 +892,22 @@ export function FloatingApp() {
       ctxMenu !== null ||
       capsuleQuickOpen ||
       inputFocused ||
+      notesFocusLocked ||
+      notesAnim !== null ||
       keyboardFocus ||
       weekBoardAddDate !== null ||
       Boolean(quickTagConfirm) ||
       Boolean(pomoActions.dialog);
     const seq = ++dockHoldSeqRef.current;
     void setFloatingDockHold(hold, seq).catch(() => {});
-  }, [popoverOpen, ctxMenu, capsuleQuickOpen, inputFocused, keyboardFocus, weekBoardAddDate, Boolean(quickTagConfirm), Boolean(pomoActions.dialog)]);
+  }, [popoverOpen, ctxMenu, capsuleQuickOpen, inputFocused, notesFocusLocked, notesAnim, keyboardFocus, weekBoardAddDate, Boolean(quickTagConfirm), Boolean(pomoActions.dialog)]);
+
+  useEffect(() => {
+    return () => {
+      notesAnimSeqRef.current += 1;
+      notesAnimRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     const wasCollapsed = prevDockCollapsedRef.current;
@@ -958,6 +1091,10 @@ export function FloatingApp() {
           if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
           started = true;
           suppressClickAfterDragRef.current = true;
+          if (notesAnimRef.current !== null) {
+            notesAnimSeqRef.current += 1;
+            setNotesAnimState(null);
+          }
           setInteracting(true);
           try {
             // Capture only after crossing drag threshold so normal clicks on passthrough
@@ -987,7 +1124,7 @@ export function FloatingApp() {
       window.addEventListener("pointercancel", onPointerEnd);
       window.addEventListener("blur", cleanup);
     },
-    [flState.locked],
+    [flState.locked, setNotesAnimState],
   );
 
   // Edge/corner resize (vertical for lists; full 8-way width+height for Desktop Month Board)
@@ -1004,6 +1141,10 @@ export function FloatingApp() {
       let pendingUpdate = false;
       let ended = false;
 
+      if (notesAnimRef.current !== null) {
+        notesAnimSeqRef.current += 1;
+        setNotesAnimState(null);
+      }
       setInteracting(true);
       try {
         elTarget.setPointerCapture(pointerId);
@@ -1047,13 +1188,218 @@ export function FloatingApp() {
       if (!mac) elTarget.addEventListener("lostpointercapture", cleanup);
       window.addEventListener("blur", cleanup);
     },
-    [flState.locked],
+    [flState.locked, setNotesAnimState],
   );
+
+  const handleOpenNotesWing = useCallback(async () => {
+    const curAnim = notesAnimRef.current;
+    if (curAnim === "closing") {
+      // Seamlessly reverse an in-flight collapse without resizing the HWND.
+      const seq = ++notesAnimSeqRef.current;
+      try {
+        setNotesAnimState("opening");
+        await waitWingTransition(notesWingElRef.current, 290);
+        if (seq !== notesAnimSeqRef.current) return;
+        const finalState = await animateFloatingNotesWing("finish", true);
+        if (seq !== notesAnimSeqRef.current) return;
+        setFlState(finalState);
+        setNotesAnimState(null);
+      } catch (err) {
+        if (seq !== notesAnimSeqRef.current) return;
+        const fallback = await animateFloatingNotesWing("finish", true).catch(() => null);
+        if (fallback) setFlState(fallback);
+        setNotesAnimState(null);
+        showToast(`展开便签侧栏失败：${String(err)}`, true);
+      }
+      return;
+    }
+    if (flState.notesOpen || curAnim !== null) return;
+
+    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reducedMotion) {
+      try {
+        const updated = await setFloatingNotesOpen(true);
+        setFlState(updated);
+      } catch (err) {
+        showToast(`展开便签侧栏失败：${String(err)}`, true);
+      }
+      return;
+    }
+
+    const seq = ++notesAnimSeqRef.current;
+    try {
+      // Phase 1: Paint opaque-tinted card surface on main pane before native Acrylic turns off.
+      setNotesAnimState("prep-open");
+      await waitFrames(2);
+      if (seq !== notesAnimSeqRef.current) return;
+
+      // Phase 2: Rust disables Acrylic, bridges left-anchored x-shift, and expands HWND 364 -> 704.
+      const prepped = await animateFloatingNotesWing("prep", true);
+      if (seq !== notesAnimSeqRef.current) return;
+      if (!prepped.notesOpen) {
+        await animateFloatingNotesWing("finish", false).catch(() => {});
+        setFlState(prepped);
+        setNotesAnimState(null);
+        return;
+      }
+
+      // Phase 3: Mount notes wing tucked behind main pane and wait for 704px frame commit.
+      setFlState(prepped);
+      setNotesAnimState("open-start");
+      await waitViewportAndPaint(true);
+      if (seq !== notesAnimSeqRef.current) return;
+
+      // Phase 4: Uncloak live 704px HWND & release freeze bridge, then glide wing out on GPU.
+      await animateFloatingNotesWing("reveal", true);
+      if (seq !== notesAnimSeqRef.current) return;
+      setNotesAnimState("opening");
+      await waitWingTransition(notesWingElRef.current, 300);
+      if (seq !== notesAnimSeqRef.current) return;
+
+      // Phase 5: Restore native Acrylic seamlessly once the slide completes.
+      const finalState = await animateFloatingNotesWing("finish", true);
+      if (seq !== notesAnimSeqRef.current) return;
+      setFlState(finalState);
+      setNotesAnimState(null);
+    } catch (err) {
+      if (seq !== notesAnimSeqRef.current) return;
+      const fallback = await animateFloatingNotesWing("finish", false).catch(() => null);
+      if (fallback) setFlState(fallback);
+      setNotesAnimState(null);
+      showToast(`展开便签侧栏失败：${String(err)}`, true);
+    }
+  }, [flState.notesOpen, setNotesAnimState, showToast]);
+
+  const handleCloseNotesWing = useCallback(async () => {
+    const curAnim = notesAnimRef.current;
+    const reversingOpen = curAnim === "opening";
+    if (!reversingOpen && (!flState.notesOpen || curAnim !== null)) return;
+
+    const seq = ++notesAnimSeqRef.current;
+    if (notesWingFlushRef.current) {
+      await notesWingFlushRef.current();
+    }
+    if (seq !== notesAnimSeqRef.current) return;
+
+    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reducedMotion && !reversingOpen) {
+      try {
+        const updated = await setFloatingNotesOpen(false);
+        setFlState(updated);
+      } catch (err) {
+        showToast(`收起便签侧栏失败：${String(err)}`, true);
+      }
+      return;
+    }
+
+    try {
+      if (!reversingOpen) {
+        // Phase 1: Switch both panes to animation tint, then turn off native Acrylic while keeping 704px HWND.
+        setNotesAnimState("prep-close");
+        await waitFrames(2);
+        if (seq !== notesAnimSeqRef.current) return;
+        await animateFloatingNotesWing("prep", false);
+        if (seq !== notesAnimSeqRef.current) return;
+      }
+
+      // Phase 2: Pure GPU slide-in behind main pane, exposing the real desktop pixel-by-pixel.
+      setNotesAnimState("closing");
+      await waitWingTransition(notesWingElRef.current, 270);
+      if (seq !== notesAnimSeqRef.current) return;
+      await waitFrames(1);
+      if (seq !== notesAnimSeqRef.current) return;
+
+      // Phase 3: Bridge left-anchored x-shift, shrink HWND 704 -> 364, unmount wing, wait 364px paint.
+      const shrunk = await animateFloatingNotesWing("shrink", false);
+      if (seq !== notesAnimSeqRef.current) return;
+      setFlState(shrunk);
+      setNotesAnimState("close-settle");
+      await waitViewportAndPaint(false);
+      if (seq !== notesAnimSeqRef.current) return;
+
+      // Phase 4: Uncloak 364px HWND, release freeze bridge, restore native Acrylic.
+      const finalState = await animateFloatingNotesWing("finish", false);
+      if (seq !== notesAnimSeqRef.current) return;
+      setFlState(finalState);
+      setNotesAnimState(null);
+    } catch (err) {
+      if (seq !== notesAnimSeqRef.current) return;
+      const fallback = await animateFloatingNotesWing("finish", false).catch(() => null);
+      if (fallback) setFlState(fallback);
+      setNotesAnimState(null);
+      showToast(`收起便签侧栏失败：${String(err)}`, true);
+    }
+  }, [flState.notesOpen, setNotesAnimState, showToast]);
+
+  const handleToggleNotesWing = useCallback(async () => {
+    setPopoverOpen(false);
+    setCtxMenu(null);
+    const curAnim = notesAnimRef.current;
+    if (
+      curAnim === "prep-open" ||
+      curAnim === "open-start" ||
+      curAnim === "prep-close" ||
+      curAnim === "close-settle"
+    ) {
+      return;
+    }
+    if (curAnim === "opening") {
+      await handleCloseNotesWing();
+      return;
+    }
+    if (curAnim === "closing") {
+      await handleOpenNotesWing();
+      return;
+    }
+    if (flState.notesOpen) {
+      await handleCloseNotesWing();
+      return;
+    }
+    await handleOpenNotesWing();
+  }, [flState.notesOpen, handleCloseNotesWing, handleOpenNotesWing]);
+
+  const handleWingCreateNote = useCallback(async (input: NoteInput): Promise<Note> => {
+    const saved = await createNote(input);
+    setNotes((prev) => [saved, ...prev.filter((n) => n.id !== saved.id)]);
+    return saved;
+  }, []);
+
+  const handleWingUpdateNote = useCallback(
+    async (noteId: string, input: NoteInput, expectedUpdatedAt: string): Promise<Note> => {
+      const saved = await updateNote(noteId, input, expectedUpdatedAt);
+      setNotes((prev) => prev.map((n) => (n.id === saved.id ? saved : n)));
+      return saved;
+    },
+    [],
+  );
+
+  const handleWingDeleteNote = useCallback(async (noteId: string): Promise<Note> => {
+    const deleted = await softDeleteNote(noteId);
+    setNotes((prev) => prev.filter((n) => n.id !== noteId));
+    return deleted;
+  }, []);
+
+  const handleWingRestoreNote = useCallback(async (noteId: string): Promise<Note> => {
+    const restored = await restoreNote(noteId);
+    setNotes((prev) =>
+      [restored, ...prev.filter((n) => n.id !== restored.id)].sort(
+        (a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt),
+      ),
+    );
+    return restored;
+  }, []);
 
   // View & Preference mutations
   const switchView = useCallback(async (nextView: FloatingView) => {
     setPopoverOpen(false);
     setCtxMenu(null);
+    if (nextView === "capsule" || nextView === "week-board" || nextView === "month-board") {
+      notesAnimSeqRef.current += 1;
+      if (notesWingFlushRef.current) {
+        await notesWingFlushRef.current();
+      }
+      setNotesAnimState(null);
+    }
     if (nextView === "week-compact" || nextView === "week-board") {
       setLastWeekStyle(nextView);
     }
@@ -1180,7 +1526,8 @@ export function FloatingApp() {
   const handleOpenCtxMenu = useCallback((e: ReactMouseEvent<HTMLElement>) => {
     e.preventDefault();
     setPopoverOpen(false);
-    const rect = surfaceRef.current?.getBoundingClientRect();
+    const paneEl = e.currentTarget.closest(".dw-fl-main-pane") as HTMLElement | null;
+    const rect = paneEl?.getBoundingClientRect() ?? surfaceRef.current?.getBoundingClientRect();
     const menuW = 186;
     const menuH = 320;
     const rawX = rect ? e.clientX - rect.left : e.clientX;
@@ -1637,7 +1984,7 @@ export function FloatingApp() {
             showToast("请输入笔记内容", true);
             return;
           }
-          await createNote({
+          const createdNote = await createNote({
             title: "",
             content: parsedNote.content,
             tagId: "",
@@ -1645,6 +1992,7 @@ export function FloatingApp() {
             pinned: false,
             linkedDate: parsedNote.linkedDate ?? today,
           });
+          setNotes((prev) => [createdNote, ...prev.filter((n) => n.id !== createdNote.id)]);
           setQuickText("");
           setQuickCaret(0);
           setQuickAcDismissed(false);
@@ -3101,6 +3449,35 @@ export function FloatingApp() {
     );
   };
 
+  const canHostNotesWing = !isWideBoardView;
+  const showNotesWing = canHostNotesWing && flState.notesOpen && !flState.dockCollapsed;
+  const notesTriggerActive =
+    notesAnim === "prep-open" ||
+    notesAnim === "open-start" ||
+    notesAnim === "opening" ||
+    (notesAnim === null && flState.notesOpen);
+  const notesWingElement = showNotesWing ? (
+    <div className={`dw-fl-notes-slot is-side-${flState.notesSide}`}>
+      <FloatingNotesWing
+        side={flState.notesSide}
+        notes={notes}
+        noteGroups={noteGroups}
+        todayDate={clock.date}
+        wingRef={notesWingElRef}
+        flushRef={notesWingFlushRef}
+        onClose={() => void handleCloseNotesWing()}
+        onHeaderPointerDown={handleDragPointerDown}
+        onResizeBottomPointerDown={handleResizePointerDown("bottom")}
+        onFocusLockChange={setNotesFocusLocked}
+        onCreateNote={handleWingCreateNote}
+        onUpdateNote={handleWingUpdateNote}
+        onDeleteNote={handleWingDeleteNote}
+        onRestoreNote={handleWingRestoreNote}
+        onOpenInMain={(noteId) => void openMainWindowFocus(undefined, undefined, undefined, "notes", noteId)}
+      />
+    </div>
+  ) : null;
+
   return (
     <div
       className={`dw-fl-root${popoverOpen ? " is-popover-open" : ""}${ctxMenu ? " is-ctx-open" : ""}${interacting ? " is-interacting" : ""}`}
@@ -3113,64 +3490,97 @@ export function FloatingApp() {
       data-hover-clarify={String(flState.hoverClarify)}
       data-docked={flState.dockedEdge}
       data-dock-collapsed={String(flState.dockCollapsed)}
+      data-notes-open={String(showNotesWing)}
+      data-notes-side={flState.notesSide}
+      data-notes-anim={notesAnim ?? undefined}
       data-snap-preview={snapPreview}
     >
-      <div ref={surfaceRef} className="dw-fl-surface">
-        <header
-          className="dw-fl-head"
-          onPointerDown={handleDragPointerDown}
-          onContextMenu={handleOpenCtxMenu}
-        >
-          <div className="dw-fl-head-meta">
-            <button
-              type="button"
-              className="dw-fl-title-btn"
-              data-fl-drag-passthrough="1"
-              {...tip("打开今序主窗口", { side: "bottom" })}
-              onClick={() => {
-                if (suppressClickAfterDragRef.current) {
-                  suppressClickAfterDragRef.current = false;
-                  return;
-                }
-                void handleOpenMain();
-              }}
+      <div
+        ref={surfaceRef}
+        className={`dw-fl-surface${showNotesWing ? ` has-notes-wing is-notes-${flState.notesSide}` : ""}`}
+      >
+        <div className="dw-fl-surface-body">
+          <div className="dw-fl-main-pane">
+            <header
+              className="dw-fl-head"
+              onPointerDown={handleDragPointerDown}
+              onContextMenu={handleOpenCtxMenu}
             >
-              <span className="dw-fl-title">{headerTitleText}</span>
-            </button>
-          </div>
+              <div className="dw-fl-head-meta">
+                <button
+                  type="button"
+                  className="dw-fl-title-btn"
+                  data-fl-drag-passthrough="1"
+                  {...tip("打开今序主窗口", { side: "bottom" })}
+                  onClick={() => {
+                    if (suppressClickAfterDragRef.current) {
+                      suppressClickAfterDragRef.current = false;
+                      return;
+                    }
+                    void handleOpenMain();
+                  }}
+                >
+                  <span className="dw-fl-title">{headerTitleText}</span>
+                </button>
+              </div>
 
-          <div className="dw-fl-view-switch" role="tablist" aria-label="浮窗视图">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={flState.view === "today"}
-              className={`dw-fl-view-btn${flState.view === "today" ? " is-active" : ""}`}
-              onClick={() => void switchView("today")}
-            >
-              日
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={isWeekView}
-              className={`dw-fl-view-btn${isWeekView ? " is-active" : ""}`}
-              onClick={() => void switchView(lastWeekStyle)}
-            >
-              周
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={isMonthView}
-              className={`dw-fl-view-btn${isMonthView ? " is-active" : ""}`}
-              onClick={() => void switchView(lastMonthStyle)}
-            >
-              月
-            </button>
-          </div>
+              <div className="dw-fl-view-switch" role="tablist" aria-label="浮窗视图">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={flState.view === "today"}
+                  className={`dw-fl-view-btn${flState.view === "today" ? " is-active" : ""}`}
+                  onClick={() => void switchView("today")}
+                >
+                  日
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isWeekView}
+                  className={`dw-fl-view-btn${isWeekView ? " is-active" : ""}`}
+                  onClick={() => void switchView(lastWeekStyle)}
+                >
+                  周
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isMonthView}
+                  className={`dw-fl-view-btn${isMonthView ? " is-active" : ""}`}
+                  onClick={() => void switchView(lastMonthStyle)}
+                >
+                  月
+                </button>
+              </div>
 
-          <div className="dw-fl-tools">
-            {(() => {
+              <div className="dw-fl-tools">
+                {canHostNotesWing && (
+                  <button
+                    type="button"
+                    className={`dw-fl-ico dw-fl-notes-trigger${notesTriggerActive ? " is-active" : ""}`}
+                    aria-label={notesTriggerActive ? "收起便签侧栏" : "展开便签侧栏"}
+                    aria-expanded={notesTriggerActive}
+                    {...tip(notesTriggerActive ? "收起便签侧栏" : "展开便签侧栏", { side: "bottom" })}
+                    onClick={() => void handleToggleNotesWing()}
+                  >
+                    <svg
+                      width="14"
+                      height="14"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M5 3h14a2 2 0 0 1 2 2v9l-7 7H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z" />
+                      <path d="M14 21v-5a2 2 0 0 1 2-2h5M8 8h8M8 12h4" />
+                    </svg>
+                  </button>
+                )}
+                {(() => {
               const pomoActive = Boolean(pomo && pomo.status !== "idle");
               const pomoPaused = pomo?.status === "paused";
               const pomoFlowing = pomo?.status === "flow";
@@ -4747,6 +5157,29 @@ export function FloatingApp() {
           </>
         )}
 
+        {/* In-flow Toast for Wide Desktop Boards */}
+        {isWideBoardView && renderToastBar()}
+
+        {/* Bottom Vertical Resize Grip (pinned to main pane so wing slide never leaves an overhanging bar) */}
+        <div
+          className="dw-fl-resize-handle"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="拖动调整浮窗高度"
+          {...tip(
+            flState.view === "week-board"
+              ? "拖动四边或四角可自由调整周看板大小"
+              : flState.view === "month-board"
+                ? "拖动四边或四角可自由调整大月历大小"
+                : "按住下拉可加长列表高度",
+            { side: "top" },
+          )}
+          onPointerDown={handleResizePointerDown("bottom")}
+        />
+          </div>
+          {notesWingElement}
+        </div>
+
         {/* Allow upward height resize from top edge when docked flush against screen bottom */}
         {!isWideBoardView && flState.dockedEdge === "bottom" && (
           <div className="dw-fl-edge dw-fl-edge-t" onPointerDown={handleResizePointerDown("top")} />
@@ -4764,26 +5197,6 @@ export function FloatingApp() {
             <div className="dw-fl-edge dw-fl-edge-br" onPointerDown={handleResizePointerDown("bottom-right")} />
           </>
         )}
-
-        {/* In-flow Toast for Wide Desktop Boards */}
-        {isWideBoardView && renderToastBar()}
-
-        {/* Bottom Vertical Resize Grip */}
-        <div
-          className="dw-fl-resize-handle"
-          role="separator"
-          aria-orientation="horizontal"
-          aria-label="拖动调整浮窗高度"
-          {...tip(
-            flState.view === "week-board"
-              ? "拖动四边或四角可自由调整周看板大小"
-              : flState.view === "month-board"
-                ? "拖动四边或四角可自由调整大月历大小"
-                : "按住下拉可加长列表高度",
-            { side: "top" },
-          )}
-          onPointerDown={handleResizePointerDown("bottom")}
-        />
 
         {pomoActions.dialog}
         {renderDockOverlays(false, activeAccentHex)}

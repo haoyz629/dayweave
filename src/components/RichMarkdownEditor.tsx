@@ -26,11 +26,16 @@ import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
 import CodeBlock from "@tiptap/extension-code-block";
 import Highlight from "@tiptap/extension-highlight";
-import { TaskItem, TaskList } from "@tiptap/extension-list";
-import { Markdown } from "@tiptap/markdown";
 import { formatPrimaryShortcut, formatRedoShortcut } from "../utils/platform";
 import { TableKit } from "@tiptap/extension-table";
 import { Placeholder } from "@tiptap/extensions";
+import {
+  CleanListItem,
+  CleanParagraph,
+  CleanTaskItem,
+  CleanTaskList,
+  DayweaveMarkdown,
+} from "../utils/markdownSerialization";
 import { openExternalUrl } from "../tauri";
 import { copyTextToClipboard } from "../utils/clipboard";
 import {
@@ -2148,6 +2153,8 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
         StarterKit.configure({
           heading: { levels: [1, 2, 3, 4] },
           codeBlock: false,
+          paragraph: false,
+          listItem: false,
           link: {
             openOnClick: false,
             autolink: true,
@@ -2159,6 +2166,8 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
             },
           },
         }),
+        CleanParagraph,
+        CleanListItem,
         EnhancedCodeBlock,
         CodeFenceCueExtension,
         CodeHighlightExtension,
@@ -2166,8 +2175,8 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
         DetailsSummary,
         DetailsContent,
         SelectionVisualExtension,
-        TaskList,
-        TaskItem.configure({ nested: true }),
+        CleanTaskList,
+        CleanTaskItem.configure({ nested: true }),
         TableKit.configure({
           table: { resizable: false, renderWrapper: true },
         }),
@@ -2193,7 +2202,7 @@ export const RichMarkdownEditor = forwardRef<RichMarkdownEditorHandle, RichMarkd
           showOnlyWhenEditable: true,
           showOnlyCurrent: false,
         }),
-        Markdown.configure({
+        DayweaveMarkdown.configure({
           markedOptions: {
             gfm: true,
             breaks: true,

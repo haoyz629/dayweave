@@ -865,18 +865,36 @@ mod macos {
             .as_ref()
             .and_then(|r| serde_json::to_string(r).ok());
 
+        // Only task reminders originate on the dedicated worker. Never wait on
+        // the main thread for a timer or general notification.
+        let wait_for_submission = reminder.is_some();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
         app.run_on_main_thread(move || {
             let center = UNUserNotificationCenter::currentNotificationCenter();
             let request = build_request(&title, &body, category, reminder_json.as_deref(), silent);
-            let add_block = RcBlock::new(|error: *mut NSError| {
-                if !error.is_null() {
+            let add_block = RcBlock::new(move |error: *mut NSError| {
+                let result = if error.is_null() {
+                    Ok(())
+                } else {
                     let err = unsafe { &*error };
-                    eprintln!("macOS 通知发送失败：{}", err.localizedDescription());
+                    Err(format!("macOS 通知发送失败：{}", err.localizedDescription()))
+                };
+                if wait_for_submission {
+                    let _ = tx.try_send(result);
+                } else if let Err(error) = result {
+                    eprintln!("{error}");
                 }
             });
             center.addNotificationRequest_withCompletionHandler(&request, Some(&add_block));
         })
-        .map_err(|error| format!("macOS 通知调度失败：{error}"))
+        .map_err(|error| format!("macOS 通知调度失败：{error}"))?;
+        if wait_for_submission {
+            match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(result) => return result,
+                Err(error) => eprintln!("macOS 通知提交结果未知，避免重复发送：{error}"),
+            }
+        }
+        Ok(())
     }
 }
 

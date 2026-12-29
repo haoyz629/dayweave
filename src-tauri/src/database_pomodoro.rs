@@ -134,10 +134,13 @@ impl Database {
         }
         chrono::DateTime::parse_from_rfc3339(ended_at)
             .map_err(|_| AppError::Schema("专注时间必须为 RFC3339 格式".into()))?;
-        self.connection.execute(
+        let changed = self.connection.execute(
             "UPDATE pomodoro_sessions SET actual_seconds = ?1, ended_at = ?2 WHERE id = ?3",
             params![actual_seconds, ended_at, id],
         )?;
+        if changed == 0 {
+            return Err(AppError::Domain("专注记录不存在，无法更新时长".into()));
+        }
         Ok(())
     }
 
@@ -315,6 +318,7 @@ mod tests {
         session.task_id = Some("removed".into());
         session.task_title_snapshot = Some("旧标题".into());
         let id = db.insert_pomodoro_session(&session).unwrap();
+        assert!(db.update_pomodoro_session_duration("missing", 1531, "2026-12-12T10:31:00+08:00").is_err());
         db.update_pomodoro_session_duration(&id, 1531, "2026-12-12T10:31:00+08:00").unwrap();
         session.subtask_id = Some("child".into());
         session.date = "2026-12-13".into();

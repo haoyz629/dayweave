@@ -170,7 +170,12 @@ export function resolveShortcutMainKey(event: {
 export function isReservedShortcutChord(raw: string, mac = false): boolean {
   const canonical = canonicalizeShortcut(raw, { allowWin: true, requireCtrlOrAlt: false });
   if (!canonical) return false;
-  return RESERVED_SHORTCUT_CHORDS.has(canonical) || (mac && MACOS_RESERVED_SHORTCUT_CHORDS.has(canonical));
+  if (RESERVED_SHORTCUT_CHORDS.has(canonical)) return true;
+  if (!mac) return false;
+  if (MACOS_RESERVED_SHORTCUT_CHORDS.has(canonical)) return true;
+  if (!canonical.includes("Win+") || canonical.includes("Ctrl+")) return false;
+  const primary = canonicalizeShortcut(canonical.replace("Win+", "Ctrl+"));
+  return Boolean(primary && RESERVED_SHORTCUT_CHORDS.has(primary));
 }
 
 export function shortcutsEqual(a: string, b: string): boolean {
@@ -185,9 +190,18 @@ export function canonicalizeLocalShortcut(raw: string): string | null {
   return canonicalizeShortcut(raw, { allowWin: false, requireCtrlOrAlt: true });
 }
 
+// Stored local Ctrl means the primary shortcut key unless Alt is present.
+// Global chords use Win for the physical Command key on macOS.
+export function localShortcutForPlatform(raw: string, mac: boolean): string {
+  const chord = canonicalizeLocalShortcut(raw) ?? "";
+  if (!mac || chord.includes("Alt+")) return chord;
+  return canonicalizeShortcut(chord.replace("Ctrl+", "Win+")) ?? "";
+}
+
 export function validateNewTaskShortcut(
   raw: string,
   floatingShortcut = "",
+  mac = false,
 ): { ok: true; normalized: string } | { ok: false; reason: string } {
   const trimmed = raw.trim();
   if (!trimmed) {
@@ -197,20 +211,21 @@ export function validateNewTaskShortcut(
   if (!normalized) {
     return { ok: false, reason: "请至少使用 Ctrl 或 Alt（可加 Shift）搭配受支持的主键。" };
   }
-  if (RESERVED_SHORTCUT_CHORDS.has(normalized)) {
+  const physical = localShortcutForPlatform(normalized, mac);
+  if (isReservedShortcutChord(normalized) || isReservedShortcutChord(physical, mac)) {
     return { ok: false, reason: "该组合键已用于编辑、保存或窗口操作，请换一组。" };
   }
-  if (shortcutsEqual(normalized, floatingShortcut)) {
+  if (shortcutsEqual(physical, floatingShortcut)) {
     return { ok: false, reason: "该快捷键已用于桌面浮窗全局呼出，请换一组。" };
   }
   return { ok: true, normalized };
 }
 
-export function normalizeNewTaskShortcut(raw: string | undefined): string {
+export function normalizeNewTaskShortcut(raw: string | undefined, mac = false): string {
   if (raw === undefined) return DEFAULT_NEW_TASK_SHORTCUT;
   const trimmed = raw.trim();
   if (trimmed === "") return "";
-  const checked = validateNewTaskShortcut(trimmed);
+  const checked = validateNewTaskShortcut(trimmed, "", mac);
   return checked.ok ? checked.normalized : DEFAULT_NEW_TASK_SHORTCUT;
 }
 
@@ -253,21 +268,14 @@ export function matchesNewTaskShortcut(
     location?: number;
   },
   shortcut: string,
+  mac = false,
 ): boolean {
-  if (!shortcut) return false;
-  const normalized = canonicalizeLocalShortcut(shortcut);
-  if (!normalized) return false;
-  // Support Cmd on macOS only for Ctrl-based chords if someone tests on macOS, while staying strict on Windows.
-  const pressed = eventToNewTaskShortcut({
-    ctrlKey: event.ctrlKey || (event.metaKey && !event.altKey),
-    altKey: event.altKey,
-    shiftKey: event.shiftKey,
-    metaKey: false,
-    key: event.key,
-    code: event.code,
-    location: event.location,
-  });
-  return pressed === normalized;
+  const physical = localShortcutForPlatform(shortcut, mac);
+  if (!physical || isReservedShortcutChord(physical, mac)) return false;
+  if (!event.metaKey) return eventToNewTaskShortcut(event) === physical;
+  if (!mac || event.ctrlKey || event.altKey) return false;
+  const key = resolveShortcutMainKey(event);
+  return Boolean(key) && physical === (event.shiftKey ? "Shift+Win+" : "Win+") + key;
 }
 
 export function isShortcutRecorderTarget(target: EventTarget | null): boolean {

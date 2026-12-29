@@ -6,6 +6,9 @@ on:
     tags:
       - "v*"
 
+permissions:
+  contents: read
+
 jobs:
   build-macos:
     runs-on: macos-latest
@@ -18,6 +21,16 @@ jobs:
         with:
           node-version: 22
 
+      - name: Check tagged version before signing
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          case "$GITHUB_REF_NAME" in
+            "v$version"|"v$version"-*) ;;
+            *) echo "Tag $GITHUB_REF_NAME does not match v$version" >&2; exit 1 ;;
+          esac
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -29,13 +42,13 @@ jobs:
           workspaces: "./src-tauri -> target"
 
       - name: Install frontend dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Run frontend tests
         run: npm run test:frontend
 
       - name: Run Rust tests (native host target)
-        run: npm run test:rust
+        run: npm run test:rust -- --locked
 
       - name: Build macOS DMG & updater (aarch64)
         env:

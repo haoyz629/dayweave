@@ -42,7 +42,7 @@ interface NotesViewProps {
   initialSnapshot?: NotesViewSnapshot;
   snapshotGetterRef?: MutableRefObject<(() => NotesViewSnapshot) | null>;
   onCreateNote: (input: NoteInput) => Promise<Note | null>;
-  onUpdateNote: (noteId: string, input: NoteInput) => Promise<Note | null>;
+  onUpdateNote: (noteId: string, input: NoteInput, expectedUpdatedAt: string) => Promise<Note | null>;
   onMoveNoteToGroup: (noteId: string, groupId: string) => Promise<Note | null>;
   onDeleteNote: (note: Note) => Promise<boolean>;
   onConvertToTask: (note: Note) => void;
@@ -54,6 +54,7 @@ interface NotesViewProps {
 }
 
 interface NoteDraftState {
+  base: Note;
   noteId: string;
   title: string;
   content: string;
@@ -87,6 +88,7 @@ function normalizeViewMode(mode?: string): NotesEditorViewMode {
 
 function toDraft(note: Note): NoteDraftState {
   return {
+    base: note,
     noteId: note.id,
     title: note.title,
     content: note.content,
@@ -213,9 +215,14 @@ export function NotesView({
     if (viewRef.current) viewRef.current.inert = appending;
   }, [appending]);
 
+  // Consecutive queued edits share a base. Advance it only from our own writes,
+  // never from an incoming workspace refresh.
+  const lastWrite = useRef<{ base: Note; saved: Note } | null>(null);
   const writeDraft = useCallback(async (target: NoteDraftState) => {
-    const current = notesRef.current.find((n) => n.id === target.noteId);
-    if (!current || isSameAsNote(target, current)) {
+    const previous = lastWrite.current;
+    const base = previous?.base === target.base ? previous.saved : target.base;
+    const current = notesRef.current.find((n) => n.id === base.id);
+    if (current && current.updatedAt === base.updatedAt && isSameAsNote(target, current)) {
       if (pendingDraftRef.current === target) {
         pendingDraftRef.current = null;
         setSaveState("saved");
@@ -223,17 +230,26 @@ export function NotesView({
       return true;
     }
     setSaveState("saving");
-    const saved = await onUpdateNoteRef.current(target.noteId, {
-      title: target.title,
+    const saved = await onUpdateNoteRef.current(base.id, {
+      title: base.id !== target.noteId && target.title === target.base.title ? base.title : target.title,
       content: target.content,
       tagId: target.tagId,
       groupId: target.groupId,
       pinned: target.pinned,
       linkedDate: target.linkedDate,
-    });
+    }, base.updatedAt);
     if (saved) {
+      lastWrite.current = { base: target.base, saved };
       if (pendingDraftRef.current === target) {
         pendingDraftRef.current = null;
+        if (saved.id !== target.noteId) {
+          setSelectedNoteId(saved.id);
+          setEditingMatchId(saved.id);
+        }
+        setDraft((prev) => {
+          if (prev?.base !== target.base) return prev;
+          return saved.id === target.noteId ? { ...prev, base: saved } : toDraft(saved);
+        });
         setSaveState("saved");
       }
       return true;
@@ -439,7 +455,7 @@ export function NotesView({
     if (selectedNoteId !== activeNote.id) {
       setSelectedNoteId(activeNote.id);
     }
-    if (!draft || draft.noteId !== activeNote.id || (!pendingDraftRef.current && draft.content !== activeNote.content)) {
+    if (!draft || draft.noteId !== activeNote.id || (!pendingDraftRef.current && draft.base.updatedAt !== activeNote.updatedAt)) {
       setDraft(toDraft(activeNote));
       setSaveState("saved");
     }

@@ -527,6 +527,43 @@ fn end_to_end_task_crud_batch_subtasks_recurring_and_tags() {
         .await;
         assert_eq!(occ_done["result"]["isError"], false);
         assert_eq!(occ_done["result"]["structuredContent"]["occurrence"]["done"], true);
+        assert_eq!(occ_done["result"]["structuredContent"]["occurrence"]["noteOverridden"], false);
+
+        // 6a. Override single-occurrence note and restore rule default via null
+        let (_, occ_note_set) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 190,
+                "method": "tools/call",
+                "params": {
+                    "name": "set_recurring_occurrence_state",
+                    "arguments": { "ruleId": rule_id, "occurrenceDate": "2026-12-10", "overrideNote": "今天同步发布计划" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(occ_note_set["result"]["isError"], false);
+        assert_eq!(occ_note_set["result"]["structuredContent"]["occurrence"]["note"], "今天同步发布计划");
+        assert_eq!(occ_note_set["result"]["structuredContent"]["occurrence"]["noteOverridden"], true);
+
+        let (_, occ_note_reset) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1901,
+                "method": "tools/call",
+                "params": {
+                    "name": "set_recurring_occurrence_state",
+                    "arguments": { "ruleId": rule_id, "occurrenceDate": "2026-12-10", "overrideNote": null }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(occ_note_reset["result"]["isError"], false);
+        assert_eq!(occ_note_reset["result"]["structuredContent"]["occurrence"]["noteOverridden"], false);
 
         // 6b. Postpone recurring occurrence: daily rule is lightweight-blocked on next day; weekly rule postpones cleanly
         let (_, blocked_postpone) = post_rpc(
@@ -1406,6 +1443,7 @@ fn end_to_end_cancel_restart_overdue_and_free_slots() {
                     skipped: Some(true),
                     override_start_min: None,
                     override_duration: None,
+                    override_note: None,
                 })?;
                 Ok(())
             })

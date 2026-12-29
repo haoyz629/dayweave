@@ -197,6 +197,15 @@ struct Completed {
 pub struct PomodoroRuntime(Mutex<Timer>);
 
 impl PomodoroRuntime {
+    // Same lock order as dispatch. A start/resume cannot race the database swap.
+    pub(crate) fn while_idle_for_restore<T>(&self, restore: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let timer = self.0.lock().map_err(|_| "无法检查计时状态")?;
+        if timer.state.status != Status::Idle {
+            return Err("请先结束当前计时，再恢复备份。".into());
+        }
+        restore()
+    }
+
     pub fn new(db: &Database) -> AppResult<Self> {
         Ok(Self(Mutex::new(Timer::new(db, Utc::now())?)))
     }
@@ -966,6 +975,21 @@ pub fn pomodoro_history(state: State<'_, AppState>, scope: PomodoroScope) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_requires_idle_and_keeps_timer_locked() {
+        let db = Database::in_memory().unwrap();
+        let runtime = PomodoroRuntime::new(&db).unwrap();
+        for status in [Status::Running, Status::Paused, Status::Grace, Status::Flow] {
+            runtime.0.lock().unwrap().state.status = status;
+            assert!(runtime.while_idle_for_restore::<()>(|| panic!("unexpected restore")).is_err());
+        }
+        runtime.0.lock().unwrap().state.status = Status::Idle;
+        runtime.while_idle_for_restore(|| {
+            assert!(runtime.0.try_lock().is_err());
+            Ok(())
+        }).unwrap();
+    }
 
     fn noon() -> DateTime<Utc> { "2026-12-12T04:00:00Z".parse().unwrap() }
 

@@ -1,6 +1,6 @@
 ---
 name: Dayweave Three-Theme Craft System (Skylight Refined · Coral · Terrazzo)
-description: 面向 Windows 的三主题 × 浅暗双模式桌面排程与番茄专注工作台
+description: 面向 Windows 与 macOS 的三主题 × 浅暗双模式桌面排程与番茄专注工作台
 themes:
   skylight: Skylight 天光云母（默认）— 清透天蓝云母与定制 OKLCH 宝石蓝，暗色为纯净 6 级中性灰阶
   coral: Coral 温润棉纸 — 暖灰毛毡桌面、左向受光棉纸白卡、柔和圆角凸版触感与暖珊瑚信号
@@ -69,3 +69,9 @@ motion:
 
 - 正式名称「今序 · Dayweave」，双语标语 *Bring order to your day.* / 让今天，井然有序。
 - 主图标源文件为 `src-tauri/icons/dayweave.svg`，托盘与通知图标使用 `src-tauri/icons/tray.svg`，三主题统一使用主图标资源。
+
+## 双平台窗口验收
+
+- Windows 保留自绘窗口按钮和 WebView2 焦点行为。Mac 使用原生红黄绿按钮，标题栏预留左侧空间，保证后退、前进和快录不遮挡系统控件。菜单 `⌘,` 打开偏好设置时沿用未保存编辑保护。
+- 控件使用系统对应的快捷键标记。Mac 区分 Command（⌘）、Control（⌃）、Option（⌥）与 Shift（⇧）。键盘导航显示焦点环，鼠标打开确认框时不额外突出默认焦点。
+- 同时检查浅色和暗色，在最小窗口及默认窗口检查裁切。浮窗、番茄窗在混合缩放双屏上双向拖动，检查指针相对位置、贴边收起、悬停展开和重启后位置。

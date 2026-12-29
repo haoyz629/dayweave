@@ -2,8 +2,10 @@ import { checkFloatingShortcut } from "../tauri";
 import {
   DEFAULT_NEW_TASK_SHORTCUT,
   isReservedShortcutChord,
+  localShortcutForPlatform,
   LOCAL_SHORTCUT_MODIFIER_ORDER,
   shortcutsEqual,
+  validateNewTaskShortcut,
 } from "../utils/newTaskShortcut";
 import { formatShortcutDisplay, isMacOS } from "../utils/platform";
 import { ShortcutSettingRow } from "./ShortcutSettingRow";
@@ -14,11 +16,13 @@ export function NewTaskShortcutSetting({
   shortcut,
   floatingShortcut,
   disabled,
+  onNotify,
   onSave,
 }: {
   shortcut: string;
   floatingShortcut: string;
   disabled: boolean;
+  onNotify: (message: string, error: boolean) => void;
   onSave: (next: string) => void | Promise<void>;
 }) {
   const mac = isMacOS();
@@ -60,19 +64,17 @@ export function NewTaskShortcutSetting({
       resetTip={`恢复为默认快捷键 ${displayDefault}`}
       disabled={disabled}
       onPrecheck={(candidate) => {
-        if (shortcutsEqual(candidate, shortcut)) {
-          return { status: "active" };
-        }
-        if (isReservedShortcutChord(candidate)) {
+        const physical = localShortcutForPlatform(candidate, mac);
+        if (isReservedShortcutChord(candidate) || isReservedShortcutChord(physical, mac)) {
           return { status: "reserved", message: "该组合键已用于编辑、保存或窗口操作，请换一组。" };
         }
-        if (shortcutsEqual(candidate, floatingShortcut)) {
+        if (shortcutsEqual(physical, floatingShortcut)) {
           return { status: "occupied", message: "该快捷键已用于桌面浮窗全局呼出，请换一组。" };
         }
-        return null;
+        return shortcutsEqual(candidate, shortcut) ? { status: "active" } : null;
       }}
       onProbe={async (candidate) => {
-        const result = await checkFloatingShortcut(candidate);
+        const result = await checkFloatingShortcut(localShortcutForPlatform(candidate, mac));
         if (result === "active") {
           return { status: "occupied", message: "该快捷键已用于桌面浮窗全局呼出，请换一组。" };
         }
@@ -85,8 +87,14 @@ export function NewTaskShortcutSetting({
         // Main-window shortcuts do not require Win32 global registration outside Windows desktop.
         return { status: "available" };
       }}
-      onCommit={async (value) => {
-        await onSave(value);
+      onCommit={async (value, fromEditor) => {
+        // Re-enabling and resetting to the default bypass the recorder.
+        const checked = validateNewTaskShortcut(value, floatingShortcut, mac);
+        if (!checked.ok) {
+          if (!fromEditor) onNotify(checked.reason, true);
+          throw new Error(checked.reason);
+        }
+        await onSave(checked.normalized);
       }}
     />
   );

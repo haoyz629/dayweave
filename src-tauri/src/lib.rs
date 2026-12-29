@@ -393,8 +393,9 @@ fn update_note(
     state: State<'_, AppState>,
     note_id: String,
     input: NoteInput,
+    expected_updated_at: String,
 ) -> Result<NoteDto, String> {
-    with_database_emit(&app, &state, |db| db.update_note(&note_id, input))
+    with_database_emit(&app, &state, |db| db.save_note_draft(&note_id, &expected_updated_at, input))
 }
 
 #[tauri::command]
@@ -564,38 +565,69 @@ fn undo_postpone_recurring_occurrence(
 
 // ---- Local MCP Server ----
 
+fn require_mcp_window(label: &str) -> Result<(), String> {
+    if label != "main" {
+        return Err("仅主窗口可以管理 MCP 服务".into());
+    }
+    Ok(())
+}
+
+fn require_shared_setting(key: &str) -> Result<(), String> {
+    if key.starts_with("mcp.") {
+        return Err("请通过 MCP 设置管理本地服务".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn only_main_can_manage_private_settings() {
+    assert!(require_mcp_window("main").is_ok());
+    assert!(require_mcp_window("floating").is_err());
+    assert!(require_mcp_window("pomodoro").is_err());
+    assert!(require_shared_setting("mcp.token").is_err());
+    assert!(require_shared_setting("ui.theme_mode").is_ok());
+}
+
 #[tauri::command]
 async fn get_mcp_status(
+    window: tauri::WebviewWindow,
     mcp: State<'_, mcp::McpRuntime>,
 ) -> Result<mcp::config::McpStatusDto, String> {
+    require_mcp_window(window.label())?;
     Ok(mcp.status().await)
 }
 
 #[tauri::command]
 async fn set_mcp_enabled(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     mcp: State<'_, mcp::McpRuntime>,
     enabled: bool,
 ) -> Result<mcp::config::McpStatusDto, String> {
+    require_mcp_window(window.label())?;
     let backend = mcp::McpBackend::from_app(&app)?;
     mcp.set_enabled(backend, enabled).await
 }
 
 #[tauri::command]
 async fn set_mcp_port(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     mcp: State<'_, mcp::McpRuntime>,
     port: u16,
 ) -> Result<mcp::config::McpStatusDto, String> {
+    require_mcp_window(window.label())?;
     let backend = mcp::McpBackend::from_app(&app)?;
     mcp.set_port(backend, port).await
 }
 
 #[tauri::command]
 async fn regenerate_mcp_token(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     mcp: State<'_, mcp::McpRuntime>,
 ) -> Result<mcp::config::McpStatusDto, String> {
+    require_mcp_window(window.label())?;
     let backend = mcp::McpBackend::from_app(&app)?;
     mcp.regenerate_token(backend).await
 }
@@ -604,6 +636,7 @@ async fn regenerate_mcp_token(
 
 #[tauri::command]
 fn get_ui_setting(state: State<'_, AppState>, key: String) -> Result<Option<String>, String> {
+    require_shared_setting(&key)?;
     with_database(&state, |db| db.get_ui_setting(&key))
 }
 
@@ -614,6 +647,7 @@ fn set_ui_setting(
     key: String,
     value: String,
 ) -> Result<(), String> {
+    require_shared_setting(&key)?;
     with_database_emit(&app, &state, |db| db.set_ui_setting(&key, &value))?;
     #[cfg(target_os = "macos")]
     if key == "ui.theme_style" {
@@ -661,6 +695,26 @@ async fn set_floating_capsule_quick_open(app: AppHandle, open: bool, menu: Optio
     tauri::async_runtime::spawn_blocking(move || floating_window::set_capsule_quick_open(&app, open, menu.unwrap_or(false)))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_floating_notes_open(app: AppHandle, open: bool) -> Result<FloatingStateDto, String> {
+    tauri::async_runtime::spawn_blocking(move || floating_window::set_notes_open(&app, open))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn animate_floating_notes_wing(
+    app: AppHandle,
+    phase: String,
+    open: bool,
+) -> Result<FloatingStateDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        floating_window::animate_notes_wing(&app, &phase, open)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -750,8 +804,10 @@ fn open_main_window_focus(
     date: Option<String>,
     task_id: Option<String>,
     calendar_view: Option<String>,
+    module: Option<String>,
+    note_id: Option<String>,
 ) -> Result<(), String> {
-    floating_window::open_main_with_focus(&app, date, task_id, calendar_view);
+    floating_window::open_main_with_focus(&app, date, task_id, calendar_view, module, note_id);
     Ok(())
 }
 
@@ -1450,52 +1506,63 @@ fn reminders_enabled_for_settings(enabled_raw: Option<&str>, task_lead: i64) -> 
     enabled && task_lead > 0
 }
 
+// Reservations stay in SQLite to exclude duplicate claims. Only definite
+// submission failures are retried, on the next two worker ticks.
+struct ReminderDelivery {
+    block: TaskBlockNotificationDto,
+    snoozed: bool,
+    retries: u8,
+    expires: std::time::Instant,
+}
+
+impl ReminderDelivery {
+    fn new(block: TaskBlockNotificationDto, snoozed: bool) -> Self {
+        Self { block, snoozed, retries: 0, expires: std::time::Instant::now() + Duration::from_secs(60) }
+    }
+
+    fn deliver(mut self, send: impl FnOnce(&TaskBlockNotificationDto, bool) -> Result<(), String>) -> Option<Self> {
+        let error = send(&self.block, self.snoozed).err()?;
+        eprintln!("任务提醒发送失败：{error}");
+        self.retries += 1;
+        (self.retries <= 2).then_some(self)
+    }
+}
+
 fn launch_reminder_worker(app: AppHandle) {
-    thread::spawn(move || loop {
-        let (task_blocks, snoozed) = if let Some(state) = app.try_state::<AppState>() {
-            match state.database.lock() {
-                Ok(mut database) => {
-                    let enabled_raw = database
-                        .get_ui_setting("ui.reminder.enabled")
-                        .ok()
-                        .flatten();
-                    let task_lead = database
-                        .get_ui_setting("ui.reminder.task_lead")
-                        .ok()
-                        .flatten()
-                        .and_then(|value| value.parse::<i64>().ok())
-                        .unwrap_or(5);
-                    if !reminders_enabled_for_settings(enabled_raw.as_deref(), task_lead) {
-                        (Vec::new(), Vec::new())
-                    } else {
-                        let task_blocks = database
-                            .claim_due_task_block_notifications(task_lead)
-                            .unwrap_or_default();
-                        let snoozed = database
-                            .claim_due_task_block_reminder_snoozes(&chrono::Utc::now().to_rfc3339())
-                            .unwrap_or_default();
-                        (task_blocks, snoozed)
-                    }
+    thread::spawn(move || {
+        let mut pending: Vec<ReminderDelivery> = Vec::new();
+        loop {
+            let state = app.state::<AppState>();
+            if let Ok(mut database) = state.database.lock() {
+                let enabled = database.get_ui_setting("ui.reminder.enabled").ok().flatten();
+                let lead = database.get_ui_setting("ui.reminder.task_lead").ok().flatten()
+                    .and_then(|value| value.parse::<i64>().ok()).unwrap_or(5);
+                if reminders_enabled_for_settings(enabled.as_deref(), lead) {
+                    let now = chrono::Utc::now();
+                    pending.retain(|item| std::time::Instant::now() < item.expires
+                        && database.reminder_retry_is_current(&item.block, item.snoozed, lead, now.timestamp()).unwrap_or(false));
+                    pending.extend(database.claim_due_task_block_notifications(lead).unwrap_or_default()
+                        .into_iter().map(|block| ReminderDelivery::new(block, false)));
+                    pending.extend(database.claim_due_task_block_reminder_snoozes(&now.to_rfc3339()).unwrap_or_default()
+                        .into_iter().map(|item| ReminderDelivery::new(item.reminder, true)));
+                } else {
+                    pending.clear();
                 }
-                Err(_) => (Vec::new(), Vec::new()),
+            } else {
+                pending.clear();
             }
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        for block in task_blocks {
-            show_task_reminder(&app, block, false);
+            // Release the database before acquiring the timer or waiting for the OS.
+            pending = pending.into_iter()
+                .filter_map(|item| item.deliver(|block, snoozed| show_task_reminder(&app, block, snoozed)))
+                .collect();
+            thread::sleep(Duration::from_secs(15));
         }
-        for delayed in snoozed {
-            show_task_reminder(&app, delayed.reminder, true);
-        }
-        thread::sleep(Duration::from_secs(15));
     });
 }
 
-fn show_task_reminder(app: &AppHandle, block: TaskBlockNotificationDto, is_snoozed: bool) {
-    // Both normal and snoozed reminders have already been claimed; never replay muted ones.
+fn show_task_reminder(app: &AppHandle, block: &TaskBlockNotificationDto, is_snoozed: bool) -> Result<(), String> {
     if app.state::<pomodoro::PomodoroRuntime>().mutes(&block.task_id, &block.block_id) {
-        return;
+        return Ok(());
     }
     match desktop_notifications::task_reminder(
         &block.block_id,
@@ -1510,12 +1577,27 @@ fn show_task_reminder(app: &AppHandle, block: TaskBlockNotificationDto, is_snooz
         block.is_end,
         chrono::Utc::now(),
     ) {
-        Ok((title, body, _)) => {
-            if let Err(error) = desktop_notifications::show(app, &title, &body, Some(block), is_snoozed) {
-                eprintln!("任务提醒发送失败：{error}");
-            }
+        Ok((title, body, _)) => desktop_notifications::show(app, &title, &body, Some(block.clone()), is_snoozed),
+        Err(error) => {
+            eprintln!("任务提醒无效：{error}");
+            Ok(())
         }
-        Err(error) => eprintln!("任务提醒无效：{error}"),
+    }
+}
+
+#[test]
+fn reminder_delivery_retries_only_failures_and_stops_after_three_attempts() {
+    let block = TaskBlockNotificationDto {
+        block_id: "task".into(), task_id: "task".into(), task_title: "test".into(),
+        task_notes: None, task_priority: None, task_tags: vec![], starts_at: String::new(),
+        ends_at: String::new(), event_at: String::new(), is_end: false, schedule_revision: None,
+    };
+    for snoozed in [true, false] {
+        let fail = |_: &TaskBlockNotificationDto, _: bool| Err("temporary".into());
+        let retry = ReminderDelivery::new(block.clone(), snoozed).deliver(fail).unwrap();
+        assert!(retry.deliver(|_, delayed| { assert_eq!(delayed, snoozed); Ok(()) }).is_none());
+        let last = ReminderDelivery::new(block.clone(), snoozed).deliver(fail).unwrap().deliver(fail).unwrap();
+        assert!(last.deliver(fail).is_none());
     }
 }
 
@@ -2005,6 +2087,8 @@ pub fn run() {
                         });
                     }
                     WindowEvent::Moved(pos) => {
+                        #[cfg(target_os = "macos")]
+                        let pos = pos.to_logical::<i32>(window.scale_factor().unwrap_or(1.0));
                         floating_window::save_window_position_debounced(
                             window.app_handle(),
                             pos.x,
@@ -2122,6 +2206,8 @@ pub fn run() {
             toggle_floating_window,
             set_floating_view,
             set_floating_capsule_quick_open,
+            set_floating_notes_open,
+            animate_floating_notes_wing,
             pomodoro::get_pomodoro_state,
             pomodoro::pomodoro_start,
             pomodoro::play_pomodoro_chime,

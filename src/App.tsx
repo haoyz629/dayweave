@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { formatPrimaryShortcut } from "./utils/platform";
+import { formatPrimaryShortcut, formatShortcutDisplay, isMacOS } from "./utils/platform";
 import { AllTasksView } from "./components/AllTasksView";
 import { CreateModal, type CreateTaskSeed } from "./components/CreateModal";
 import { DayTimeline } from "./components/DayTimeline";
@@ -13,6 +13,7 @@ import { hasTaskChanges, InspectorDrawer } from "./components/InspectorDrawer";
 import { MonthView } from "./components/MonthView";
 import { WeekView } from "./components/WeekView";
 import { NotesView } from "./components/NotesView";
+import { RecurringOccurrenceDrawer, type SaveOccurrenceNotePayload } from "./components/RecurringOccurrenceDrawer";
 import { RecurringView } from "./components/RecurringView";
 import { SettingsView } from "./components/SettingsView";
 import { TitleBar } from "./components/TitleBar";
@@ -210,6 +211,7 @@ type HistoryStep = -1 | 1;
 type InspectorLeaveAction =
   | { kind: "close" }
   | { kind: "switchTask"; taskId: string; date?: string }
+  | { kind: "switchOccurrence"; occ: RecurringOccurrence }
   | { kind: "openDrafts" }
   | { kind: "switchModule"; module: AppModule; noteId?: string }
   | { kind: "stepHistory"; step: HistoryStep }
@@ -316,6 +318,8 @@ export default function App() {
   }, [loaded, settings.themeMode, settings.themeStyle, resolvedTheme]);
 
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [selectedOccurrence, setSelectedOccurrence] = useState<RecurringOccurrence | null>(null);
+  const [occurrenceNoteDirty, setOccurrenceNoteDirty] = useState(false);
   const [inspectorPreview, setInspectorPreview] = useState<Task | null>(null);
   const [pendingInspectorLeave, setPendingInspectorLeave] = useState<InspectorLeaveAction | null>(null);
   const [focusRuleId, setFocusRuleId] = useState<string | null>(null);
@@ -497,6 +501,8 @@ export default function App() {
       } else {
         navigate({ activeModule: "workbench", calendarView: "day", selectedDate: ev.target.date });
         setSelectedTaskId(isRecurring ? null : ev.target.taskId);
+        setSelectedOccurrence(null);
+        setOccurrenceNoteDirty(false);
         if (isRecurring) flashWovenTask(ev.target.blockId);
       }
     }).then((unlisten) => {
@@ -507,6 +513,8 @@ export default function App() {
       if (restored) {
         setToast((current) => current?.undo ? null : current);
         setSelectedTaskId(null);
+        setSelectedOccurrence(null);
+        setOccurrenceNoteDirty(false);
         setOccurrenceResult(null);
       }
       if (syncTimer) window.clearTimeout(syncTimer);
@@ -525,6 +533,15 @@ export default function App() {
     });
 
     void onMainFocusRequest((payload) => {
+      if (payload.module === "notes" || payload.noteId) {
+        setDraftsOpen(false);
+        setSelectedTaskId(null);
+        setSelectedOccurrence(null);
+        setOccurrenceNoteDirty(false);
+        if (payload.noteId) setRevealNoteId(payload.noteId);
+        navigate({ activeModule: "notes" });
+        return;
+      }
       const nextView =
         payload.calendarView === "month"
           ? "month"
@@ -534,9 +551,13 @@ export default function App() {
       navigate({ activeModule: "workbench", calendarView: nextView, ...(payload.date ? { selectedDate: payload.date } : {}) });
       if (payload.taskId) {
         setDraftsOpen(false);
+        setSelectedOccurrence(null);
+        setOccurrenceNoteDirty(false);
         setSelectedTaskId(payload.taskId);
       } else if (nextView === "month") {
         setSelectedTaskId(null);
+        setSelectedOccurrence(null);
+        setOccurrenceNoteDirty(false);
       }
     }).then((unlisten) => {
       stopFocus = unlisten;
@@ -568,6 +589,24 @@ export default function App() {
     [tasks, selectedTaskId],
   );
 
+  const liveSelectedOccurrence = useMemo(() => {
+    if (!selectedOccurrence) return null;
+    return occurrences.find((o) => o.id === selectedOccurrence.id) ?? selectedOccurrence;
+  }, [selectedOccurrence, occurrences]);
+
+  const selectedOccurrenceRule = useMemo(
+    () => (liveSelectedOccurrence ? recurringRules.find((r) => r.id === liveSelectedOccurrence.ruleId) ?? null : null),
+    [liveSelectedOccurrence, recurringRules],
+  );
+
+  const selectedOccurrenceArchivedRule = useMemo(
+    () =>
+      liveSelectedOccurrence
+        ? archivedRecurringRules.find((r) => r.id === liveSelectedOccurrence.ruleId) ?? null
+        : null,
+    [liveSelectedOccurrence, archivedRecurringRules],
+  );
+
   useEffect(() => {
     if (loaded && selectedTaskId && !selectedTask) {
       setSelectedTaskId(null);
@@ -587,23 +626,34 @@ export default function App() {
     [selectedTask, inspectorPreview],
   );
 
+  const isAnyInspectorDirty = isInspectorDirty || occurrenceNoteDirty;
+
   const applyInspectorLeave = useCallback((action: InspectorLeaveAction) => {
     setPendingInspectorLeave(null);
     setInspectorPreview(null);
+    setOccurrenceNoteDirty(false);
     if (action.kind === "close") {
       setSelectedTaskId(null);
+      setSelectedOccurrence(null);
     } else if (action.kind === "switchTask") {
       if (action.date) {
         setMonthEntryDate(null);
         navigate({ activeModule: "workbench", calendarView: "day", selectedDate: action.date });
       }
       setDraftsOpen(false);
+      setSelectedOccurrence(null);
       setSelectedTaskId(action.taskId);
+    } else if (action.kind === "switchOccurrence") {
+      setDraftsOpen(false);
+      setSelectedTaskId(null);
+      setSelectedOccurrence(action.occ);
     } else if (action.kind === "openDrafts") {
       setSelectedTaskId(null);
+      setSelectedOccurrence(null);
       setDraftsOpen(true);
     } else if (action.kind === "switchModule" || action.kind === "inspectRule" || action.kind === "stepHistory") {
       setSelectedTaskId(null);
+      setSelectedOccurrence(null);
       setDraftsOpen(false);
       if (action.kind === "switchModule") {
         if (action.noteId) setRevealNoteId(action.noteId);
@@ -621,7 +671,7 @@ export default function App() {
 
   const requestInspectorLeave = useCallback(
     (action: InspectorLeaveAction) => {
-      if (action.kind === "switchTask" && action.taskId === selectedTaskId) {
+      if (action.kind === "switchTask" && action.taskId === selectedTaskId && !selectedOccurrence) {
         if (action.date) {
           setMonthEntryDate(null);
           navigate({ activeModule: "workbench", calendarView: "day", selectedDate: action.date });
@@ -629,13 +679,18 @@ export default function App() {
         setDraftsOpen(false);
         return;
       }
-      if (isInspectorDirty) {
+      if (action.kind === "switchOccurrence" && selectedOccurrence?.id === action.occ.id && !selectedTaskId) {
+        setSelectedOccurrence(action.occ);
+        setDraftsOpen(false);
+        return;
+      }
+      if (isAnyInspectorDirty) {
         setPendingInspectorLeave(action);
       } else {
         applyInspectorLeave(action);
       }
     },
-    [selectedTaskId, isInspectorDirty, applyInspectorLeave, navigate],
+    [selectedTaskId, selectedOccurrence, isAnyInspectorDirty, applyInspectorLeave, navigate],
   );
   const requestInspectorLeaveRef = useRef(requestInspectorLeave);
   requestInspectorLeaveRef.current = requestInspectorLeave;
@@ -645,7 +700,7 @@ export default function App() {
     function onKeyDown(e: KeyboardEvent) {
       if (e.defaultPrevented || e.isComposing || document.querySelector("dialog[open]")) return;
       if (isShortcutRecorderTarget(e.target) || isShortcutRecorderTarget(document.activeElement)) return;
-      if (matchesNewTaskShortcut(e, settings.newTaskShortcut)) {
+      if (matchesNewTaskShortcut(e, settings.newTaskShortcut, isMacOS())) {
         e.preventDefault();
         if (e.repeat || createModalOpen) return;
         setDraftsOpen(false);
@@ -665,7 +720,7 @@ export default function App() {
           return;
         }
         if (createModalOpen) return;
-        if (selectedTaskId) {
+        if (selectedTaskId || selectedOccurrence) {
           e.preventDefault();
           requestInspectorLeave({ kind: "close" });
         } else if (draftsOpen) {
@@ -676,7 +731,7 @@ export default function App() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [createModalOpen, selectedTaskId, draftsOpen, toast, pendingOccReschedule, reschedulingOcc, requestInspectorLeave, settings.newTaskShortcut]);
+  }, [createModalOpen, selectedTaskId, selectedOccurrence, draftsOpen, toast, pendingOccReschedule, reschedulingOcc, requestInspectorLeave, settings.newTaskShortcut]);
 
   const displayedTasks = useMemo(
     () =>
@@ -1793,9 +1848,14 @@ export default function App() {
   );
 
   const handleUpdateNote = useCallback(
-    async (noteId: string, input: NoteInput): Promise<Note | null> => {
+    async (noteId: string, input: NoteInput, expectedUpdatedAt: string): Promise<Note | null> => {
       try {
-        const updated = await updateNote(noteId, input);
+        const updated = await updateNote(noteId, input, expectedUpdatedAt);
+        if (updated.id !== noteId) {
+          setNotes((prev) => sortActiveNotes([updated, ...prev.filter((n) => n.id !== updated.id)]));
+          showToast("原便签已有新内容，本次编辑已另存为冲突副本。", true);
+          return updated;
+        }
         setNotes((prev) => sortActiveNotes(prev.map((n) => (n.id === updated.id ? updated : n))));
         return updated;
       } catch (error) {
@@ -2010,6 +2070,14 @@ export default function App() {
                     : prev.items.map((o) => (o.id === occ.id ? updated : o)),
               },
         );
+        setSelectedOccurrence((prev) => {
+          if (!prev || prev.id !== occ.id) return prev;
+          if (!updated.done && !ruleIsActive) {
+            setOccurrenceNoteDirty(false);
+            return null;
+          }
+          return updated;
+        });
         setInsightsOccVersion((v) => v + 1);
       } catch (error) {
         showToast(`更新重复事项失败：${String(error)}`, true);
@@ -2038,6 +2106,7 @@ export default function App() {
                 items: prev.items.map((o) => (o.id === currentOcc.id ? updated : o)),
               },
         );
+        setSelectedOccurrence((prev) => (prev?.id === currentOcc.id ? updated : prev));
         setInsightsOccVersion((v) => v + 1);
       } catch (error) {
         showToast(`更新重复子任务失败：${String(error)}`, true);
@@ -2068,6 +2137,11 @@ export default function App() {
             ? prev
             : { ...prev, items: prev.items.filter((o) => o.id !== occ.id) },
         );
+        setSelectedOccurrence((prev) => {
+          if (prev?.id !== occ.id) return prev;
+          setOccurrenceNoteDirty(false);
+          return null;
+        });
         setTasks((prev) => [createdTask, ...prev.filter((t) => t.id !== createdTask.id)]);
         setInsightsOccVersion((v) => v + 1);
         const timeSuffix =
@@ -2115,6 +2189,11 @@ export default function App() {
             ? prev
             : { ...prev, items: prev.items.filter((o) => o.id !== occ.id) },
         );
+        setSelectedOccurrence((prev) => {
+          if (prev?.id !== occ.id) return prev;
+          setOccurrenceNoteDirty(false);
+          return null;
+        });
         showToast(`已移除 ${formatDateShortCn(occ.occurrenceDate)} 的「${occ.title}」`, false, async () => {
           try {
             await setRecurringOccurrenceState({
@@ -2140,6 +2219,102 @@ export default function App() {
       requestInspectorLeave({ kind: "inspectRule", ruleId });
     },
     [requestInspectorLeave],
+  );
+
+  const handleOpenOccurrenceInspector = useCallback(
+    (occ: RecurringOccurrence) => {
+      requestInspectorLeave({ kind: "switchOccurrence", occ });
+    },
+    [requestInspectorLeave],
+  );
+
+  const persistOccurrenceNote = useCallback(
+    async (occ: RecurringOccurrence, payload: SaveOccurrenceNotePayload): Promise<boolean> => {
+      try {
+        if (payload.syncToRule) {
+          const rule = recurringRules.find((r) => r.id === occ.ruleId);
+          if (!rule) {
+            showToast("原重复规则已归档，无法同步更新规则默认备注", true);
+            return false;
+          }
+          const nextRuleNote = (payload.overrideNote ?? "").trim();
+          const updatedRule = await updateRecurringRule(rule.id, {
+            title: rule.title,
+            note: nextRuleNote,
+            tagId: rule.tagId,
+            priority: rule.priority,
+            frequency: rule.frequency,
+            interval: rule.interval,
+            weekdays: rule.weekdays,
+            monthDay: rule.monthDay,
+            mode: rule.mode,
+            startMin: rule.startMin,
+            duration: rule.duration,
+            startsOn: rule.startsOn,
+            endsOn: rule.endsOn,
+            active: rule.active,
+            subtasks: (rule.subtasks ?? []).map((s) => ({ id: s.id, text: s.text })),
+          });
+          setRecurringRules((prev) => prev.map((r) => (r.id === updatedRule.id ? updatedRule : r)));
+          if (occ.noteOverridden || occ.done) {
+            const cleared = await setRecurringOccurrenceState({
+              ruleId: occ.ruleId,
+              occurrenceDate: occ.occurrenceDate,
+              overrideNote: null,
+            });
+            setOccurrenceResult((prev) =>
+              !prev?.items
+                ? prev
+                : { ...prev, items: prev.items.map((o) => (o.id === cleared.id ? cleared : o)) },
+            );
+          }
+          setOccurrenceRetry((n) => n + 1);
+          setInsightsOccVersion((v) => v + 1);
+          showToast(`已更新「${updatedRule.title}」的重复规则默认备注`);
+          return true;
+        }
+        const updated = await setRecurringOccurrenceState({
+          ruleId: occ.ruleId,
+          occurrenceDate: occ.occurrenceDate,
+          overrideNote: payload.overrideNote,
+        });
+        setOccurrenceResult((prev) =>
+          !prev?.items
+            ? prev
+            : { ...prev, items: prev.items.map((o) => (o.id === updated.id ? updated : o)) },
+        );
+        setInsightsOccVersion((v) => v + 1);
+        showToast(payload.overrideNote === null ? "已恢复跟随规则默认备注" : "已保存本次备注");
+        return true;
+      } catch (error) {
+        showToast(`保存备注失败：${String(error)}`, true);
+        return false;
+      }
+    },
+    [recurringRules, showToast],
+  );
+
+  const handleSaveOccurrenceNote = useCallback(
+    async (occ: RecurringOccurrence, payload: SaveOccurrenceNotePayload): Promise<boolean> => {
+      const ok = await persistOccurrenceNote(occ, payload);
+      if (ok) {
+        setOccurrenceNoteDirty(false);
+        setSelectedOccurrence(null);
+      }
+      return ok;
+    },
+    [persistOccurrenceNote],
+  );
+
+  const handleSaveAndLeaveOccurrence = useCallback(
+    async (occ: RecurringOccurrence, payload: SaveOccurrenceNotePayload): Promise<boolean> => {
+      const ok = await persistOccurrenceNote(occ, payload);
+      if (ok) {
+        applyInspectorLeave(pendingInspectorLeave ?? { kind: "close" });
+      }
+      return ok;
+    },
+    [persistOccurrenceNote, applyInspectorLeave, pendingInspectorLeave],
   );
 
   const handleRequestRescheduleOccurrence = useCallback(
@@ -2169,6 +2344,7 @@ export default function App() {
           scope,
         });
         setRecurringRules(res.recurringRules);
+        setSelectedOccurrence((prev) => (prev?.id === res.occurrence.id ? res.occurrence : prev));
         setOccurrenceRetry((n) => n + 1);
         setPendingOccReschedule(null);
         const rangeLabel = `${fmtMinutes(nextStartMin)}–${fmtMinutes(nextStartMin + nextDuration)}（${fmtDuration(nextDuration)}）`;
@@ -2351,7 +2527,7 @@ export default function App() {
         } else if (key === "themeStyle") {
           showToast(`界面主题已切换为：${THEME_STYLE_LABELS[value as AppSettings["themeStyle"]]}`);
         } else if (key === "newTaskShortcut") {
-          showToast(value ? `新建任务快捷键已设为 ${String(value)}` : "已关闭新建任务快捷键");
+          showToast(value ? `新建任务快捷键已设为 ${formatShortcutDisplay(String(value), isMacOS(), { localPrimary: true })}` : "已关闭新建任务快捷键");
         } else {
           showToast("偏好设置已生效");
         }
@@ -2515,6 +2691,7 @@ export default function App() {
               tasks={activeDisplayedTasks}
               occurrences={occurrences}
               selectedTaskId={selectedTaskId}
+              selectedOccurrenceId={liveSelectedOccurrence?.id ?? null}
               justWovenTaskId={justWovenTaskId}
               initialSnapshot={currentWorkbenchSnapshot?.leftPanel}
               restoreSnapshot={workbenchRestoreLeftPanel}
@@ -2523,6 +2700,7 @@ export default function App() {
               onEnterDayView={() => enterDayView(selectedDate)}
               onOpenInspector={(id) => requestInspectorLeave({ kind: "switchTask", taskId: id })}
               onJumpToUpcomingTask={(date, taskId) => requestInspectorLeave({ kind: "switchTask", taskId, date })}
+              onOpenOccurrenceInspector={handleOpenOccurrenceInspector}
               onInspectRecurringRule={handleInspectRecurringRule}
               onToggleTaskDone={handleToggleTaskDone}
               onToggleSubtaskDone={handleToggleSubtaskDone}
@@ -2578,6 +2756,7 @@ export default function App() {
                     onScheduleSubtask={handleScheduleSubtask}
                     occurrences={occurrences}
                     selectedTaskId={selectedTaskId}
+                    selectedOccurrenceId={liveSelectedOccurrence?.id ?? null}
                     justWovenTaskId={justWovenTaskId}
                     overdueTasks={overdueTasks}
                     overdueOccupancy={overdueOccupancy}
@@ -2602,6 +2781,7 @@ export default function App() {
                     pendingOccReschedule={pendingOccReschedule}
                     onSelectDate={selectWorkbenchDate}
                     onOpenInspector={(id) => requestInspectorLeave({ kind: "switchTask", taskId: id })}
+                    onOpenOccurrenceInspector={handleOpenOccurrenceInspector}
                     onInspectRecurringRule={handleInspectRecurringRule}
                     onToggleTaskDone={handleToggleTaskDone}
                     onToggleSubtaskDone={handleToggleSubtaskDone}
@@ -2640,6 +2820,7 @@ export default function App() {
                     subtaskParents={subtaskParents}
                     occurrences={occurrences}
                     selectedTaskId={selectedTaskId}
+                    selectedOccurrenceId={liveSelectedOccurrence?.id ?? null}
                     justWovenTaskId={justWovenTaskId}
                     pointerDropGhost={
                       poolDrag?.moved && poolDrag.hoverTimelineStartMin !== null && poolDrag.hoverTimelineDate
@@ -2666,6 +2847,7 @@ export default function App() {
                     onSelectDate={selectWorkbenchDate}
                     onEnterDayView={enterDayView}
                     onOpenInspector={(id) => requestInspectorLeave({ kind: "switchTask", taskId: id })}
+                    onOpenOccurrenceInspector={handleOpenOccurrenceInspector}
                     onInspectRecurringRule={handleInspectRecurringRule}
                     onToggleTaskDone={handleToggleTaskDone}
                     onToggleSubtaskDone={handleToggleSubtaskDone}
@@ -2693,6 +2875,7 @@ export default function App() {
                     tasks={activeDisplayedTasks}
                     occurrences={occurrences}
                     selectedTaskId={selectedTaskId}
+                    selectedOccurrenceId={liveSelectedOccurrence?.id ?? null}
                     pointerDropDate={poolDrag?.moved ? poolDrag.hoverMonthDate : null}
                     initialScrollTop={currentWorkbenchSnapshot?.monthScrollTop ?? 0}
                     restoreScroll={workbenchRestoreMonthScroll}
@@ -2700,6 +2883,7 @@ export default function App() {
                     onSelectDate={selectWorkbenchDate}
                     onEnterDayView={enterDayView}
                     onOpenInspector={(id) => requestInspectorLeave({ kind: "switchTask", taskId: id })}
+                    onOpenOccurrenceInspector={handleOpenOccurrenceInspector}
                     onInspectRecurringRule={handleInspectRecurringRule}
                   />
                 </div>
@@ -2742,11 +2926,13 @@ export default function App() {
             recurringRules={recurringRules}
             todayDate={clock.date}
             selectedTaskId={selectedTaskId}
+            selectedOccurrenceId={liveSelectedOccurrence?.id ?? null}
             holidayKey={holidayKey}
             occurrenceVersion={occurrenceRetry + insightsOccVersion}
             initialSnapshot={currentLocation.insightsSnapshot}
             snapshotGetterRef={insightsSnapshotGetterRef}
             onOpenInspector={(id) => requestInspectorLeave({ kind: "switchTask", taskId: id })}
+            onOpenOccurrenceInspector={handleOpenOccurrenceInspector}
             onInspectRecurringRule={handleInspectRecurringRule}
             onToggleTaskDone={handleToggleTaskDone}
             onToggleSubtaskDone={handleToggleSubtaskDone}
@@ -2801,6 +2987,7 @@ export default function App() {
             onToggleRule={(rule) => void handleToggleRule(rule)}
             onArchiveRule={handleArchiveRule}
             onRestoreRule={handleRestoreRule}
+            onNotify={showToast}
           />
         )}
 
@@ -2828,7 +3015,8 @@ export default function App() {
             floatingState={floatingState}
             savingSettings={!loaded || savingSettings}
             appUpdate={appUpdate}
-            hasUnsavedWork={Boolean(quickText.trim() || hasQuickNote || createModalOpen || isInspectorDirty || pendingOccReschedule)}
+            timerActive={Boolean(pomo && pomo.status !== "idle")}
+            hasUnsavedWork={Boolean(quickText.trim() || hasQuickNote || createModalOpen || isAnyInspectorDirty || pendingOccReschedule)}
             tags={tags}
             tasks={tasks}
             initialSnapshot={currentLocation.settingsSnapshot}
@@ -2856,7 +3044,7 @@ export default function App() {
           selectedDate={selectedDate}
           todayDate={clock.date}
           activeFocusTaskId={activeFocusTaskId}
-          pendingLeave={Boolean(pendingInspectorLeave)}
+          pendingLeave={Boolean(pendingInspectorLeave && selectedTask)}
           onClose={() => requestInspectorLeave({ kind: "close" })}
           onCancelLeave={() => setPendingInspectorLeave(null)}
           onDiscardAndLeave={() => applyInspectorLeave(pendingInspectorLeave ?? { kind: "close" })}
@@ -2866,6 +3054,28 @@ export default function App() {
           onCancelTask={handleCancelTask}
           onRestartTask={handleRestartTask}
           onDeleteTask={handleSoftDeleteTask}
+          onNotify={showToast}
+          onStartFocus={pomo ? handleStartFocus : undefined}
+        />
+
+        {/* RIGHT SLIDE-OVER RECURRING OCCURRENCE INSPECTOR DRAWER (360px) */}
+        <RecurringOccurrenceDrawer
+          occ={liveSelectedOccurrence}
+          rule={selectedOccurrenceRule}
+          archivedRule={selectedOccurrenceArchivedRule}
+          tags={tags}
+          pendingLeave={Boolean(pendingInspectorLeave && liveSelectedOccurrence)}
+          onDirtyChange={setOccurrenceNoteDirty}
+          onClose={() => requestInspectorLeave({ kind: "close" })}
+          onCancelLeave={() => setPendingInspectorLeave(null)}
+          onDiscardAndLeave={() => applyInspectorLeave(pendingInspectorLeave ?? { kind: "close" })}
+          onSaveAndLeave={handleSaveAndLeaveOccurrence}
+          onSaveNote={handleSaveOccurrenceNote}
+          onToggleDone={(occ) => void handleToggleOccurrenceDone(occ)}
+          onToggleSubtaskDone={(occ, subtaskId) => void handleToggleOccurrenceSubtaskDone(occ, subtaskId)}
+          onPostpone={(occ) => void handlePostponeOccurrence(occ)}
+          onSkip={(occ) => void handleSkipOccurrence(occ)}
+          onInspectRule={handleInspectRecurringRule}
           onNotify={showToast}
           onStartFocus={pomo ? handleStartFocus : undefined}
         />

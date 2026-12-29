@@ -1,4 +1,5 @@
 import type { RecurringOccurrenceSubtask, Subtask, Task } from "../types/dayweave";
+import { shanghaiNowParts } from "./shanghaiTime.ts";
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
@@ -15,16 +16,14 @@ export function formatSubtaskCompletionMeta(
   if (!subtask.completedAt) return null;
   const d = new Date(subtask.completedAt);
   if (Number.isNaN(d.getTime())) return null;
-  const year = d.getFullYear();
-  const month = pad2(d.getMonth() + 1);
-  const day = pad2(d.getDate());
-  const date = `${year}-${month}-${day}`;
-  const time = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const { date, minutes } = shanghaiNowParts(d);
+  const [year, month, day] = date.split("-");
+  const time = `${pad2(Math.floor(minutes / 60))}:${pad2(minutes % 60)}`;
   const full = `完成于 ${date} ${time}`;
   if (viewedDate && viewedDate === date) {
     return { short: time, full, sameDay: true };
   }
-  const refYear = viewedDate ? Number(viewedDate.slice(0, 4)) : new Date().getFullYear();
+  const refYear = (viewedDate || shanghaiNowParts().date).slice(0, 4);
   const short = year === refYear ? `${month}/${day} ${time}` : `${year}/${month}/${day} ${time}`;
   return { short, full, sameDay: false };
 }
@@ -33,8 +32,8 @@ export function subtaskCompletionLabel(subtask: Subtask, viewedDate?: string): s
   if (!subtask.completedAt) return null;
   const d = new Date(subtask.completedAt);
   if (Number.isNaN(d.getTime())) return null;
-  const date = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-  const time = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const { date, minutes } = shanghaiNowParts(d);
+  const time = `${pad2(Math.floor(minutes / 60))}:${pad2(minutes % 60)}`;
   if (viewedDate && viewedDate === date) return `✓ ${time}`;
   return `✓ ${date} ${time}`;
 }
@@ -134,7 +133,7 @@ export function subtaskCompletionDate(completedAt?: string | null): string | nul
   if (!completedAt) return null;
   const d = new Date(completedAt);
   if (Number.isNaN(d.getTime())) return null;
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  return shanghaiNowParts(d).date;
 }
 
 /**

@@ -65,6 +65,7 @@ interface DayTimelineProps {
   onScheduleSubtask: (task: Task, subtask: Subtask, schedule: SubtaskSchedule | null, successMessage?: string) => Promise<void>;
   occurrences: RecurringOccurrence[];
   selectedTaskId: string | null;
+  selectedOccurrenceId?: string | null;
   justWovenTaskId?: string | null;
   overdueTasks: OverdueRolloverProps["tasks"];
   overdueOccupancy: OverdueRolloverProps["occupied"];
@@ -75,6 +76,7 @@ interface DayTimelineProps {
   pendingOccReschedule?: PendingOccReschedule | null;
   onSelectDate: (date: string) => void;
   onOpenInspector: (taskId: string) => void;
+  onOpenOccurrenceInspector?: (occ: RecurringOccurrence) => void;
   onInspectRecurringRule?: (ruleId: string) => void;
   onToggleTaskDone: (task: Task) => void;
   onToggleSubtaskDone: (task: Task, subtaskId: string) => void;
@@ -208,6 +210,7 @@ export function DayTimeline({
   onScheduleSubtask,
   occurrences,
   selectedTaskId,
+  selectedOccurrenceId = null,
   justWovenTaskId,
   overdueTasks,
   overdueOccupancy,
@@ -218,6 +221,7 @@ export function DayTimeline({
   pendingOccReschedule,
   onSelectDate,
   onOpenInspector,
+  onOpenOccurrenceInspector,
   onInspectRecurringRule,
   onToggleTaskDone,
   onToggleSubtaskDone,
@@ -773,6 +777,7 @@ export function DayTimeline({
     dayChildren,
     changeSchedule,
     onOpenInspector,
+    onOpenOccurrenceInspector,
     onInspectRecurringRule,
     onMoveOrResizeTask,
     onRequestRescheduleOccurrence,
@@ -785,6 +790,7 @@ export function DayTimeline({
     dayChildren,
     changeSchedule,
     onOpenInspector,
+    onOpenOccurrenceInspector,
     onInspectRecurringRule,
     onMoveOrResizeTask,
     onRequestRescheduleOccurrence,
@@ -959,7 +965,10 @@ export function DayTimeline({
             deps.onOpenInspector(st.entityId);
           } else {
             const occ = deps.dayOccs.find((o) => o.id === st.entityId);
-            if (occ) deps.onInspectRecurringRule?.(occ.ruleId);
+            if (occ) {
+              if (deps.onOpenOccurrenceInspector) deps.onOpenOccurrenceInspector(occ);
+              else deps.onInspectRecurringRule?.(occ.ruleId);
+            }
           }
         } else if (st.entityKind === "task") {
           const task = deps.tasks.find((t) => t.id === st.entityId);
@@ -1394,14 +1403,15 @@ export function DayTimeline({
                       key={occ.id}
                       role="button"
                       tabIndex={0}
-                      onClick={() => onInspectRecurringRule?.(occ.ruleId)}
+                      onClick={() => (onOpenOccurrenceInspector ? onOpenOccurrenceInspector(occ) : onInspectRecurringRule?.(occ.ruleId))}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          onInspectRecurringRule?.(occ.ruleId);
+                          if (onOpenOccurrenceInspector) onOpenOccurrenceInspector(occ);
+                          else onInspectRecurringRule?.(occ.ruleId);
                         }
                       }}
-                      className={`dw-allday-chip ev-${getColorClass(occ.tagId)} has-hover-action${!occ.done ? " has-dual-hover-action" : ""}${occ.done ? " is-done" : ""}`}
+                      className={`dw-allday-chip ev-${getColorClass(occ.tagId)} has-hover-action${!occ.done ? " has-dual-hover-action" : ""}${occ.done ? " is-done" : ""}${selectedOccurrenceId === occ.id ? " is-selected" : ""}`}
                       {...taskTip(
                         {
                           title: occ.title,
@@ -2286,7 +2296,8 @@ export function DayTimeline({
                       if (e.target !== e.currentTarget) return;
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
-                        onInspectRecurringRule?.(occ.ruleId);
+                        if (onOpenOccurrenceInspector) onOpenOccurrenceInspector(occ);
+                        else onInspectRecurringRule?.(occ.ruleId);
                       }
                     }}
                     onMouseDown={(e) => {
@@ -2299,7 +2310,7 @@ export function DayTimeline({
                     }}
                     className={`dw-event-block ev-${getColorClass(occ.tagId)} ${durCls}${compact ? " is-compact" : ""}${
                       spacious ? " is-spacious" : ""
-                    }${occ.done ? " is-done" : ""}${isPending ? " is-pending-reschedule" : ""}${justWovenTaskId === occ.id ? " is-just-woven" : ""}`}
+                    }${occ.done ? " is-done" : ""}${selectedOccurrenceId === occ.id ? " is-selected" : ""}${isPending ? " is-pending-reschedule" : ""}${justWovenTaskId === occ.id ? " is-just-woven" : ""}`}
                     style={{
                       top: `${startMin}px`,
                       height: `${height}px`,

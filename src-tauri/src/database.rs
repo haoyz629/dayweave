@@ -322,6 +322,8 @@ pub struct RecurringOccurrenceDto {
     pub occurrence_date: String,
     pub title: String,
     pub note: String,
+    #[serde(default)]
+    pub note_overridden: bool,
     pub tag_id: String,
     pub priority: String,
     pub mode: String,
@@ -338,12 +340,29 @@ struct RecurringOccurrenceRecord {
     occurrence: RecurringOccurrenceDto,
     override_start_min: Option<i64>,
     override_duration: Option<i64>,
+    #[serde(default)]
+    override_note: Option<String>,
 }
 
 impl RecurringOccurrenceRecord {
-    fn resolve(mut self) -> RecurringOccurrenceDto {
+    fn resolve(self) -> RecurringOccurrenceDto {
+        self.resolve_with_rule(None)
+    }
+
+    fn resolve_with_rule(mut self, rule: Option<&RecurringRuleDto>) -> RecurringOccurrenceDto {
         self.occurrence.start_min = self.override_start_min.or(self.occurrence.start_min);
         self.occurrence.duration = self.override_duration.unwrap_or(self.occurrence.duration);
+        if let Some(note) = self.override_note {
+            self.occurrence.note = note;
+            self.occurrence.note_overridden = true;
+        } else {
+            if !self.occurrence.done && !self.occurrence.skipped {
+                if let Some(active_rule) = rule.filter(|r| r.active) {
+                    self.occurrence.note = active_rule.note.clone();
+                }
+            }
+            self.occurrence.note_overridden = false;
+        }
         self.occurrence
     }
 }
@@ -356,6 +375,7 @@ impl RecurringOccurrenceDto {
             occurrence_date: date.into(),
             title: rule.title.clone(),
             note: rule.note.clone(),
+            note_overridden: false,
             tag_id: rule.tag_id.clone(),
             priority: rule.priority.clone(),
             mode: rule.mode.clone(),
@@ -378,6 +398,14 @@ impl RecurringOccurrenceDto {
     }
 }
 
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecurringOccurrenceStateInput {
@@ -387,10 +415,12 @@ pub struct RecurringOccurrenceStateInput {
     pub done: Option<bool>,
     #[serde(default)]
     pub skipped: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub override_start_min: Option<Option<i64>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub override_duration: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub override_note: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -845,7 +875,7 @@ impl Database {
     pub fn list_ui_settings(&self) -> AppResult<HashMap<String, String>> {
         let mut stmt = self
             .connection
-            .prepare("SELECT key, value FROM ui_settings")?;
+            .prepare("SELECT key, value FROM ui_settings WHERE key NOT GLOB 'mcp.*'")?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<Result<HashMap<_, _>, _>>()?;
@@ -855,10 +885,11 @@ impl Database {
     // ---- Workspace Snapshot ----
 
     pub fn get_workspace_snapshot(&self) -> AppResult<WorkspaceSnapshotDto> {
+        let mut subtasks = self.load_subtasks_map()?;
         Ok(WorkspaceSnapshotDto {
             tags: self.list_tags()?,
-            tasks: self.list_tasks(false)?,
-            trash: self.list_tasks(true)?,
+            tasks: self.list_tasks_with_subtasks(false, &mut subtasks)?,
+            trash: self.list_tasks_with_subtasks(true, &mut subtasks)?,
             drafts: self.list_drafts()?,
             note_groups: self.list_note_groups()?,
             notes: self.list_notes(false)?,
@@ -1133,7 +1164,14 @@ impl Database {
 
 
     pub fn list_tasks(&self, deleted_only: bool) -> AppResult<Vec<TaskDto>> {
-        let mut subtasks_map = self.load_subtasks_map()?;
+        self.list_tasks_with_subtasks(deleted_only, &mut self.load_subtasks_map()?)
+    }
+
+    fn list_tasks_with_subtasks(
+        &self,
+        deleted_only: bool,
+        subtasks_map: &mut HashMap<String, Vec<SubtaskDto>>,
+    ) -> AppResult<Vec<TaskDto>> {
         let sql = if deleted_only {
             "SELECT id, title, note, mode, tag_id, priority, done, date, start_min, duration, date_start, date_end, cancelled_at, deleted_at, created_at, updated_at
              FROM tasks WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC"
@@ -2128,6 +2166,8 @@ impl Database {
             return Err(AppError::Schema("查询日期跨度无效（最多 400 天）".into()));
         }
         let rules = self.list_recurring_rules()?;
+        let rules_by_id: HashMap<&str, &RecurringRuleDto> =
+            rules.iter().map(|r| (r.id.as_str(), r)).collect();
         let active_rule_ids: std::collections::HashSet<&str> =
             rules.iter().filter(|r| r.active).map(|r| r.id.as_str()).collect();
         let mut stmt = self.connection.prepare(
@@ -2139,7 +2179,8 @@ impl Database {
         let mut results = Vec::new();
         for row in rows {
             let record: RecurringOccurrenceRecord = serde_json::from_str(&row?)?;
-            let occurrence = record.resolve();
+            let live_rule = rules_by_id.get(record.occurrence.rule_id.as_str()).copied();
+            let occurrence = record.resolve_with_rule(live_rule);
             recorded_ids.insert(format!("ro:{}:{}", occurrence.rule_id, occurrence.occurrence_date));
             if !occurrence.skipped && (occurrence.done || active_rule_ids.contains(occurrence.rule_id.as_str())) {
                 results.push(occurrence);
@@ -2173,21 +2214,34 @@ impl Database {
             |r| r.get(0),
         ).optional()?;
 
+        let live_rule = self
+            .list_recurring_rules()?
+            .into_iter()
+            .find(|r| r.id == input.rule_id);
+        let rule_is_active = live_rule.as_ref().is_some_and(|r| r.active);
+
         // Only a newly recorded occurrence uses the current rule. Saved dates own their snapshot.
         let mut record = if let Some(json) = existing {
             serde_json::from_str::<RecurringOccurrenceRecord>(&json)?
         } else {
-            let rule = self.list_recurring_rules()?.into_iter()
-                .find(|r| r.id == input.rule_id && self.rule_occurs_on(r, date))
+            let rule = live_rule
+                .as_ref()
+                .filter(|r| self.rule_occurs_on(r, date))
                 .ok_or_else(|| AppError::NotFound("指定日期没有可记录的重复事项".into()))?;
             RecurringOccurrenceRecord {
-                occurrence: RecurringOccurrenceDto::from_rule(&rule, &input.occurrence_date),
+                occurrence: RecurringOccurrenceDto::from_rule(rule, &input.occurrence_date),
                 override_start_min: None,
                 override_duration: None,
+                override_note: None,
             }
         };
         let prev_done = record.occurrence.done;
         if let Some(done) = input.done {
+            if done && !prev_done && record.override_note.is_none() {
+                if let Some(active_rule) = live_rule.as_ref().filter(|r| r.active) {
+                    record.occurrence.note = active_rule.note.clone();
+                }
+            }
             record.occurrence.done = done;
             if done != prev_done {
                 if done {
@@ -2219,13 +2273,38 @@ impl Database {
         if let Some(duration) = input.override_duration {
             record.override_duration = duration.map(clamp_duration);
         }
+        if let Some(note_patch) = input.override_note {
+            match note_patch {
+                None => {
+                    record.override_note = None;
+                    if let Some(r) = live_rule.as_ref() {
+                        record.occurrence.note = r.note.clone();
+                    }
+                }
+                Some(next_note) => {
+                    let matches_active_rule = !record.occurrence.done
+                        && live_rule
+                            .as_ref()
+                            .is_some_and(|r| r.active && r.note == next_note);
+                    let matches_done_snapshot = record.occurrence.done
+                        && record.override_note.is_none()
+                        && record.occurrence.note == next_note;
+                    if matches_active_rule {
+                        record.override_note = None;
+                        record.occurrence.note = next_note;
+                    } else if matches_done_snapshot {
+                        record.override_note = None;
+                    } else {
+                        record.override_note = Some(next_note);
+                    }
+                }
+            }
+        }
 
-        let has_overrides = record.override_start_min.is_some() || record.override_duration.is_some();
+        let has_overrides = record.override_start_min.is_some()
+            || record.override_duration.is_some()
+            || record.override_note.is_some();
         let has_subtask_progress = record.occurrence.subtasks.iter().any(|s| s.done);
-        let rule_is_active = self
-            .list_recurring_rules()?
-            .into_iter()
-            .any(|r| r.id == input.rule_id && r.active);
         if !record.occurrence.done
             && !record.occurrence.skipped
             && (!has_overrides || !rule_is_active)
@@ -2235,7 +2314,7 @@ impl Database {
                 "DELETE FROM recurring_occurrences WHERE rule_id = ?1 AND occurrence_date = ?2",
                 params![input.rule_id, input.occurrence_date],
             )?;
-            return Ok(record.resolve());
+            return Ok(record.resolve_with_rule(live_rule.as_ref()));
         }
 
         self.connection.execute(
@@ -2244,7 +2323,7 @@ impl Database {
              ON CONFLICT(rule_id, occurrence_date) DO UPDATE SET record_json = excluded.record_json",
             params![record.occurrence.id, input.rule_id, input.occurrence_date, serde_json::to_string(&record)?],
         )?;
-        Ok(record.resolve())
+        Ok(record.resolve_with_rule(live_rule.as_ref()))
     }
 
     pub fn set_recurring_occurrence_subtask_done(
@@ -2264,18 +2343,24 @@ impl Database {
             )
             .optional()?;
 
+        let live_rule = self
+            .list_recurring_rules()?
+            .into_iter()
+            .find(|r| r.id == rule_id);
+        let rule_is_active = live_rule.as_ref().is_some_and(|r| r.active);
+
         let mut record = if let Some(json) = existing {
             serde_json::from_str::<RecurringOccurrenceRecord>(&json)?
         } else {
-            let rule = self
-                .list_recurring_rules()?
-                .into_iter()
-                .find(|r| r.id == rule_id && self.rule_occurs_on(r, date))
+            let rule = live_rule
+                .as_ref()
+                .filter(|r| self.rule_occurs_on(r, date))
                 .ok_or_else(|| AppError::NotFound("指定日期没有可记录的重复事项".into()))?;
             RecurringOccurrenceRecord {
-                occurrence: RecurringOccurrenceDto::from_rule(&rule, occurrence_date),
+                occurrence: RecurringOccurrenceDto::from_rule(rule, occurrence_date),
                 override_start_min: None,
                 override_duration: None,
+                override_note: None,
             }
         };
 
@@ -2283,18 +2368,16 @@ impl Database {
             return Err(AppError::NotFound("该重复事项中找不到指定子任务".into()));
         };
         if sub.done == done {
-            return Ok(record.resolve());
+            return Ok(record.resolve_with_rule(live_rule.as_ref()));
         }
         sub.done = done;
         sub.completed_at = done.then(now_rfc3339);
         sub.auto_completed_by_parent = false;
 
-        let has_overrides = record.override_start_min.is_some() || record.override_duration.is_some();
+        let has_overrides = record.override_start_min.is_some()
+            || record.override_duration.is_some()
+            || record.override_note.is_some();
         let has_subtask_progress = record.occurrence.subtasks.iter().any(|s| s.done);
-        let rule_is_active = self
-            .list_recurring_rules()?
-            .into_iter()
-            .any(|r| r.id == rule_id && r.active);
         if !record.occurrence.done
             && !record.occurrence.skipped
             && (!has_overrides || !rule_is_active)
@@ -2304,7 +2387,7 @@ impl Database {
                 "DELETE FROM recurring_occurrences WHERE rule_id = ?1 AND occurrence_date = ?2",
                 params![rule_id, occurrence_date],
             )?;
-            return Ok(record.resolve());
+            return Ok(record.resolve_with_rule(live_rule.as_ref()));
         }
 
         self.connection.execute(
@@ -2313,7 +2396,7 @@ impl Database {
              ON CONFLICT(rule_id, occurrence_date) DO UPDATE SET record_json = excluded.record_json",
             params![record.occurrence.id, rule_id, occurrence_date, serde_json::to_string(&record)?],
         )?;
-        Ok(record.resolve())
+        Ok(record.resolve_with_rule(live_rule.as_ref()))
     }
 
     pub fn reschedule_recurring_occurrence(
@@ -2333,6 +2416,7 @@ impl Database {
                     skipped: None,
                     override_start_min: Some(Some(next_start_min)),
                     override_duration: Some(Some(next_duration)),
+                    override_note: None,
                 })?;
                 let recurring_rules = self.list_recurring_rules()?;
                 Ok(RescheduleRecurringResultDto {
@@ -2386,6 +2470,7 @@ impl Database {
                         let record = RecurringOccurrenceRecord {
                             override_start_min: rule.start_min,
                             override_duration: Some(rule.duration),
+                            override_note: None,
                             occurrence: occ,
                         };
                         tx.execute(
@@ -2422,9 +2507,10 @@ impl Database {
                         continue;
                     };
                     let has_subtask_progress = record.occurrence.subtasks.iter().any(|s| s.done);
-                    if !record.occurrence.done && !record.occurrence.skipped && !has_subtask_progress {
+                    let has_note_override = record.override_note.is_some();
+                    if !record.occurrence.done && !record.occurrence.skipped && !has_subtask_progress && !has_note_override {
                         tx.execute("DELETE FROM recurring_occurrences WHERE id = ?1", [row_id])?;
-                    } else if record.occurrence.done || (!record.occurrence.skipped && has_subtask_progress) {
+                    } else if record.occurrence.done || (!record.occurrence.skipped && (has_subtask_progress || has_note_override)) {
                         record.override_start_min = None;
                         record.override_duration = None;
                         if occ_date == input.occurrence_date || !record.occurrence.done {
@@ -2456,7 +2542,7 @@ impl Database {
                     )
                     .optional()?;
                 let occurrence = if let Some(json) = saved_occ {
-                    serde_json::from_str::<RecurringOccurrenceRecord>(&json)?.resolve()
+                    serde_json::from_str::<RecurringOccurrenceRecord>(&json)?.resolve_with_rule(Some(&updated_rule))
                 } else {
                     RecurringOccurrenceDto::from_rule(&updated_rule, &input.occurrence_date)
                 };
@@ -2506,6 +2592,7 @@ impl Database {
                 occurrence: RecurringOccurrenceDto::from_rule(&rule, &input.occurrence_date),
                 override_start_min: None,
                 override_duration: None,
+                override_note: None,
             }
         };
 
@@ -2543,7 +2630,7 @@ impl Database {
             });
         }
 
-        let resolved = record.clone().resolve();
+        let resolved = record.clone().resolve_with_rule(Some(&rule));
         record.occurrence.skipped = true;
         let is_timeline = resolved.mode == "timeline";
         let task_input = TaskInput {
@@ -2588,7 +2675,7 @@ impl Database {
             status: "postponed".into(),
             target_date,
             message: None,
-            occurrence: Some(record.resolve()),
+            occurrence: Some(record.resolve_with_rule(Some(&rule))),
             created_task: Some(created_task),
         })
     }
@@ -2598,10 +2685,11 @@ impl Database {
         input: UndoPostponeRecurringOccurrenceInput,
     ) -> AppResult<RecurringOccurrenceDto> {
         let _ = validate_date(&input.occurrence_date, "发生日期")?;
-        let rule_is_active = self
+        let live_rule = self
             .list_recurring_rules()?
             .into_iter()
-            .any(|r| r.id == input.rule_id && r.active);
+            .find(|r| r.id == input.rule_id);
+        let rule_is_active = live_rule.as_ref().is_some_and(|r| r.active);
 
         let tx = self.connection.transaction()?;
         let existing: Option<String> = tx
@@ -2615,7 +2703,9 @@ impl Database {
         let mut record = serde_json::from_str::<RecurringOccurrenceRecord>(&json)?;
         record.occurrence.skipped = false;
 
-        let has_overrides = record.override_start_min.is_some() || record.override_duration.is_some();
+        let has_overrides = record.override_start_min.is_some()
+            || record.override_duration.is_some()
+            || record.override_note.is_some();
         let has_subtask_progress = record.occurrence.subtasks.iter().any(|s| s.done);
         if !record.occurrence.done
             && !record.occurrence.skipped
@@ -2635,7 +2725,7 @@ impl Database {
 
         tx.execute("DELETE FROM tasks WHERE id = ?1", [&input.task_id])?;
         tx.commit()?;
-        Ok(record.resolve())
+        Ok(record.resolve_with_rule(live_rule.as_ref()))
     }
 }
 
@@ -2888,7 +2978,22 @@ mod tests {
             id: Some(s.id.clone()), text: s.text.clone(), done: s.done, auto_completed_by_parent: s.auto_completed_by_parent,
         }).collect();
         db.update_task(&created.id, input).unwrap();
-        assert_eq!(db.get_workspace_snapshot().unwrap().tasks[0].subtasks, expected);
+        let trash = db.create_task(sample_task_input("回收站任务", "pool"), None).unwrap();
+        db.soft_delete_task(&trash.id).unwrap();
+        let snapshot = db.get_workspace_snapshot().unwrap();
+        assert_eq!(snapshot.tasks[0].subtasks, expected);
+        assert_eq!(snapshot.trash[0].subtasks, trash.subtasks);
+    }
+
+    #[test]
+    fn workspace_settings_exclude_local_service_secrets() {
+        let mut db = Database::in_memory().unwrap();
+        db.set_ui_setting("mcp.token", "dummy-token").unwrap();
+        db.set_ui_setting("ui.theme_mode", "dark").unwrap();
+        let snapshot = db.get_workspace_snapshot().unwrap();
+        assert!(snapshot.settings.keys().all(|key| !key.starts_with("mcp.")));
+        assert_eq!(snapshot.settings["ui.theme_mode"], "dark");
+        assert_eq!(db.get_ui_setting("mcp.token").unwrap().as_deref(), Some("dummy-token"));
     }
 
     #[test]
@@ -3295,6 +3400,7 @@ mod tests {
                 skipped: None,
                 override_start_min: Some(Some(10 * 60)),
                 override_duration: None,
+                override_note: None,
             })
             .unwrap();
         assert!(updated_occ.done);
@@ -3338,6 +3444,7 @@ mod tests {
             skipped: None,
             override_start_min: None,
             override_duration: None,
+            override_note: None,
         }).unwrap();
         assert_eq!(changed, RecurringOccurrenceDto { done: false, ..updated_occ });
         assert!(range(&db).is_empty());
@@ -3376,6 +3483,7 @@ mod tests {
             skipped: None,
             override_start_min: None,
             override_duration: None,
+            override_note: None,
         })
         .unwrap();
         db.set_recurring_occurrence_state(RecurringOccurrenceStateInput {
@@ -3385,6 +3493,7 @@ mod tests {
             skipped: None,
             override_start_min: None,
             override_duration: None,
+            override_note: None,
         })
         .unwrap();
 
@@ -3397,6 +3506,7 @@ mod tests {
                 skipped: None,
                 override_start_min: None,
                 override_duration: None,
+                override_note: None,
             })
             .unwrap();
 
@@ -3414,6 +3524,7 @@ mod tests {
             skipped: Some(true),
             override_start_min: None,
             override_duration: None,
+            override_note: None,
         })
         .unwrap();
         let after_skip: Vec<String> = range(&db).into_iter().map(|o| o.occurrence_date).collect();
@@ -3429,6 +3540,7 @@ mod tests {
             skipped: Some(true),
             override_start_min: None,
             override_duration: None,
+            override_note: None,
         })
         .unwrap();
         assert!(range(&db).is_empty());
@@ -3487,6 +3599,7 @@ mod tests {
             skipped: None,
             override_start_min: None,
             override_duration: None,
+            override_note: None,
         })
         .unwrap();
         db.set_recurring_occurrence_state(RecurringOccurrenceStateInput {
@@ -3496,6 +3609,7 @@ mod tests {
             skipped: Some(true),
             override_start_min: None,
             override_duration: None,
+            override_note: None,
         })
         .unwrap();
 
@@ -3735,6 +3849,7 @@ mod tests {
             skipped: Some(true),
             override_start_min: None,
             override_duration: None,
+            override_note: None,
         })
         .unwrap();
 
@@ -3793,6 +3908,7 @@ mod tests {
             skipped: None,
             override_start_min: None,
             override_duration: None,
+            override_note: None,
         })
         .unwrap();
         assert!(db
@@ -4364,6 +4480,7 @@ mod tests {
                 skipped: None,
                 override_start_min: None,
                 override_duration: None,
+                override_note: None,
             })
             .unwrap();
         assert!(done_occ.done);
@@ -4379,6 +4496,7 @@ mod tests {
                 skipped: None,
                 override_start_min: None,
                 override_duration: None,
+                override_note: None,
             })
             .unwrap();
         assert!(!restored_occ.done);
@@ -4400,6 +4518,7 @@ mod tests {
                 skipped: None,
                 override_start_min: None,
                 override_duration: None,
+                override_note: None,
             })
             .unwrap();
         assert!(d2_done.subtasks.iter().all(|s| s.done && s.auto_completed_by_parent));
@@ -4412,6 +4531,7 @@ mod tests {
                 skipped: None,
                 override_start_min: None,
                 override_duration: None,
+                override_note: None,
             })
             .unwrap();
         assert!(d2_reverted.subtasks.iter().all(|s| !s.done && !s.auto_completed_by_parent));
@@ -4467,5 +4587,186 @@ mod tests {
         assert!(!undone[0].done);
         assert!(undone[0].subtasks[0].done);
         assert!(!undone[0].subtasks[1].done && !undone[0].subtasks[1].auto_completed_by_parent);
+    }
+
+    #[test]
+    fn recurring_occurrence_note_override_inherits_overrides_restores_and_survives_mutations() {
+        let mut db = Database::in_memory().unwrap();
+        let mut rule_input = RecurringRuleInput {
+            title: "晨间站会".into(),
+            note: "会议号：111-222".into(),
+            tag_id: "work".into(),
+            priority: "P2".into(),
+            frequency: "daily".into(),
+            interval: 1,
+            weekdays: vec![],
+            month_day: None,
+            mode: "timeline".into(),
+            start_min: Some(9 * 60 + 30),
+            duration: 30,
+            starts_on: "2026-12-01".into(),
+            ends_on: None,
+            active: true,
+            subtasks: vec![RecurringSubtaskInput {
+                id: Some("rs-1".into()),
+                text: "同步阻塞项".into(),
+            }],
+        };
+        let rule = db.create_recurring_rule(rule_input.clone()).unwrap();
+
+        // 1. Untouched dates inherit rule note with note_overridden = false
+        let occs = db
+            .list_recurring_occurrences_range("2026-12-01", "2026-12-04")
+            .unwrap();
+        assert!(occs.iter().all(|o| o.note == "会议号：111-222" && !o.note_overridden));
+
+        // 2. Uncompleted date with time override (no note override) still follows updated rule note
+        db.reschedule_recurring_occurrence(RescheduleRecurringOccurrenceInput {
+            rule_id: rule.id.clone(),
+            occurrence_date: "2026-12-01".into(),
+            start_min: 10 * 60,
+            duration: 45,
+            scope: "single".into(),
+        })
+        .unwrap();
+
+        // 3. Single-date note override isolates 2026-12-02 (and blanking 2026-12-03 keeps note_overridden = true)
+        let d2 = db
+            .set_recurring_occurrence_state(RecurringOccurrenceStateInput {
+                rule_id: rule.id.clone(),
+                occurrence_date: "2026-12-02".into(),
+                done: None,
+                skipped: None,
+                override_start_min: None,
+                override_duration: None,
+                override_note: Some(Some("今天讨论登录页改版".into())),
+            })
+            .unwrap();
+        assert_eq!(d2.note, "今天讨论登录页改版");
+        assert!(d2.note_overridden);
+
+        let d3_blank = db
+            .set_recurring_occurrence_state(RecurringOccurrenceStateInput {
+                rule_id: rule.id.clone(),
+                occurrence_date: "2026-12-03".into(),
+                done: None,
+                skipped: None,
+                override_start_min: None,
+                override_duration: None,
+                override_note: Some(Some("".into())),
+            })
+            .unwrap();
+        assert_eq!(d3_blank.note, "");
+        assert!(d3_blank.note_overridden);
+
+        // 4. Mark 2026-12-01 done -> freezes snapshot note; then update rule note -> 12-01 stays frozen, 12-02/12-03 keep overrides, 12-04 tracks new rule note
+        db.set_recurring_occurrence_state(RecurringOccurrenceStateInput {
+            rule_id: rule.id.clone(),
+            occurrence_date: "2026-12-01".into(),
+            done: Some(true),
+            skipped: None,
+            override_start_min: None,
+            override_duration: None,
+            override_note: None,
+        })
+        .unwrap();
+        rule_input.note = "会议号：888-999".into();
+        db.update_recurring_rule(&rule.id, rule_input).unwrap();
+
+        let after_rule_update = db
+            .list_recurring_occurrences_range("2026-12-01", "2026-12-04")
+            .unwrap();
+        let find = |d: &str| after_rule_update.iter().find(|o| o.occurrence_date == d).unwrap();
+        assert_eq!(find("2026-12-01").note, "会议号：111-222");
+        assert!(!find("2026-12-01").note_overridden);
+        assert_eq!(find("2026-12-02").note, "今天讨论登录页改版");
+        assert!(find("2026-12-02").note_overridden);
+        assert_eq!(find("2026-12-03").note, "");
+        assert!(find("2026-12-03").note_overridden);
+        assert_eq!(find("2026-12-04").note, "会议号：888-999");
+        assert!(!find("2026-12-04").note_overridden);
+
+        // 5. Reschedule this_and_future preserves existing single-date note override on 2026-12-02
+        db.reschedule_recurring_occurrence(RescheduleRecurringOccurrenceInput {
+            rule_id: rule.id.clone(),
+            occurrence_date: "2026-12-02".into(),
+            start_min: 11 * 60,
+            duration: 60,
+            scope: "this_and_future".into(),
+        })
+        .unwrap();
+        let after_reschedule = db
+            .list_recurring_occurrences_range("2026-12-02", "2026-12-02")
+            .unwrap();
+        assert_eq!(after_reschedule[0].start_min, Some(11 * 60));
+        assert_eq!(after_reschedule[0].note, "今天讨论登录页改版");
+        assert!(after_reschedule[0].note_overridden);
+
+        // 6. Toggling subtask done & undone preserves single-date note override
+        db.set_recurring_occurrence_subtask_done(&rule.id, "2026-12-02", "rs-1", true).unwrap();
+        let d2_sub_undone = db
+            .set_recurring_occurrence_subtask_done(&rule.id, "2026-12-02", "rs-1", false)
+            .unwrap();
+        assert_eq!(d2_sub_undone.note, "今天讨论登录页改版");
+        assert!(d2_sub_undone.note_overridden);
+
+        // 7. JSON deserialization with `"overrideNote": null` clears override and restores live rule note + cleans up row
+        let restore_input: RecurringOccurrenceStateInput = serde_json::from_value(serde_json::json!({
+            "ruleId": rule.id,
+            "occurrenceDate": "2026-12-02",
+            "overrideNote": null
+        }))
+        .unwrap();
+        assert_eq!(restore_input.override_note, Some(None));
+        let restored = db.set_recurring_occurrence_state(restore_input).unwrap();
+        assert_eq!(restored.note, "会议号：888-999");
+        assert!(!restored.note_overridden);
+        let row_count: i64 = db
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM recurring_occurrences WHERE rule_id = ?1 AND occurrence_date = '2026-12-02'",
+                [&rule.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(row_count, 0);
+
+        // 8. Postponing an occurrence with custom note transfers the overridden note to the created task
+        db.set_recurring_occurrence_state(RecurringOccurrenceStateInput {
+            rule_id: rule.id.clone(),
+            occurrence_date: "2026-12-04".into(),
+            done: None,
+            skipped: Some(true),
+            override_start_min: None,
+            override_duration: None,
+            override_note: None,
+        })
+        .unwrap();
+        db.set_recurring_occurrence_state(RecurringOccurrenceStateInput {
+            rule_id: rule.id.clone(),
+            occurrence_date: "2026-12-03".into(),
+            done: None,
+            skipped: None,
+            override_start_min: None,
+            override_duration: None,
+            override_note: Some(Some("推迟也带着的备注".into())),
+        })
+        .unwrap();
+        let postponed = db
+            .postpone_recurring_occurrence(PostponeRecurringOccurrenceInput {
+                rule_id: rule.id.clone(),
+                occurrence_date: "2026-12-03".into(),
+            })
+            .unwrap();
+        assert_eq!(postponed.created_task.as_ref().unwrap().note, "推迟也带着的备注");
+        let undone_postpone = db
+            .undo_postpone_recurring_occurrence(UndoPostponeRecurringOccurrenceInput {
+                rule_id: rule.id.clone(),
+                occurrence_date: "2026-12-03".into(),
+                task_id: postponed.created_task.unwrap().id,
+            })
+            .unwrap();
+        assert_eq!(undone_postpone.note, "推迟也带着的备注");
+        assert!(undone_postpone.note_overridden);
     }
 }

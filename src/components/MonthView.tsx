@@ -24,6 +24,7 @@ interface MonthViewProps {
   tasks: Task[];
   occurrences: RecurringOccurrence[];
   selectedTaskId: string | null;
+  selectedOccurrenceId?: string | null;
   pointerDropDate?: string | null;
   initialScrollTop?: number;
   restoreScroll?: { token: number; scrollTop: number } | null;
@@ -31,6 +32,7 @@ interface MonthViewProps {
   onSelectDate: (date: string) => void;
   onEnterDayView: (date: string) => void;
   onOpenInspector: (taskId: string) => void;
+  onOpenOccurrenceInspector?: (occ: RecurringOccurrence) => void;
   onInspectRecurringRule?: (ruleId: string) => void;
 }
 
@@ -46,6 +48,7 @@ export function MonthView({
   tasks,
   occurrences,
   selectedTaskId,
+  selectedOccurrenceId = null,
   pointerDropDate = null,
   initialScrollTop = 0,
   restoreScroll = null,
@@ -53,6 +56,7 @@ export function MonthView({
   onSelectDate,
   onEnterDayView,
   onOpenInspector,
+  onOpenOccurrenceInspector,
   onInspectRecurringRule,
 }: MonthViewProps) {
   const [hoveredSpanTaskId, setHoveredSpanTaskId] = useState<string | null>(null);
@@ -202,6 +206,7 @@ export function MonthView({
                         id: t.id,
                         kind: "task" as const,
                         ruleId: "",
+                        occ: null as RecurringOccurrence | null,
                         title: t.title,
                         note: t.note.trim(),
                         startMin: t.startMin,
@@ -216,6 +221,7 @@ export function MonthView({
                         id: o.id,
                         kind: "occ" as const,
                         ruleId: o.ruleId,
+                        occ: o as RecurringOccurrence | null,
                         title: o.title,
                         note: o.note.trim(),
                         startMin: o.startMin ?? 9 * 60 + 30,
@@ -237,6 +243,7 @@ export function MonthView({
                           parentTaskId: t.id,
                           parentTitle: t.title,
                           ruleId: "",
+                          occ: null as RecurringOccurrence | null,
                           label: s.text,
                           note: "",
                           subtasksSummary: "",
@@ -258,6 +265,7 @@ export function MonthView({
                       parentTaskId: f.id,
                       parentTitle: "",
                       ruleId: "",
+                      occ: null as RecurringOccurrence | null,
                       label: f.title,
                       note: f.note.trim(),
                       subtasksSummary:
@@ -277,6 +285,7 @@ export function MonthView({
                       parentTaskId: ev.id,
                       parentTitle: "",
                       ruleId: ev.ruleId,
+                      occ: ev.occ,
                       label: ev.title,
                       note: ev.note,
                       subtasksSummary: "",
@@ -339,12 +348,18 @@ export function MonthView({
                                 e.stopPropagation();
                                 onSelectDate(cell.date);
                                 if (item.kind === "task" || item.kind === "subtask") onOpenInspector(item.parentTaskId);
+                                else if (item.occ && onOpenOccurrenceInspector) onOpenOccurrenceInspector(item.occ);
                                 else if (item.ruleId) onInspectRecurringRule?.(item.ruleId);
                               }}
                               className={`dw-month-item-bar ev-${getColor(item.tagId)}${
                                 item.kind === "subtask" ? " is-subtask" : ""
                               }${
                                 item.done ? " is-done" : ""
+                              }${
+                                (item.kind === "task" && selectedTaskId === item.id) ||
+                                (item.kind === "occ" && selectedOccurrenceId === item.id)
+                                  ? " is-selected"
+                                  : ""
                               }`}
                               {...taskTip(
                                 {

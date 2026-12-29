@@ -13,7 +13,8 @@ const backupTime = new Intl.DateTimeFormat("zh-CN", {
   timeZone: "Asia/Shanghai", dateStyle: "medium", timeStyle: "short",
 });
 
-export function DataBackupSettings({ restoreBlocked }: { restoreBlocked: boolean }) {
+export function DataBackupSettings({ restoreBlocked: editing, timerActive }: { restoreBlocked: boolean; timerActive: boolean }) {
+  const restoreBlocked = editing || timerActive;
   const desktop = isDesktopRuntime();
   const mounted = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -99,7 +100,7 @@ export function DataBackupSettings({ restoreBlocked }: { restoreBlocked: boolean
         <div>
           <div className="dw-settings-row-title">从备份恢复</div>
           <div id="dw-data-restore-help" className="dw-settings-row-sub">
-            {!desktop ? "请在桌面应用中使用备份与恢复。" : restoreBlocked
+            {!desktop ? "请在桌面应用中使用备份与恢复。" : timerActive ? "请先结束当前计时，再恢复备份。" : restoreBlocked
               ? "请先完成或关闭未保存的编辑，再恢复备份。"
               : "先查看备份摘要，确认后替换本机数据。恢复前的原数据会自动保存在今序数据目录的 backups 文件夹。"}
           </div>
@@ -148,6 +149,7 @@ export function DataBackupSettings({ restoreBlocked }: { restoreBlocked: boolean
             <p id="dw-restore-backup-warning" style={{ margin: 0 }}>
               此操作会<strong>替换</strong>本机任务、标签、笔记与分组、草稿、重复规则、历史和回收站，不会合并。今序会先备份这些数据，再进行替换；设备设置保持不变。
             </p>
+            {timerActive && <p role="alert">请先结束当前计时，再恢复备份。</p>}
             <div className="dw-modal-footer">
               <button type="button" className="dw-btn-ghost" disabled={busy === "restore"} onClick={() => dialog.current?.close()}>取消</button>
               <button type="button" className="dw-btn-danger-outline" disabled={busy === "restore" || restoreBlocked}

@@ -37,10 +37,29 @@ test("shortcut formatting adapts modifier labels for macOS while keeping Windows
   assert.equal(formatShortcutKeycap("Alt", false), "Alt");
 });
 
-import { isReservedShortcutChord } from "./newTaskShortcut.ts";
+import { isReservedShortcutChord, localShortcutForPlatform, matchesNewTaskShortcut, normalizeNewTaskShortcut, validateNewTaskShortcut } from "./newTaskShortcut.ts";
+
+test("local shortcuts compare, probe and match physical keys on each OS", () => {
+  const cmdN = { key: "n", code: "KeyN", ctrlKey: false, metaKey: true, altKey: false, shiftKey: false };
+  assert.equal(localShortcutForPlatform("Ctrl+Shift+N", true), "Shift+Win+N");
+  assert.equal(validateNewTaskShortcut("Ctrl+N", "Cmd+N", true).ok, false);
+  assert.equal(validateNewTaskShortcut("Ctrl+N", "Ctrl+N", true).ok, true);
+  assert.equal(validateNewTaskShortcut("Ctrl+Q", "", true).ok, false);
+  assert.equal(normalizeNewTaskShortcut("Ctrl+Q", true), "Ctrl+N");
+  assert.equal(normalizeNewTaskShortcut("Ctrl+Q", false), "Ctrl+Q");
+  assert.equal(validateNewTaskShortcut("Ctrl+C", "", true).ok, false);
+  assert.equal(matchesNewTaskShortcut(cmdN, "Ctrl+N", true), true);
+  assert.equal(matchesNewTaskShortcut(cmdN, "Ctrl+N", false), false);
+  assert.equal(matchesNewTaskShortcut({ ...cmdN, ctrlKey: true }, "Ctrl+N", true), false);
+  const ctrlAltD = { ...cmdN, key: "d", metaKey: false, ctrlKey: true, altKey: true };
+  assert.equal(matchesNewTaskShortcut(ctrlAltD, "Ctrl+Alt+D", true), true);
+  assert.equal(validateNewTaskShortcut("Ctrl+Alt+D", "Ctrl+Alt+D", true).ok, false);
+});
 
 test("macOS reserved global chords are blocked only on macOS", () => {
   assert.equal(isReservedShortcutChord("Win+Q", true), true);
+  assert.equal(isReservedShortcutChord("Cmd+C", true), true);
+  assert.equal(isReservedShortcutChord("Shift+Cmd+Z", true), true);
   assert.equal(isReservedShortcutChord("Win+H", true), true);
   assert.equal(isReservedShortcutChord("Win+Tab", true), true);
   assert.equal(isReservedShortcutChord("Win+Q", false), false);

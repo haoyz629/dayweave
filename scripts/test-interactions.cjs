@@ -236,6 +236,16 @@ function fixture(mode) {
         state.floating.visible = args.visible;
         return structuredClone(state.floating);
       case 'get_workspace_snapshot': return structuredClone(state.snap);
+      case 'update_note': {
+        const note = state.snap.notes.find(n => n.id === args.noteId);
+        const saved = { ...note, ...args.input, updatedAt: new Date(Date.parse(note.updatedAt) + 1000).toISOString() };
+        if (args.expectedUpdatedAt !== note.updatedAt) {
+          saved.id = 'conflict-' + state.snap.notes.length;
+          saved.title += '（冲突副本）';
+          state.snap.notes.unshift(saved);
+        } else Object.assign(note, saved);
+        return structuredClone(saved);
+      }
       case 'pomodoro_target_stats':
         return (state.sessions || []).filter(s => s.taskId).map(s => ({
           taskId:s.taskId, subtaskId:s.subtaskId, count:1, seconds:s.actualSeconds,
@@ -970,6 +980,17 @@ async function run() {
       await click('button[aria-label="设置"]');
       await click('.dw-settings-nav-item[data-settings-section="data"]');
       await wait('document.querySelector(\'.dw-settings-dot-btn[data-settings-dot="data"].is-active\')');
+      const timer = status => js(status => {
+        audit.pomodoro.status = status;
+        audit.pomodoro.revision++;
+        audit.emit('pomodoro:state-updated', structuredClone(audit.pomodoro));
+      }, status);
+      for (const status of ['running','paused','grace','flow']) {
+        await timer(status);
+        await wait(`document.querySelector('${section} button[aria-describedby]').disabled && document.querySelector('#dw-data-restore-help').textContent.includes("结束当前计时")`);
+      }
+      await timer('idle');
+      await wait(`!document.querySelector('${section} button[aria-describedby]').disabled`);
       await js(() => { audit.cancelPicker = true; });
       await read();
       await wait(`!document.querySelector('${section} button[aria-describedby]').disabled`);
@@ -1023,6 +1044,10 @@ async function run() {
       await fault('restore_workspace_backup',false);
       await read();
       await wait('document.querySelector("dialog[open]")');
+      await timer('paused');
+      await wait('document.querySelector("dialog[open] .dw-btn-danger-outline").disabled');
+      await timer('idle');
+      await wait('!document.querySelector("dialog[open] .dw-btn-danger-outline").disabled');
       await defer('restore_workspace_backup');
       await confirm();
       await wait('document.querySelector("dialog[open]").getAttribute("aria-busy") === "true"');
@@ -1035,7 +1060,38 @@ async function run() {
       await click('button[aria-label="全部任务管理"]');
       await wait('document.body.innerText.includes("备份恢复后的任务")');
       assert.ok(!await evaluate('document.body.innerText.includes("Audit initial")'));
-      log('OFFLINE_BACKUP', {minWindowBothThemes:true, cancelDoesNotRestore:true, errorDoesNotReplace:true, busyProtectsDialog:true, restoredWorkspaceRefreshes:true});
+      log('OFFLINE_BACKUP', {timerGuard:true,minWindowBothThemes:true, cancelDoesNotRestore:true, errorDoesNotReplace:true, busyProtectsDialog:true, restoredWorkspaceRefreshes:true});
+
+      await js(() => {
+        audit.snap.notes = [{id:'original',title:'原文',content:'第一段',tagId:'',groupId:'',pinned:false,
+          linkedDate:'',createdAt:'2026-10-01T00:00:00.000Z',updatedAt:'2026-10-01T00:00:00.000Z'}];
+        audit.emit('workspace-updated', null);
+      });
+      await click('button[aria-label="便签"]');
+      const title = 'input[aria-label="便签标题"]';
+      await wait(`document.querySelector('${title}')?.value === "原文"`);
+      await defer('update_note');
+      await js(s => { const input = document.querySelector(s); input.focus(); input.setSelectionRange(input.value.length, input.value.length); }, title);
+      await type('甲');
+      await wait('audit.pending.some(p=>p.cmd==="update_note")');
+      await type('乙');
+      await release('update_note');
+      await wait('audit.snap.notes[0].title === "原文甲乙"');
+      assert.equal(await evaluate('audit.snap.notes.length'), 1, 'queued edits must use our preceding save version');
+      await defer('update_note');
+      await type('丙');
+      await wait('audit.pending.some(p=>p.cmd==="update_note")');
+      await js(() => {
+        const original = audit.snap.notes[0];
+        original.content += '\n\n外部追加';
+        original.updatedAt = '2026-10-01T00:01:00.000Z';
+        audit.emit('workspace-updated', null);
+      });
+      await release('update_note');
+      await wait(`document.querySelector('${title}')?.value === "原文甲乙丙（冲突副本）"`);
+      assert.deepEqual(await evaluate('audit.snap.notes.map(n=>n.content)'), ['第一段','第一段\n\n外部追加']);
+      assert.equal(await writes('update_note'), 3);
+      log('NOTE_CONFLICT', {queuedEdits:true, bothVersionsPreserved:true});
     }
     if (mode === 'overdue') {
       const query = selector => `document.querySelector(${JSON.stringify(selector)})`;
@@ -1062,8 +1118,8 @@ async function run() {
           await rpc('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:theme}]});
           await wait(`document.documentElement.dataset.theme === '${theme}'`);
           await openOverdue();
-          const geometry = await evaluate(`(() => {const p=${query(pop)}, b=${query(trigger)}, dot=b.querySelector('i'), w=p.getBoundingClientRect(); return {width:w.width,height:b.offsetHeight,right:w.right,bottom:w.bottom,dot:dot.offsetWidth,border:getComputedStyle(p).borderTopWidth,clr:getComputedStyle(p).backgroundColor,row:p.querySelector('.dw-overdue-row').scrollWidth <= p.querySelector('.dw-overdue-row').clientWidth};})()`);
-          assert.equal(geometry.width,392); assert.equal(geometry.height,28); assert.equal(geometry.dot,6); assert.equal(geometry.border,'1px');
+          const geometry = await evaluate(`(() => {const p=${query(pop)}, b=${query(trigger)}, dot=b.querySelector('i'), w=p.getBoundingClientRect(); return {left:w.left,top:w.top,width:w.width,height:b.offsetHeight,right:w.right,bottom:w.bottom,dot:dot.offsetWidth,border:getComputedStyle(p).borderTopWidth,clr:getComputedStyle(p).backgroundColor,row:p.querySelector('.dw-overdue-row').scrollWidth <= p.querySelector('.dw-overdue-row').clientWidth};})()`);
+          assert.ok(geometry.width > 0 && geometry.left >= 0 && geometry.top >= 0 && geometry.right <= width && geometry.bottom <= height, JSON.stringify(geometry)); assert.equal(geometry.height,28); assert.equal(geometry.dot,6); assert.equal(geometry.border,'1px');
           const oklchMatch = geometry.clr.match(/^oklch\(([0-9.]+)/);
           if (oklchMatch) {
             const lightness = Number(oklchMatch[1]);
@@ -1106,7 +1162,9 @@ async function run() {
       await defer(action);
       await row('timed','排到今天');
       await wait(`audit.pending.some(p=>p.cmd==='${action}')`);
-      assert.equal(await count(`${pop} [data-task-id=timed] button:disabled`),3);
+      const rowButtons = `${pop} [data-task-id=timed] button`;
+      assert.ok(await count(rowButtons) >= 3);
+      assert.equal(await count(`${rowButtons}:enabled`), 0);
       assert.equal(await writes(action),2);
       await release(action);
       await toast('今日 10:15–10:45');
@@ -3022,8 +3080,9 @@ async function run() {
         await wait('document.querySelector(".dw-subtask-list")');
       };
       const order = selector => js(s => [...document.querySelectorAll(s)].map(el => el.textContent), selector);
-      const switchWindow = async query => {
-        await evaluate('sessionStorage.setItem("test-subtasks",JSON.stringify(audit.snap.tasks[0].subtasks))');
+      const switchWindow = async (query, fresh = false) => {
+        if (fresh) await evaluate('sessionStorage.removeItem("test-subtasks")');
+        else await evaluate('sessionStorage.setItem("test-subtasks",JSON.stringify(audit.snap.tasks[0].subtasks))');
         await rpc('Page.navigate',{url:`http://127.0.0.1:${port}/${query}`});
       };
       const grip = text => `[aria-label="拖动排序：${text}"]`;
@@ -3241,9 +3300,9 @@ async function run() {
       assert.equal(await evaluate('audit.snap.tasks[0].startMin'),607);
       log('SUBTASK_ORDER',{drawerDrag:true,floatingDrag:true,timelinePopoverDrag:true,cancel:true,reopen:true,failedWritePreserved:true});
       await switchWindow('?all-day');
-      const toggleAllDaySubtask = async (done, keyboard = false) => {
-        const trigger = '.dw-all-task-subtasks :is(summary,button)';
-        const box = '.dw-all-task-subtasks input[type=checkbox]';
+      const toggleAllDaySubtask = async (done, keyboard = false, day = false) => {
+        const trigger = day ? '.dw-day-allday-bar .dw-allday-sub-btn' : '.dw-all-task-subtasks > button';
+        const box = (day ? '.dw-allday-sub-popover' : '.dw-all-task-subtasks') + ' input[type=checkbox]';
         await wait(`document.querySelector('${trigger}')`);
         assert.equal(await js((s) => {
           const btn = document.querySelector(s);
@@ -3257,7 +3316,7 @@ async function run() {
         assert.equal(await writes('update_task'), before);
         assert.equal(await js(() => {
           const list = document.querySelector('.dw-all-task-subtasks-list');
-          const card = list.closest('[role=button]').getBoundingClientRect();
+          const card = list.closest('.dw-allday-sub-popover, [role=button]').getBoundingClientRect();
           return list.scrollWidth <= list.clientWidth + 1 && list.getBoundingClientRect().right <= card.right;
         }), true, 'expanded subtask names must fit the card');
         if (keyboard) {
@@ -3284,7 +3343,9 @@ async function run() {
         assert.equal(await evaluate('audit.snap.tasks[0].done'), false);
         assert.equal(await count('.dw-drawer-right'), 0);
       };
-      await toggleAllDaySubtask(false);
+      await toggleAllDaySubtask(false, false, true);
+      await press('Escape');
+      await wait('!document.querySelector(".dw-allday-sub-popover")');
       await byText('.dw-view-switch button','月');
       await toggleAllDaySubtask(true);
       await click('[aria-label="全部任务管理"]');
@@ -3315,7 +3376,10 @@ async function run() {
       assert.equal(await writes('update_task'),1);
       log('SUBTASK_SCROLL',{autoScroll:true,moveToLast:true});
 
-      await switchWindow('?flex-locate');
+      // Isolate the cascade fixture from earlier drag-order persistence checks.
+      await switchWindow('?flex-locate', true);
+      await wait('document.querySelector(".dw-day-allday-more-row button")');
+      await click('.dw-day-allday-more-row button');
       const flexToggle = '.dw-day-allday-bar .dw-allday-sub-btn';
       await wait(`document.querySelector('${flexToggle}')`);
       await click(flexToggle);
@@ -3405,7 +3469,7 @@ async function run() {
       assert.equal(afterDrawerComplete.done, true);
       assert.deepEqual(afterDrawerComplete.subtasks.map(s => [s.id, s.done, Boolean(s.autoCompletedByParent)]), [['A', true, true], ['B', true, false], ['C', true, true]]);
       // Quick-uncheck directly on the top all-day chip checkbox -> restores A & C to false while keeping B true
-      await click('.dw-allday-chip input.dw-checkbox');
+      await js(() => [...document.querySelectorAll('.dw-allday-chip')].find(el => el.querySelector('.dw-allday-sub-btn')).querySelector('input.dw-checkbox').click());
       await wait('audit.snap.tasks.find(t=>t.id==="audit-task").done === false');
       const afterCardUncheck = await evaluate('audit.snap.tasks.find(t=>t.id==="audit-task")');
       assert.deepEqual(afterCardUncheck.subtasks.map(s => [s.id, s.done, Boolean(s.autoCompletedByParent)]), [['A', false, false], ['B', true, false], ['C', false, false]]);

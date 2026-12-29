@@ -26,6 +26,12 @@ pub const MIGRATION: &str = r#"
         fire_at TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'pending'
     );
+    UPDATE task_reminder_snoozes SET payload = '{}' WHERE status = 'sent' AND payload <> '{}';
+    CREATE TRIGGER IF NOT EXISTS purge_task_snoozes AFTER DELETE ON tasks
+    BEGIN
+        DELETE FROM task_reminder_snoozes WHERE status = 'pending'
+            AND json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END, '$.task_id') = OLD.id;
+    END;
 "#;
 
 impl Database {
@@ -86,6 +92,30 @@ impl Database {
         Ok(starts_at == reminder.starts_at
             && ends_at == reminder.ends_at
             && reminder.schedule_revision == revision)
+    }
+
+    pub(crate) fn reminder_retry_is_current(
+        &self, reminder: &TaskBlockNotificationDto, snoozed: bool, lead: i64, now: i64,
+    ) -> AppResult<bool> {
+        let key = format!("{}:{}:{}", reminder.block_id, if reminder.is_end { "end" } else { "start" }, reminder.event_at);
+        // Restore clears both tables. Never replay a reservation from the old workspace.
+        let reserved: bool = if snoozed {
+            self.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_reminder_snoozes WHERE reminder_key=?1 AND status='sent')",
+                [key], |r| r.get(0),
+            )?
+        } else {
+            let Ok(event) = DateTime::parse_from_rfc3339(&reminder.event_at) else { return Ok(false); };
+            if !(-60..=lead.saturating_mul(60)).contains(&(event.timestamp() - now)) {
+                return Ok(false);
+            }
+            let revision = reminder.schedule_revision.as_deref().unwrap_or_default();
+            self.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_reminder_sent WHERE reminder_key=?1)",
+                [format!("{key}:{revision}")], |r| r.get(0),
+            )?
+        };
+        Ok(reserved && self.reminder_task_is_current(reminder)?)
     }
 
     pub fn claim_due_task_block_notifications(
@@ -221,6 +251,7 @@ impl Database {
                 skipped: None,
                 override_start_min: None,
                 override_duration: None,
+                override_note: None,
             })?;
             return Ok(true);
         }
@@ -301,7 +332,7 @@ impl Database {
         for (id, payload) in due {
             let reminder: TaskBlockNotificationDto = serde_json::from_str(&payload)?;
             let changed = transaction.execute(
-                "UPDATE task_reminder_snoozes SET status = 'sent' WHERE id = ?1 AND status = 'pending'",
+                "UPDATE task_reminder_snoozes SET status = 'sent', payload = '{}' WHERE id = ?1 AND status = 'pending'",
                 [&id],
             )?;
             if changed == 1 && self.reminder_task_is_current(&reminder)? {
@@ -366,6 +397,10 @@ mod tests {
         assert_eq!(snoozed.len(), 1);
         assert!(snoozed[0].is_snoozed);
         assert_eq!(&snoozed[0].reminder, start);
+        assert_eq!(db.connection.query_row("SELECT payload FROM task_reminder_snoozes", [], |r| r.get::<_, String>(0)).unwrap(), "{}");
+        assert!(db.reminder_retry_is_current(start, true, 5, now.timestamp()+315).unwrap());
+        assert!(db.reminder_retry_is_current(start, false, 5, now.timestamp()+15).unwrap());
+        assert!(!db.reminder_retry_is_current(start, false, 5, now.timestamp()+361).unwrap());
         assert!(db.claim_due_task_block_reminder_snoozes("2026-11-23T09:00:00+08:00").unwrap().is_empty());
 
         let due = db.claim_due_task_block_notifications_at(5, at("2026-11-23T09:10:00+08:00")).unwrap();
@@ -397,6 +432,7 @@ mod tests {
                 skipped: Some(!done),
                 override_start_min: None,
                 override_duration: None,
+                override_note: None,
             }).unwrap();
         }
         let rule = db.create_recurring_rule(daily_rule()).unwrap();
@@ -413,6 +449,7 @@ mod tests {
             skipped: None,
             override_start_min: Some(Some(570)),
             override_duration: Some(Some(20)),
+            override_note: None,
         }).unwrap();
         assert!(!db.complete_task_block_reminder(end).unwrap());
         assert!(!db.snooze_task_block_reminder(end, &now.to_rfc3339()).unwrap());
@@ -503,6 +540,18 @@ mod tests {
         assert!(after.subtasks[0].done);
         assert!(after.subtasks[0].completed_at.is_some());
         assert_eq!(saved.subtasks[0].schedule, after.subtasks[0].schedule);
+        db.soft_delete_task(&parent.id).unwrap();
+        db.purge_task(&parent.id).unwrap();
+        assert_eq!(db.connection.query_row("SELECT COUNT(*) FROM task_reminder_snoozes", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn startup_scrubs_historical_sent_payloads_without_losing_dedupe() {
+        let db = Database::in_memory().unwrap();
+        db.connection.execute_batch("INSERT INTO task_reminder_snoozes VALUES ('1','key','private','past','sent');").unwrap();
+        db.connection.execute_batch(MIGRATION).unwrap();
+        let text: String = db.connection.query_row("SELECT payload FROM task_reminder_snoozes WHERE reminder_key='key'", [], |r| r.get(0)).unwrap();
+        assert_eq!(text, "{}");
     }
 
     #[test]

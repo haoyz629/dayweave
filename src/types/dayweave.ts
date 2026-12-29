@@ -1,3 +1,6 @@
+import { DEFAULT_NEW_TASK_SHORTCUT, normalizeNewTaskShortcut } from "../utils/newTaskShortcut.ts";
+import { isMacOS } from "../utils/platform.ts";
+
 export type ScheduleMode = "pool" | "flex" | "timeline";
 export type TagColor = "blue" | "indigo" | "emerald" | "amber" | "rose";
 export type EventBlockColor = TagColor | "slate";
@@ -102,6 +105,7 @@ export type ThemeMode = "system" | "light" | "dark";
 export type ThemeStyle = "skylight" | "coral" | "terrazzo";
 export type ResolvedTheme = "light" | "dark";
 export type FloatingDockEdge = "none" | "left" | "right" | "top" | "bottom";
+export type FloatingNotesSide = "left" | "right";
 
 export interface FloatingState {
   visible: boolean;
@@ -115,6 +119,8 @@ export interface FloatingState {
   edgeSnap: boolean;
   dockedEdge: FloatingDockEdge;
   dockCollapsed: boolean;
+  notesOpen: boolean;
+  notesSide: FloatingNotesSide;
   shortcut: string;
   launchOnStart: boolean;
 }
@@ -131,6 +137,8 @@ export const DEFAULT_FLOATING_STATE: FloatingState = {
   edgeSnap: true,
   dockedEdge: "none",
   dockCollapsed: false,
+  notesOpen: false,
+  notesSide: "left",
   shortcut: "Ctrl+Alt+D",
   launchOnStart: true,
 };
@@ -302,6 +310,7 @@ export interface RecurringOccurrence {
   occurrenceDate: string;
   title: string;
   note: string;
+  noteOverridden?: boolean;
   tagId: string;
   priority: Priority;
   mode: "timeline" | "flex";
@@ -319,6 +328,7 @@ export interface RecurringOccurrenceStateInput {
   skipped?: boolean;
   overrideStartMin?: number | null;
   overrideDuration?: number | null;
+  overrideNote?: string | null;
 }
 
 export type RescheduleRecurringScope = "single" | "this_and_future";
@@ -463,38 +473,7 @@ export function resolveTimedDuration(defaultDuration: number): number {
     : 60;
 }
 
-export const DEFAULT_NEW_TASK_SHORTCUT_VALUE = "Ctrl+N";
-
-const RESERVED_NEW_TASK_SHORTCUTS = new Set([
-  "Ctrl+A", "Ctrl+C", "Ctrl+F", "Ctrl+L", "Ctrl+P", "Ctrl+R", "Ctrl+S", "Ctrl+T", "Ctrl+V", "Ctrl+W", "Ctrl+X", "Ctrl+Y", "Ctrl+Z",
-  "Ctrl+Shift+I", "Ctrl+Shift+R", "Ctrl+Shift+T", "Ctrl+Shift+W", "Ctrl+Shift+Z",
-  "Alt+F4",
-]);
-
-function parseNewTaskShortcutSetting(raw: string | undefined): string {
-  if (raw === undefined) return DEFAULT_NEW_TASK_SHORTCUT_VALUE;
-  const trimmed = raw.trim();
-  if (trimmed === "") return "";
-  const parts = trimmed.split("+").map((p) => p.trim()).filter(Boolean);
-  if (parts.length < 2) return DEFAULT_NEW_TASK_SHORTCUT_VALUE;
-  const mods = new Set<"Ctrl" | "Alt" | "Shift">();
-  let mainKey = "";
-  for (const part of parts) {
-    const lower = part.toLowerCase();
-    if (lower === "ctrl" || lower === "control") mods.add("Ctrl");
-    else if (lower === "alt") mods.add("Alt");
-    else if (lower === "shift") mods.add("Shift");
-    else if (lower === "win" || lower === "meta" || lower === "cmd" || lower === "command") return DEFAULT_NEW_TASK_SHORTCUT_VALUE;
-    else {
-      const upper = part.toUpperCase();
-      if (mainKey || (!/^[A-Z0-9]$/.test(upper) && !/^F(?:[1-9]|1[01])$/.test(upper))) return DEFAULT_NEW_TASK_SHORTCUT_VALUE;
-      mainKey = upper;
-    }
-  }
-  if (!mainKey || (!mods.has("Ctrl") && !mods.has("Alt"))) return DEFAULT_NEW_TASK_SHORTCUT_VALUE;
-  const normalized = [...(["Ctrl", "Alt", "Shift"] as const).filter((m) => mods.has(m)), mainKey].join("+");
-  return RESERVED_NEW_TASK_SHORTCUTS.has(normalized) ? DEFAULT_NEW_TASK_SHORTCUT_VALUE : normalized;
-}
+export const DEFAULT_NEW_TASK_SHORTCUT_VALUE = DEFAULT_NEW_TASK_SHORTCUT;
 
 export const DEFAULT_SETTINGS: AppSettings = {
   themeMode: "light",
@@ -539,7 +518,7 @@ export function parseSettingsMap(map: Record<string, string>): AppSettings {
     defaultDuration,
     enableDragCreate: map["ui.enable_drag_create"] !== "false",
     autoDraft: map["ui.auto_draft"] !== "false",
-    newTaskShortcut: parseNewTaskShortcutSetting(map["ui.shortcut.new_task"]),
+    newTaskShortcut: normalizeNewTaskShortcut(map["ui.shortcut.new_task"], isMacOS()),
     reminderEnabled,
     taskLeadMinutes: validLead > 0 ? validLead : 5,
     closeToTray: map["ui.desktop.close_to_tray"] !== "false",

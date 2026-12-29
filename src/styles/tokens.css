@@ -696,6 +696,7 @@
   --w-accent-soft: oklch(26% 0.044 30);
   --w-accent-soft-hover: oklch(31.5% 0.062 30);
   --w-accent-border: oklch(69% 0.140 30 / 0.42);
+  --w-accent-ring: oklch(69% 0.140 30 / 0.30);
   --w-accent-ink: oklch(81% 0.120 34);
   --w-tomato: oklch(69% 0.140 30);
   --w-tomato-hover: oklch(74% 0.140 30);

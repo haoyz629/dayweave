@@ -252,6 +252,15 @@ function buildSingleTarget({ target, version, pubkey, reuseApp, withUpdate, buil
   }
 
   // Verify the ad-hoc / configured bundle signature is intact before packaging DMG.
+  const executable = execFileSync("/usr/bin/plutil", [
+    "-extract", "CFBundleExecutable", "raw", path.join(appPath, "Contents", "Info.plist"),
+  ], { encoding: "utf8" }).trim();
+  const arch = execFileSync("/usr/bin/lipo", [
+    "-archs", path.join(appPath, "Contents", "MacOS", executable),
+  ], { encoding: "utf8" }).trim();
+  const expected = target === "aarch64-apple-darwin" ? "arm64" : "x86_64";
+  if (arch !== expected) throw new Error(`应用架构错误，目标 ${expected}，实际 ${arch}`);
+
   execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", appPath], {
     stdio: "inherit",
   });
@@ -448,7 +457,7 @@ async function runCli() {
       console.log(`  - [${item.archLabel}] 签名:   ${item.sigPath}`);
     }
   }
-  console.log(`\n📁 版本发布目录已整理：${staged.releaseDir}`);
+  console.log(`\n📁 macOS 中间产物已整理，合并 Windows 后需运行 npm run update:verify：${staged.releaseDir}`);
   for (const file of staged.stagedFiles) {
     console.log(`  - ${path.basename(file)} (${formatMiB(statSync(file).size)})`);
   }

@@ -142,7 +142,10 @@ export function useSubtaskPointerDrag(
     }
 
     function hitTestTimeline(clientX: number, clientY: number, cur: SubtaskPointerDrag) {
-      const hits = document.elementsFromPoint(clientX, clientY);
+      // The popover becomes pointer-transparent during a drag. Returning to the
+      // origin must cancel even if the timeline lies directly underneath it.
+      const atOrigin = Math.hypot(clientX - cur.startX, clientY - cur.startY) <= 5;
+      const hits = atOrigin ? [] : document.elementsFromPoint(clientX, clientY);
       const weekScrollEl = hits.find((el): el is HTMLElement => el.classList.contains("dw-week-scroll"));
       const weekColEl = hits.find((el): el is HTMLElement => el.hasAttribute("data-week-col"));
       const dayScrollEl = hits.find((el): el is HTMLElement => el.classList.contains("dw-timeline-scroll"));

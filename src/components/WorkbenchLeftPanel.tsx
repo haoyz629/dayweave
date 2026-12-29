@@ -39,6 +39,7 @@ interface WorkbenchLeftPanelProps {
   tasks: Task[];
   occurrences: RecurringOccurrence[];
   selectedTaskId: string | null;
+  selectedOccurrenceId?: string | null;
   justWovenTaskId?: string | null;
   initialSnapshot?: WorkbenchLeftPanelSnapshot;
   restoreSnapshot?: { token: number; snapshot: WorkbenchLeftPanelSnapshot } | null;
@@ -47,6 +48,7 @@ interface WorkbenchLeftPanelProps {
   onEnterDayView: () => void;
   onOpenInspector: (taskId: string) => void;
   onJumpToUpcomingTask: (date: string, taskId: string) => void;
+  onOpenOccurrenceInspector?: (occ: RecurringOccurrence) => void;
   onInspectRecurringRule?: (ruleId: string) => void;
   onToggleTaskDone: (task: Task) => void;
   onToggleOccurrenceDone: (occ: RecurringOccurrence) => void;
@@ -226,6 +228,7 @@ export function WorkbenchLeftPanel({
   tasks,
   occurrences,
   selectedTaskId,
+  selectedOccurrenceId = null,
   justWovenTaskId,
   initialSnapshot,
   restoreSnapshot = null,
@@ -234,6 +237,7 @@ export function WorkbenchLeftPanel({
   onEnterDayView,
   onOpenInspector,
   onJumpToUpcomingTask,
+  onOpenOccurrenceInspector,
   onInspectRecurringRule,
   onToggleTaskDone,
   onToggleOccurrenceDone,
@@ -855,14 +859,15 @@ export function WorkbenchLeftPanel({
                       key={occ.id}
                       role="button"
                       tabIndex={0}
-                      onClick={() => onInspectRecurringRule?.(occ.ruleId)}
+                      onClick={() => (onOpenOccurrenceInspector ? onOpenOccurrenceInspector(occ) : onInspectRecurringRule?.(occ.ruleId))}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          onInspectRecurringRule?.(occ.ruleId);
+                          if (onOpenOccurrenceInspector) onOpenOccurrenceInspector(occ);
+                          else onInspectRecurringRule?.(occ.ruleId);
                         }
                       }}
-                      className={`dw-woven-item has-hover-action${!occ.done ? " has-dual-hover-action" : ""} ev-${getTaskColor(occ.tagId)}${occ.done ? " is-done" : ""}`}
+                      className={`dw-woven-item has-hover-action${!occ.done ? " has-dual-hover-action" : ""} ev-${getTaskColor(occ.tagId)}${occ.done ? " is-done" : ""}${selectedOccurrenceId === occ.id ? " is-selected" : ""}`}
                     >
                       <div className="dw-woven-item-main">
                         <input
@@ -1081,14 +1086,15 @@ export function WorkbenchLeftPanel({
                       key={occ.id}
                       role="button"
                       tabIndex={0}
-                      onClick={() => onInspectRecurringRule?.(occ.ruleId)}
+                      onClick={() => (onOpenOccurrenceInspector ? onOpenOccurrenceInspector(occ) : onInspectRecurringRule?.(occ.ruleId))}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          onInspectRecurringRule?.(occ.ruleId);
+                          if (onOpenOccurrenceInspector) onOpenOccurrenceInspector(occ);
+                          else onInspectRecurringRule?.(occ.ruleId);
                         }
                       }}
-                      className={`dw-woven-item has-hover-action${!occ.done ? " has-dual-hover-action" : ""} ev-${getTaskColor(occ.tagId)}${occ.done ? " is-done" : ""}`}
+                      className={`dw-woven-item has-hover-action${!occ.done ? " has-dual-hover-action" : ""} ev-${getTaskColor(occ.tagId)}${occ.done ? " is-done" : ""}${selectedOccurrenceId === occ.id ? " is-selected" : ""}`}
                     >
                       <div className="dw-woven-item-main">
                         <input
@@ -1598,15 +1604,16 @@ export function WorkbenchLeftPanel({
                         key={occ.id}
                         role="button"
                         tabIndex={0}
-                        onClick={() => onInspectRecurringRule?.(occ.ruleId)}
+                        onClick={() => (onOpenOccurrenceInspector ? onOpenOccurrenceInspector(occ) : onInspectRecurringRule?.(occ.ruleId))}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" || e.key === " ") {
                             e.preventDefault();
-                            onInspectRecurringRule?.(occ.ruleId);
+                            if (onOpenOccurrenceInspector) onOpenOccurrenceInspector(occ);
+                            else onInspectRecurringRule?.(occ.ruleId);
                           }
                         }}
                         style={{ "--dw-flex-accent": accentHex } as CSSProperties}
-                        className={`dw-flex-card has-hover-action${!occ.done ? " has-dual-hover-action" : ""}`}
+                        className={`dw-flex-card has-hover-action${!occ.done ? " has-dual-hover-action" : ""}${selectedOccurrenceId === occ.id ? " is-selected" : ""}`}
                         {...taskTip(
                           {
                             title: occ.title,

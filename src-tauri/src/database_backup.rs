@@ -383,6 +383,16 @@ impl Database {
     }
 }
 
+fn backup_destination(mut path: PathBuf, macos: bool) -> Result<PathBuf, String> {
+    if macos && path.extension().is_none() {
+        path.set_extension(EXTENSION);
+    }
+    if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case(EXTENSION)) {
+        return Err(format!("请将备份文件的扩展名设为 .{EXTENSION}"));
+    }
+    Ok(path)
+}
+
 #[tauri::command]
 pub(crate) async fn export_workspace_backup(window: WebviewWindow) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -391,14 +401,7 @@ pub(crate) async fn export_workspace_backup(window: WebviewWindow) -> Result<Opt
         let Some(path) = app.dialog().file().set_parent(&window).set_title("导出今序备份")
             .set_file_name(format!("今序备份-{stamp}.{EXTENSION}"))
             .add_filter("今序备份", &[EXTENSION]).blocking_save_file() else { return Ok(None); };
-        let mut path = path.into_path().map_err(|e| e.to_string())?;
-        #[cfg(target_os = "macos")]
-        if path.extension().is_none() {
-            path.set_extension(EXTENSION);
-        }
-        if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case(EXTENSION)) {
-            return Err(format!("请将备份文件的扩展名设为 .{EXTENSION}"));
-        }
+        let path = backup_destination(path.into_path().map_err(|e| e.to_string())?, cfg!(target_os = "macos"))?;
         with_database(&app.state::<AppState>(), |db| db.export_backup(&path))?;
         Ok(Some(path.to_string_lossy().into_owned()))
     }).await.map_err(|error| error.to_string())?
@@ -432,14 +435,16 @@ pub(crate) async fn restore_workspace_backup(app: AppHandle, token: Uuid) -> Res
     tauri::async_runtime::spawn_blocking(move || {
         let directory = app.path().app_data_dir().map_err(|e| e.to_string())?.join("backups");
         let pending = app.state::<PendingBackup>();
-        let backup = {
-            let mut slot = pending.0.lock().map_err(|_| "无法读取已校验的备份")?;
-            if !slot.as_ref().is_some_and(|(id, _)| *id == token) {
-                return Err("备份预览已失效，请重新选择文件".into());
-            }
-            slot.take().expect("matched preview token").1
-        };
-        let recovery = with_database(&app.state::<AppState>(), |db| db.restore_backup(&backup, &directory))?;
+        let recovery = app.state::<crate::pomodoro::PomodoroRuntime>().while_idle_for_restore(|| {
+            let backup = {
+                let mut slot = pending.0.lock().map_err(|_| "无法读取已校验的备份")?;
+                if !slot.as_ref().is_some_and(|(id, _)| *id == token) {
+                    return Err("备份预览已失效，请重新选择文件".into());
+                }
+                slot.take().expect("matched preview token").1
+            };
+            with_database(&app.state::<AppState>(), |db| db.restore_backup(&backup, &directory))
+        })?;
         let _ = app.emit("workspace-updated", "restored");
         Ok(recovery.to_string_lossy().into_owned())
     }).await.map_err(|error| error.to_string())?
@@ -448,6 +453,16 @@ pub(crate) async fn restore_workspace_backup(app: AppHandle, token: Uuid) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_dialog_adds_only_missing_mac_extension() {
+        assert_eq!(backup_destination("今序".into(), true).unwrap(), PathBuf::from("今序.dayweave-backup"));
+        assert!(backup_destination("今序".into(), false).is_err());
+        for macos in [true, false] {
+            assert!(backup_destination("今序.json".into(), macos).is_err());
+            assert!(backup_destination("今序.dayweave-backup".into(), macos).is_ok());
+        }
+    }
 
     fn populate(db: &Database) {
         db.connection.execute_batch(r#"
@@ -493,11 +508,18 @@ mod tests {
         source.connection.execute_batch("PRAGMA wal_autocheckpoint=0").unwrap();
         source.set_ui_setting("mcp.token", "never-export-this").unwrap();
         populate(&source);
+        // Stable fixture values allow an exact comparison with the other OS's export.
+        source.connection.execute_batch("UPDATE tags SET created_at='2026-08-01T08:00:00+08:00';
+            UPDATE pomodoro_sessions SET id='00000000-0000-4000-8000-000000000001';").unwrap();
         assert!(fs::metadata(dir.path().join("source.sqlite3-wal")).unwrap().len() > 32);
         let file = dir.path().join("sample.dayweave-backup");
         source.export_backup(&file).unwrap();
         assert!(!fs::read_to_string(&file).unwrap().contains("never-export-this"));
-        let payload = read_backup(&file).unwrap();
+        if let Some(output) = std::env::var_os("DAYWEAVE_BACKUP_EXPORT") {
+            fs::copy(&file, output).unwrap();
+        }
+        let input = std::env::var_os("DAYWEAVE_BACKUP_IMPORT").map(PathBuf::from).unwrap_or(file);
+        let payload = read_backup(&input).unwrap();
         assert_eq!(payload.data["pomodoro_sessions"].len(), 1);
         assert_eq!(payload.data["pomodoro_sessions"][0][5], Cell::Text("已删除的任务".into()));
         let preview = validate_backup(&payload, "sample".into()).unwrap();

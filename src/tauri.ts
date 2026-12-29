@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { HolidayCalendarSnapshot } from "./official-holiday-calendar";
 import type {
+  AppModule,
   CalendarView,
   Draft,
   DraftInput,
@@ -82,6 +83,7 @@ interface DevOccurrenceRecord {
   occurrence: RecurringOccurrence;
   overrideStartMin: number | null;
   overrideDuration: number | null;
+  overrideNote?: string | null;
 }
 
 function createInitialDevStore(): DevStore {
@@ -493,6 +495,7 @@ function devOccurrenceFromRule(rule: RecurringRule, date: string): RecurringOccu
     occurrenceDate: date,
     title: norm.title,
     note: norm.note,
+    noteOverridden: false,
     tagId: norm.tagId,
     priority: norm.priority,
     mode: norm.mode,
@@ -510,9 +513,17 @@ function devOccurrenceFromRule(rule: RecurringRule, date: string): RecurringOccu
   };
 }
 
-function resolveDevOccurrence(record: DevOccurrenceRecord): RecurringOccurrence {
+function resolveDevOccurrence(record: DevOccurrenceRecord, liveRule?: RecurringRule): RecurringOccurrence {
+  const hasNoteOverride = typeof record.overrideNote === "string";
+  const resolvedNote = hasNoteOverride
+    ? record.overrideNote!
+    : !record.occurrence.done && !record.occurrence.skipped && liveRule?.active
+      ? liveRule.note
+      : record.occurrence.note;
   return {
     ...record.occurrence,
+    note: resolvedNote,
+    noteOverridden: hasNoteOverride,
     subtasks: Array.isArray(record.occurrence.subtasks) ? record.occurrence.subtasks : [],
     startMin: record.overrideStartMin ?? record.occurrence.startMin,
     duration: record.overrideDuration ?? record.occurrence.duration,
@@ -1085,15 +1096,18 @@ export async function appendNote(noteId: string, content: string): Promise<Note>
   if (!content.trim()) throw new Error("请输入要追加的内容");
   const note = readDevStore().notes?.find((n) => n.id === noteId && !n.deletedAt);
   if (!note) throw new Error("找不到可追加的便签");
-  return updateNote(noteId, { ...note, content: note.content ? note.content + "\n\n" + content : content });
+  return updateNote(noteId, { ...note, content: note.content ? note.content + "\n\n" + content : content }, note.updatedAt);
 }
 
-export async function updateNote(noteId: string, input: NoteInput): Promise<Note> {
-  if (isDesktopRuntime()) return invokeDesktop<Note>("update_note", { noteId, input });
+export async function updateNote(noteId: string, input: NoteInput, expectedUpdatedAt: string): Promise<Note> {
+  if (isDesktopRuntime()) return invokeDesktop<Note>("update_note", { noteId, input, expectedUpdatedAt });
   const s = readDevStore();
   const list = s.notes ?? [];
   const idx = list.findIndex((n) => n.id === noteId);
   if (idx < 0) throw new Error("找不到指定便签");
+  if (list[idx].updatedAt !== expectedUpdatedAt) {
+    return createNote({ ...input, title: input.title.trim() + "（冲突副本）" });
+  }
   const nextGroupRaw = input.groupId !== undefined ? input.groupId : (list[idx].groupId ?? "");
   const validGroup = (s.noteGroups ?? []).some((g) => g.id === nextGroupRaw) ? nextGroupRaw : "";
   const updated: Note = {
@@ -1269,6 +1283,7 @@ export async function restoreRecurringRule(ruleId: string): Promise<RecurringRul
 export async function listRecurringOccurrencesRange(fromDate: string, toDate: string): Promise<RecurringOccurrence[]> {
   if (isDesktopRuntime()) return invokeDesktop<RecurringOccurrence[]>("list_recurring_occurrences_range", { fromDate, toDate });
   const s = readDevStore();
+  const rulesById = new Map(s.recurringRules.map((r) => [r.id, r]));
   const activeRuleIds = new Set(s.recurringRules.filter((r) => r.active).map((r) => r.id));
   const list = Object.values(s.occurrenceRecords)
     .filter(
@@ -1278,7 +1293,7 @@ export async function listRecurringOccurrencesRange(fromDate: string, toDate: st
         occurrence.occurrenceDate >= fromDate &&
         occurrence.occurrenceDate <= toDate,
     )
-    .map(resolveDevOccurrence);
+    .map((record) => resolveDevOccurrence(record, rulesById.get(record.occurrence.ruleId)));
   let cur = fromDate;
   let guard = 0;
   while (cur <= toDate && guard++ < 405) {
@@ -1296,14 +1311,27 @@ export async function setRecurringOccurrenceState(input: RecurringOccurrenceStat
   if (isDesktopRuntime()) return invokeDesktop<RecurringOccurrence>("set_recurring_occurrence_state", { input });
   const s = readDevStore();
   const key = `ro:${input.ruleId}:${input.occurrenceDate}`;
+  const liveRule = s.recurringRules.find((r) => r.id === input.ruleId);
+  const ruleIsActive = Boolean(liveRule?.active);
   let record = s.occurrenceRecords[key];
   if (!record) {
-    const rule = s.recurringRules.find((r) => r.id === input.ruleId && devRuleOccursOn(r, input.occurrenceDate));
-    if (!rule) throw new Error("指定日期没有可记录的重复事项");
-    record = { occurrence: devOccurrenceFromRule(rule, input.occurrenceDate), overrideStartMin: null, overrideDuration: null };
+    if (!liveRule || !devRuleOccursOn(liveRule, input.occurrenceDate)) {
+      throw new Error("指定日期没有可记录的重复事项");
+    }
+    record = {
+      occurrence: devOccurrenceFromRule(liveRule, input.occurrenceDate),
+      overrideStartMin: null,
+      overrideDuration: null,
+      overrideNote: null,
+    };
   }
   const prevDone = record.occurrence.done;
-  record.occurrence.done = input.done ?? record.occurrence.done;
+  if (input.done !== undefined) {
+    if (input.done && !prevDone && typeof record.overrideNote !== "string" && liveRule?.active) {
+      record.occurrence.note = liveRule.note;
+    }
+    record.occurrence.done = input.done;
+  }
   if (input.done !== undefined && input.done !== prevDone) {
     record.occurrence.subtasks = applyParentDoneToRecurringSubtasks(
       record.occurrence.subtasks ?? [],
@@ -1314,9 +1342,29 @@ export async function setRecurringOccurrenceState(input: RecurringOccurrenceStat
   record.occurrence.skipped = input.skipped ?? record.occurrence.skipped;
   if (input.overrideStartMin !== undefined) record.overrideStartMin = input.overrideStartMin;
   if (input.overrideDuration !== undefined) record.overrideDuration = input.overrideDuration;
-  const hasOverrides = record.overrideStartMin !== null || record.overrideDuration !== null;
+  if (input.overrideNote !== undefined) {
+    if (input.overrideNote === null) {
+      record.overrideNote = null;
+      if (liveRule) {
+        record.occurrence.note = liveRule.note;
+      }
+    } else {
+      const matchesActiveRule = !record.occurrence.done && Boolean(liveRule?.active && liveRule.note === input.overrideNote);
+      const matchesDoneSnapshot =
+        record.occurrence.done && typeof record.overrideNote !== "string" && record.occurrence.note === input.overrideNote;
+      if (matchesActiveRule) {
+        record.overrideNote = null;
+        record.occurrence.note = input.overrideNote;
+      } else if (matchesDoneSnapshot) {
+        record.overrideNote = null;
+      } else {
+        record.overrideNote = input.overrideNote;
+      }
+    }
+  }
+  const hasOverrides =
+    record.overrideStartMin !== null || record.overrideDuration !== null || typeof record.overrideNote === "string";
   const hasSubtaskProgress = (record.occurrence.subtasks ?? []).some((sub) => sub.done);
-  const ruleIsActive = s.recurringRules.some((r) => r.id === input.ruleId && r.active);
   if (
     !record.occurrence.done &&
     !record.occurrence.skipped &&
@@ -1328,7 +1376,7 @@ export async function setRecurringOccurrenceState(input: RecurringOccurrenceStat
     s.occurrenceRecords[key] = record;
   }
   writeDevStore(s);
-  return resolveDevOccurrence(record);
+  return resolveDevOccurrence(record, liveRule);
 }
 
 export async function setRecurringOccurrenceSubtaskDone(
@@ -1347,22 +1395,30 @@ export async function setRecurringOccurrenceSubtaskDone(
   }
   const s = readDevStore();
   const key = `ro:${ruleId}:${occurrenceDate}`;
+  const liveRule = s.recurringRules.find((r) => r.id === ruleId);
+  const ruleIsActive = Boolean(liveRule?.active);
   let record = s.occurrenceRecords[key];
   if (!record) {
-    const rule = s.recurringRules.find((r) => r.id === ruleId && devRuleOccursOn(r, occurrenceDate));
-    if (!rule) throw new Error("指定日期没有可记录的重复事项");
-    record = { occurrence: devOccurrenceFromRule(rule, occurrenceDate), overrideStartMin: null, overrideDuration: null };
+    if (!liveRule || !devRuleOccursOn(liveRule, occurrenceDate)) {
+      throw new Error("指定日期没有可记录的重复事项");
+    }
+    record = {
+      occurrence: devOccurrenceFromRule(liveRule, occurrenceDate),
+      overrideStartMin: null,
+      overrideDuration: null,
+      overrideNote: null,
+    };
   }
   const subs = record.occurrence.subtasks ?? [];
   const sub = subs.find((item) => item.id === subtaskId);
   if (!sub) throw new Error("该重复事项中找不到指定子任务");
-  if (sub.done === done) return resolveDevOccurrence(record);
+  if (sub.done === done) return resolveDevOccurrence(record, liveRule);
   sub.done = done;
   sub.completedAt = done ? new Date().toISOString() : null;
   sub.autoCompletedByParent = false;
-  const hasOverrides = record.overrideStartMin !== null || record.overrideDuration !== null;
+  const hasOverrides =
+    record.overrideStartMin !== null || record.overrideDuration !== null || typeof record.overrideNote === "string";
   const hasSubtaskProgress = subs.some((item) => item.done);
-  const ruleIsActive = s.recurringRules.some((r) => r.id === ruleId && r.active);
   if (
     !record.occurrence.done &&
     !record.occurrence.skipped &&
@@ -1374,7 +1430,7 @@ export async function setRecurringOccurrenceSubtaskDone(
     s.occurrenceRecords[key] = record;
   }
   writeDevStore(s);
-  return resolveDevOccurrence(record);
+  return resolveDevOccurrence(record, liveRule);
 }
 
 export async function rescheduleRecurringOccurrence(
@@ -1446,9 +1502,10 @@ export async function rescheduleRecurringOccurrence(
   for (const k of futureKeys) {
     const rec = s.occurrenceRecords[k];
     const hasSubtaskProgress = (rec.occurrence.subtasks ?? []).some((sub) => sub.done);
-    if (!rec.occurrence.done && !rec.occurrence.skipped && !hasSubtaskProgress) {
+    const hasNoteOverride = typeof rec.overrideNote === "string";
+    if (!rec.occurrence.done && !rec.occurrence.skipped && !hasSubtaskProgress && !hasNoteOverride) {
       delete s.occurrenceRecords[k];
-    } else if (rec.occurrence.done || (!rec.occurrence.skipped && hasSubtaskProgress)) {
+    } else if (rec.occurrence.done || (!rec.occurrence.skipped && (hasSubtaskProgress || hasNoteOverride))) {
       rec.overrideStartMin = null;
       rec.overrideDuration = null;
       if (rec.occurrence.occurrenceDate === input.occurrenceDate || !rec.occurrence.done) {
@@ -1463,7 +1520,7 @@ export async function rescheduleRecurringOccurrence(
   const savedKey = `ro:${updatedRule.id}:${input.occurrenceDate}`;
   const saved = s.occurrenceRecords[savedKey];
   const occurrence = saved
-    ? resolveDevOccurrence(saved)
+    ? resolveDevOccurrence(saved, updatedRule)
     : devOccurrenceFromRule(updatedRule, input.occurrenceDate);
   return {
     scope: "this_and_future",
@@ -1512,7 +1569,7 @@ export async function postponeRecurringOccurrence(
     };
   }
 
-  const resolved = resolveDevOccurrence(record);
+  const resolved = resolveDevOccurrence(record, rule);
   const now = new Date().toISOString();
   record.occurrence.skipped = true;
   s.occurrenceRecords[sourceKey] = record;
@@ -1550,7 +1607,7 @@ export async function postponeRecurringOccurrence(
     status: "postponed",
     targetDate,
     message: null,
-    occurrence: resolveDevOccurrence(record),
+    occurrence: resolveDevOccurrence(record, rule),
     createdTask,
   };
 }
@@ -1566,9 +1623,11 @@ export async function undoPostponeRecurringOccurrence(
   const record = s.occurrenceRecords[key];
   if (!record) throw new Error("找不到可撤销的重复事项记录");
   record.occurrence.skipped = false;
-  const hasOverrides = record.overrideStartMin !== null || record.overrideDuration !== null;
+  const liveRule = s.recurringRules.find((r) => r.id === input.ruleId);
+  const hasOverrides =
+    record.overrideStartMin !== null || record.overrideDuration !== null || typeof record.overrideNote === "string";
   const hasSubtaskProgress = (record.occurrence.subtasks ?? []).some((sub) => sub.done);
-  const ruleIsActive = s.recurringRules.some((r) => r.id === input.ruleId && r.active);
+  const ruleIsActive = Boolean(liveRule?.active);
   if (
     !record.occurrence.done &&
     !record.occurrence.skipped &&
@@ -1581,7 +1640,7 @@ export async function undoPostponeRecurringOccurrence(
   }
   s.tasks = s.tasks.filter((t) => t.id !== input.taskId);
   writeDevStore(s);
-  return resolveDevOccurrence(record);
+  return resolveDevOccurrence(record, liveRule);
 }
 
 export async function setUiSetting(key: string, value: string): Promise<void> {
@@ -1717,6 +1776,10 @@ function isFloatingExpandedView(raw: unknown): raw is FloatingState["lastExpande
   );
 }
 
+function isCompactNotesHostView(view: FloatingView): boolean {
+  return view === "today" || view === "week-compact" || view === "month-compact";
+}
+
 function normalizeFloatingState(raw: unknown): FloatingState {
   if (!raw || typeof raw !== "object") return { ...DEFAULT_FLOATING_STATE };
   const partial = raw as Partial<FloatingState>;
@@ -1734,6 +1797,15 @@ function normalizeFloatingState(raw: unknown): FloatingState {
   const layer: FloatingLayer = partial.layer === "desktop" ? "desktop" : "top";
   const theme: FloatingTheme =
     partial.theme === "dark" ? "dark" : partial.theme === "follow_main" ? "follow_main" : "light";
+  const notesOpen = Boolean(partial.notesOpen) && isCompactNotesHostView(view);
+  const notesSide =
+    edgeSnap && dockedEdge === "left"
+      ? "right"
+      : edgeSnap && dockedEdge === "right"
+        ? "left"
+        : partial.notesSide === "right"
+          ? "right"
+          : "left";
   return {
     visible: partial.visible !== false,
     view,
@@ -1749,6 +1821,8 @@ function normalizeFloatingState(raw: unknown): FloatingState {
     edgeSnap,
     dockedEdge,
     dockCollapsed: Boolean(partial.dockCollapsed) && edgeSnap && dockedEdge !== "none",
+    notesOpen,
+    notesSide,
     shortcut: typeof partial.shortcut === "string" ? partial.shortcut : DEFAULT_FLOATING_STATE.shortcut,
     launchOnStart: partial.launchOnStart !== false,
   };
@@ -1783,7 +1857,40 @@ export async function setFloatingView(view: FloatingView): Promise<FloatingState
       : cur.view !== "capsule"
         ? cur.view
         : cur.lastExpandedView;
-  return writeDevFloatingState({ ...cur, view, lastExpandedView });
+  const notesOpen = isCompactNotesHostView(view) ? cur.notesOpen : false;
+  return writeDevFloatingState({ ...cur, view, lastExpandedView, notesOpen });
+}
+
+export type FloatingNotesAnimPhase = "prep" | "reveal" | "shrink" | "finish";
+
+export async function setFloatingNotesOpen(open: boolean): Promise<FloatingState> {
+  if (isDesktopRuntime()) {
+    return normalizeFloatingState(await invokeDesktop<FloatingState>("set_floating_notes_open", { open }));
+  }
+  const cur = readDevFloatingState();
+  if (open && (!isCompactNotesHostView(cur.view) || !cur.visible || cur.dockCollapsed)) {
+    return cur;
+  }
+  return writeDevFloatingState({ ...cur, notesOpen: open });
+}
+
+export async function animateFloatingNotesWing(
+  phase: FloatingNotesAnimPhase,
+  open: boolean,
+): Promise<FloatingState> {
+  if (isDesktopRuntime()) {
+    return normalizeFloatingState(
+      await invokeDesktop<FloatingState>("animate_floating_notes_wing", { phase, open }),
+    );
+  }
+  const cur = readDevFloatingState();
+  if (open && phase === "prep" && (!isCompactNotesHostView(cur.view) || !cur.visible || cur.dockCollapsed)) {
+    return cur;
+  }
+  if ((open && phase === "prep") || (!open && phase === "shrink") || phase === "finish") {
+    return writeDevFloatingState({ ...cur, notesOpen: open });
+  }
+  return cur;
 }
 
 export const getPomodoroState = () => invokeDesktop<PomodoroState>("get_pomodoro_state");
@@ -1962,12 +2069,16 @@ export async function openMainWindowFocus(
   date?: string,
   taskId?: string,
   calendarView?: CalendarView,
+  module?: AppModule,
+  noteId?: string,
 ): Promise<void> {
   if (isDesktopRuntime()) {
     return invokeDesktop<void>("open_main_window_focus", {
       date: date ?? null,
       taskId: taskId ?? null,
       calendarView: calendarView ?? null,
+      module: module ?? null,
+      noteId: noteId ?? null,
     });
   }
 }
@@ -2063,6 +2174,8 @@ export interface MainFocusRequestPayload {
   date?: string | null;
   taskId?: string | null;
   calendarView?: CalendarView | null;
+  module?: AppModule | null;
+  noteId?: string | null;
 }
 
 export async function onMainFocusRequest(handler: (payload: MainFocusRequestPayload) => void): Promise<() => void> {

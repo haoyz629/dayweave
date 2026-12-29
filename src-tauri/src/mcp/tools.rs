@@ -347,6 +347,7 @@ pub(super) fn format_occurrence(
         "occurrenceDate": occ.occurrence_date,
         "title": occ.title,
         "note": occ.note,
+        "noteOverridden": occ.note_overridden,
         "tagId": occ.tag_id,
         "tagName": tag_name,
         "priority": occ.priority,
@@ -601,6 +602,12 @@ struct SetRecurringOccurrenceStateArgs {
         deserialize_with = "deserialize_double_option"
     )]
     override_duration: Option<Option<i64>>,
+    #[serde(
+        default,
+        alias = "override_note",
+        deserialize_with = "deserialize_double_option"
+    )]
+    override_note: Option<Option<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1891,6 +1898,7 @@ fn tool_set_recurring_occurrence_state(
         skipped: args.skipped,
         override_start_min,
         override_duration,
+        override_note: args.override_note,
     };
 
     let (tags, saved) = backend.with_db_mut(|db| {
@@ -2258,7 +2266,7 @@ pub fn list_tools() -> Value {
         }),
         json!({
             "name": "set_recurring_occurrence_state",
-            "description": "标记某一天重复事项发生实例的完成状态、跳过状态，或覆盖当次时段。",
+            "description": "标记某一天重复事项发生实例的完成状态、跳过状态，或覆盖当次时段与备注。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2268,7 +2276,8 @@ pub fn list_tools() -> Value {
                     "skipped": { "type": "boolean", "description": "标记本次跳过或取消跳过" },
                     "overrideStartTime": { "type": ["string", "null"], "description": "覆盖当次开始时间 HH:MM；传 null 恢复默认" },
                     "overrideStartMin": { "type": ["integer", "null"], "description": "覆盖当次开始分钟数；传 null 恢复默认" },
-                    "overrideDuration": { "type": ["integer", "null"], "description": "覆盖当次持续分钟数；传 null 恢复默认" }
+                    "overrideDuration": { "type": ["integer", "null"], "description": "覆盖当次持续分钟数；传 null 恢复默认" },
+                    "overrideNote": { "type": ["string", "null"], "description": "覆盖当次任务块备注；传 null 恢复跟随规则默认备注" }
                 },
                 "required": ["ruleId", "occurrenceDate"]
             },

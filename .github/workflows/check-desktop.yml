@@ -1,0 +1,81 @@
+name: Desktop checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          shared-key: desktop
+      - run: npm ci --no-audit --no-fund
+      - run: npm run test:frontend
+      - name: Verify Shanghai date boundaries in another time zone
+        env:
+          TZ: America/Los_Angeles
+        run: node --experimental-strip-types --test src/utils/subtaskSchedule.test.mjs
+      - run: npm run build
+      - name: Run native tests and export a synthetic workspace
+        env:
+          DAYWEAVE_BACKUP_EXPORT: ${{ runner.temp }}/sample.dayweave-backup
+        run: npm run test:rust -- --locked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: backup-${{ matrix.os }}
+          path: ${{ runner.temp }}/sample.dayweave-backup
+          retention-days: 1
+          if-no-files-found: error
+
+  restore:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            source: macos-latest
+          - os: macos-latest
+            source: windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          shared-key: desktop
+          save-if: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: backup-${{ matrix.source }}
+          path: ${{ runner.temp }}/from-peer
+      - name: Compare all portable rows and preserve device settings
+        env:
+          DAYWEAVE_BACKUP_IMPORT: ${{ runner.temp }}/from-peer/sample.dayweave-backup
+        run: npm run test:rust -- --locked backup_round_trip_keeps_wal_facts_and_destination_settings

@@ -863,22 +863,22 @@
 [data-theme="dark"] .dw-notes-view .dw-rt-prosemirror blockquote {
   background: oklch(98% 0 0 / 0.032);
 }
-.dw-notes-view .dw-rt-prosemirror ul[data-type="taskList"] li {
+.dw-notes-view .dw-rt-prosemirror ul[data-type="taskList"] > li {
   align-items: flex-start;
   gap: 9px;
   margin: 4px 0;
 }
-.dw-notes-view .dw-rt-prosemirror ul[data-type="taskList"] li > div > p {
+.dw-notes-view .dw-rt-prosemirror ul[data-type="taskList"] > li > div > p {
   margin: 0;
 }
-.dw-notes-view .dw-rt-prosemirror ul[data-type="taskList"] li > label {
+.dw-notes-view .dw-rt-prosemirror ul[data-type="taskList"] > li > label {
   margin: 0;
   padding: 0;
   height: 25px;
   display: flex;
   align-items: center;
 }
-.dw-notes-view .dw-rt-prosemirror ul[data-type="taskList"] li > label input[type="checkbox"] {
+.dw-notes-view .dw-rt-prosemirror ul[data-type="taskList"] > li > label input[type="checkbox"] {
   margin: 0;
   width: 15px;
   height: 15px;

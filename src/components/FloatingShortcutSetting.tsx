@@ -1,6 +1,6 @@
 import { checkFloatingShortcut, setFloatingShortcut } from "../tauri";
 import { DEFAULT_FLOATING_STATE, type FloatingState } from "../types/dayweave";
-import { isReservedShortcutChord, SHORTCUT_MODIFIER_ORDER, shortcutsEqual } from "../utils/newTaskShortcut";
+import { isReservedShortcutChord, localShortcutForPlatform, SHORTCUT_MODIFIER_ORDER, shortcutsEqual } from "../utils/newTaskShortcut";
 import { formatShortcutDisplay, isMacOS } from "../utils/platform";
 import { ShortcutSettingRow } from "./ShortcutSettingRow";
 
@@ -48,7 +48,7 @@ export function FloatingShortcutSetting({
         if (isReservedShortcutChord(candidate, mac)) {
           return { status: "reserved", message: "该组合键已用于编辑、保存或窗口操作，请换一组。" };
         }
-        if (shortcutsEqual(candidate, newTaskShortcut)) {
+        if (shortcutsEqual(candidate, localShortcutForPlatform(newTaskShortcut, mac))) {
           return { status: "occupied", message: "该快捷键已用于主窗口新建任务，请换一组。" };
         }
         return null;
@@ -58,7 +58,7 @@ export function FloatingShortcutSetting({
         return { status: result };
       }}
       onCommit={async (value, fromEditor) => {
-        if (value && shortcutsEqual(value, newTaskShortcut)) {
+        if (value && shortcutsEqual(value, localShortcutForPlatform(newTaskShortcut, mac))) {
           const message = "该快捷键已用于主窗口新建任务，请换一组。";
           if (!fromEditor) onNotify(message, true);
           throw new Error(message);

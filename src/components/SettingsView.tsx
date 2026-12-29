@@ -258,6 +258,7 @@ interface SettingsViewProps {
   floatingState: FloatingState;
   savingSettings: boolean;
   appUpdate: ReturnType<typeof useAppUpdate>;
+  timerActive: boolean;
   hasUnsavedWork: boolean;
   tags: Tag[];
   tasks: Task[];
@@ -279,6 +280,7 @@ export function SettingsView({
   floatingState,
   savingSettings,
   appUpdate,
+  timerActive,
   hasUnsavedWork,
   tags,
   tasks,
@@ -1986,6 +1988,7 @@ export function SettingsView({
                   <NewTaskShortcutSetting
                     shortcut={settings.newTaskShortcut}
                     floatingShortcut={floatingState.shortcut}
+                    onNotify={onNotify}
                     disabled={savingSettings}
                     onSave={(next) => onUpdateSetting("newTaskShortcut", next)}
                   />
@@ -2505,7 +2508,7 @@ export function SettingsView({
                 aria-labelledby="dw-settings-heading-data"
                 className={`dw-settings-section${pulsedSection === "data" ? " is-target-pulse" : ""}`}
               >
-                <DataBackupSettings restoreBlocked={savingSettings || hasUnsavedWork} />
+                <DataBackupSettings timerActive={timerActive} restoreBlocked={savingSettings || hasUnsavedWork} />
               </section>
 
               {/* About & App Updates */}

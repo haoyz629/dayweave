@@ -18,13 +18,31 @@
 
 ### 1. 同步版本号
 
-按原流程同步 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json` 中的版本号。
+两端从同一个提交构建，正式标签 `vX.Y.Z` 必须匹配源码版本。先看 [双平台检查](../.github/workflows/check-desktop.yml)，确认两个系统都能构建、测试和读回对方的合成备份。Windows Debug 包仅供本地测试，不进入发布目录。同步 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json` 中的版本号。
 
 ### 2. 构建 Windows 签名安装包
 
-在 Windows 打包终端设置 `TAURI_SIGNING_PRIVATE_KEY`（私钥内容或文件路径），如有密码再设置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。从仓库根目录调用 `package-dayweave.ps1`，传入 `-Configuration Release -UpdateConfig .\src-tauri\tauri.update.conf.json`，得到：
-- `dayweave_<版本号>_x64-setup.exe`
-- `dayweave_<版本号>_x64-setup.exe.sig`
+从仓库根目录运行 PowerShell 7.4 或更高版本。准备 Node.js 22、Rust MSVC x64、Visual Studio C++ 构建工具、WebView2 和仓库外的更新签名密钥。下列命令使用受密码保护的私钥，按实际位置调整路径。只在签名终端输入密码，避免将密钥或密码写入参数、文件和日志。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+npm ci --no-audit --no-fund
+npm run test:frontend
+npm run test:rust -- --locked
+$config = (Resolve-Path '.\src-tauri\tauri.update.conf.json').Path
+npm run tauri:build -- --no-bundle --ci --config $config
+try {
+    $env:TAURI_SIGNING_PRIVATE_KEY = (Resolve-Path "$HOME\Dayweave-Signing\dayweave.key").Path
+    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = Read-Host -MaskInput '签名私钥密码'
+    npm run tauri -- bundle --bundles nsis --ci --config $config
+} finally {
+    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $null
+    $env:TAURI_SIGNING_PRIVATE_KEY = $null
+}
+```
+
+核对 `src-tauri/target/release/bundle/nsis/` 中本次新生成的 `dayweave_<版本号>_x64-setup.exe` 和同名 `.exe.sig`。本机如有 `package-dayweave.ps1`，也可按本地签名流程生成这两份文件。仅含 Windows 的 `latest.json` 是中间清单，保留原始文件供第 4 步使用。
 
 ### 3. 构建 macOS 双架构安装包与更新包（Apple Silicon + Intel）
 
@@ -33,13 +51,14 @@
 将私钥保存在 `~/.dayweave-signing/dayweave.key`（或通过 `TAURI_SIGNING_PRIVATE_KEY_PATH` / `--key` 指定路径），在仓库根目录执行：
 
 ```bash
+npm ci --no-audit --no-fund
 npm run tauri:build:mac:release
 ```
 
 脚本会：
 1. 在编译前先用 1 秒预检私钥、密码（交互式无回显输入，不落 shell 历史）以及与 `tauri.update.conf.json` 公钥的匹配性；
 2. 依次编译并打包 `aarch64-apple-darwin`（Apple Silicon）和 `x86_64-apple-darwin`（Intel）；
-3. 校验 `.app` 整包签名，自动将更新产物重命名为不冲突的带架构文件名并完成 Minisign 验签，输出 `ULMO`（LZMA）压缩的 `.dmg`，并自动将可直接上传的 5 个文件整理进版本目录 `artifacts/v<版本号>/`：
+3. 用 `lipo -archs` 核对应用可执行文件为 `arm64` 或 `x86_64`，校验 `.app` 整包签名，自动将更新产物重命名为不冲突的带架构文件名并完成 Minisign 验签，输出 `ULMO`（LZMA）压缩的 `.dmg`，并将以下 5 个 macOS 中间文件整理进版本目录 `artifacts/v<版本号>/`：
    - `artifacts/v<版本号>/Dayweave_<版本号>_aarch64.dmg`
    - `artifacts/v<版本号>/Dayweave_<版本号>_aarch64.app.tar.gz`
    - `artifacts/v<版本号>/Dayweave_<版本号>_x64.dmg`
@@ -59,34 +78,34 @@ node scripts/build-macos-dmg.mjs --target x86_64-apple-darwin --update
 - `TAURI_SIGNING_PRIVATE_KEY`（`dayweave.key` 的完整文本内容）
 - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（如私钥设置了密码）
 
-推送 `v*` 标签或在 Actions 页面手动触发 [build-macos.yml](../.github/workflows/build-macos.yml)，下载两个架构的 workflow artifact（已自动按架构重命名，不会冲突）。
+仅在受信任的提交上使用版本标签（也支持与源码版本一致的 `vX.Y.Z-mac-rc.1` 候选标签）或在 Actions 页面手动触发 [build-macos.yml](../.github/workflows/build-macos.yml)，下载两个架构的 workflow artifact（已自动按架构重命名，不会冲突）。
 
-### 4. 生成并完整验签多平台 `latest.json`
+### 4. 合并并验证最终目录
 
-仓库内置了跨平台清单脚本 [generate-update-manifest.mjs](../scripts/generate-update-manifest.mjs)，会自动对每个安装包做完整 Ed25519 + Blake2b-512 Minisign 验签、校验签名绑定版本与官方 GitHub Release URL 规则。
-
-**情况 1：三端产物都在同一台机器（一次性生成）**
+在同一台机器、同一提交的仓库根目录操作。下面的 Bash 示例假定已将两端产物放入 `artifacts/input/`，保留一个 Windows 安装包、两个 Mac 更新包及三份同名 `.sig`，另有两份 DMG。本机 Mac 的 `.sig` 在 `src-tauri/target/<目标架构>/release/bundle/macos/`，也可从上述工作流下载。中间清单不放入最终目录。
 
 ```bash
+set -eu
+v=$(node -p "require('./src-tauri/tauri.conf.json').version")
+src=artifacts/input
+out="artifacts/upload-v$v"
+mkdir "$out"
+win="dayweave_$v"_x64-setup.exe
+arm="Dayweave_$v"_aarch64
+intel="Dayweave_$v"_x64
+cp "$src/$win" "$src/$arm.dmg" "$src/$intel.dmg" \
+   "$src/$arm.app.tar.gz" "$src/$intel.app.tar.gz" "$out/"
 npm run update:manifest -- \
-  --win-x64 /path/to/dayweave_<版本号>_x64-setup.exe \
-  --auto-mac \
-  -o ./release-v<版本号>/latest.json
+  --win-x64 "$src/$win" \
+  --mac-arm64 "$src/$arm.app.tar.gz" \
+  --mac-x64 "$src/$intel.app.tar.gz" \
+  -o "$out/latest.json"
+npm run update:verify -- "$out"
 ```
 
-**情况 2：Windows 已生成旧的 `latest.json`，在 Mac 本地合并双架构进去**
+目录已存在时先核对内容，避免覆盖同版本的发布文件。`--auto-mac` 仅用于本机同时具备两个架构的构建产物时。若使用 `--base` 合并同版本的中间清单，其中沿用的条目只检查签名元数据，仍须把实际安装包复制到最终目录并运行 `npm run update:verify -- <目录>`。
 
-```bash
-npm run update:manifest -- \
-  --base /path/to/windows-latest.json \
-  --auto-mac \
-  -o ./release-v<版本号>/latest.json \
-  --force
-```
-
-（若 `.app.tar.gz` 从 CI 下载到了其他目录，可用 `--mac-arm64 <路径> --mac-x64 <路径>` 替代 `--auto-mac`。）
-
-生成的 `latest.json` 包含 3 个平台条目：`windows-x86_64`、`darwin-aarch64`、`darwin-x86_64`。
+[最终检查](../scripts/verify-update-release.mjs) 要求正好六个非空普通文件，清单版本与源码相同，平台仅有 `windows-x86_64`、`darwin-aarch64`、`darwin-x86_64`。逐项核对官方 URL、架构文件名、签名绑定版本和三个实际更新包的字节。两份 DMG 供首次安装使用，不在更新签名覆盖范围内。另在 Mac 上对每份镜像执行 `hdiutil verify`，挂载后复核应用签名、处理器架构和启动行为。任一检查失败先修正产物。
 
 ### 5. 上传 GitHub Release 并验证
 
@@ -98,9 +117,10 @@ npm run update:manifest -- \
 5. `Dayweave_<版本号>_x64.app.tar.gz`
 6. `latest.json`
 
-发布前核对：
-- 官方 `latest.json` 可匿名访问，且 3 个平台的 URL 文件名与 Release 附件完全一致；
-- 用低版本签名包在 Windows 与 macOS（已拖入 `/Applications` 的版本）实测检查更新、下载验签与重启安装，核对任务与偏好设置完整保留。
+公开发布后完成以下验证。
+
+- 通过 `https://github.com/haoyz629/dayweave/releases/latest/download/latest.json` 匿名读取清单，核对版本并确认每个附件都可下载。将六个线上文件下载到新的空目录，重新运行 `npm run update:verify` 并比较本地与线上文件的 SHA-256。
+- 用低版本签名包分别在 Windows x64、Apple Silicon 和 Intel Mac（已拖入 `/Applications` 的版本）实测检查更新、下载验签与重启安装，核对任务与偏好设置完整保留。
 
 > **macOS 无 Apple Developer ID 证书注意事项**：用户首次通过 `.dmg` 安装仍需在「隐私与安全性」中放行一次，并务必将 `Dayweave.app` 拖入 `/Applications` 后再运行（在只读 DMG 或 App Translocation 路径中无法原地替换）。首次安装完成后，后续应用内自动更新下载的 `.app.tar.gz` 不经过浏览器，不会附加 `com.apple.quarantine`，可直接原地替换并重启。
 

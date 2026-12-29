@@ -11,6 +11,13 @@ import {
   parseDetailsOpenAttr,
 } from "./markdownDetails.ts";
 import {
+  CleanListItem,
+  CleanParagraph,
+  CleanTaskItem,
+  CleanTaskList,
+  createDayweaveMarkdownManager,
+} from "./markdownSerialization.ts";
+import {
   applyMarkdownSnippet,
   continueMarkdownListOnEnter,
   extractMarkdownHeadings,
@@ -427,4 +434,192 @@ test("markdown note helpers support <details>/<summary> blocks, previews, stats,
     shouldTreatPasteAsMarkdown("<details>\n<summary>标题</summary>\n内容\n</details>", ""),
     true,
   );
+});
+
+test("dayweave markdown serialization preserves clean &, <, >, and empty nested list items without &amp; or &nbsp; drift", () => {
+  const mm = createDayweaveMarkdownManager({
+    extensions: [
+      StarterKit.configure({
+        heading: { levels: [1, 2, 3, 4] },
+        paragraph: false,
+        listItem: false,
+        link: { openOnClick: false, autolink: true, linkOnPaste: true, markdownLinks: true },
+      }),
+      CleanParagraph,
+      CleanListItem,
+      ...MarkdownDetailsExtensions,
+      CleanTaskList,
+      CleanTaskItem.configure({ nested: true }),
+      TableKit,
+      Highlight,
+    ],
+    markedOptions: { gfm: true, breaks: true },
+  });
+
+  // Direct WYSIWYG document: task item with `&` and an empty nested bullet item
+  const wysiwygDoc = {
+    type: "doc",
+    content: [
+      {
+        type: "taskList",
+        content: [
+          {
+            type: "taskItem",
+            attrs: { checked: false },
+            content: [
+              { type: "paragraph", content: [{ type: "text", text: "redis & mq 今日均不上线，" }] },
+              {
+                type: "bulletList",
+                content: [{ type: "listItem", content: [{ type: "paragraph" }] }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const ser1 = mm.serialize(wysiwygDoc);
+  assert.equal(ser1, "- [ ] redis & mq 今日均不上线，\n  - ");
+  const parsed1 = mm.parse(ser1);
+  assert.equal(parsed1.content?.[0]?.type, "taskList");
+  const taskItem = parsed1.content?.[0]?.content?.[0];
+  assert.equal(taskItem?.content?.[0]?.content?.[0]?.text, "redis & mq 今日均不上线，");
+  assert.equal(taskItem?.content?.[1]?.type, "bulletList");
+  assert.deepEqual(taskItem?.content?.[1]?.content?.[0]?.content?.[0]?.content ?? [], []);
+  assert.equal(mm.serialize(parsed1), ser1);
+
+  const cases = [
+    ["empty nested bullet without trailing space", "- [ ] redis & mq 今日均不上线，\n  -", "- [ ] redis & mq 今日均不上线，\n  - "],
+    ["legacy &amp; and &nbsp; clean up on roundtrip", "- [ ] redis &amp; mq 今日均不上线，\n  - &nbsp;", "- [ ] redis & mq 今日均不上线，\n  - "],
+    ["legacy &nbsp; task item cleans up", "- [ ] &nbsp;", "- [ ] "],
+    ["intentional literal &amp;nbsp; stays literal", "- [ ] redis & mq\n  - &amp;nbsp;", "- [ ] redis & mq\n  - &amp;nbsp;"],
+    ["top-level empty bullet", "- ", "- "],
+    ["bullet with nested empty bullet", "- parent\n  - ", "- parent\n  - "],
+    ["bullet with empty middle level and grandchild", "- parent\n  - \n    - grandchild", "- parent\n  - \n    - grandchild"],
+    ["bullet with nested empty task", "- parent\n  - [ ] ", "- parent\n  - [ ] "],
+    ["task with nested empty task", "- [ ] parent\n  - [ ] ", "- [ ] parent\n  - [ ] "],
+    ["task with nested empty ordered", "- [ ] parent\n  1. ", "- [ ] parent\n  1. "],
+    ["ordered with nested empty bullet", "1. parent\n   - ", "1. parent\n   - "],
+    ["blockquote with nested empty bullet", "> - parent\n>   - ", "> - parent\n>   - "],
+    ["details with & and nested empty bullet", "<details>\n<summary>redis & mq</summary>\n\n- [ ] item & test\n  - \n\n</details>", "<details>\n<summary>redis & mq</summary>\n\n- [ ] item & test\n  - \n\n</details>"],
+    ["ordinary &, <, >, ->, List<User>", "redis & mq, R&D, a && b, a -> b, A => B, 1 < 2 && 3 > 2, a<b && c>d, List<User>", "redis & mq, R&D, a && b, a -> b, A => B, 1 < 2 && 3 > 2, a<b && c>d, List<User>"],
+    ["recognized HTML tags stay escaped", "List&lt;Map&gt; &lt;b&gt;bold&lt;/b&gt; &lt;br&gt; &lt;details&gt; &lt;/summary&gt;", "List&lt;Map&gt; &lt;b&gt;bold&lt;/b&gt; &lt;br&gt; &lt;details&gt; &lt;/summary&gt;"],
+    ["literal entities roundtrip safely", "&amp;amp; &amp;lt; &amp;nbsp; &amp;#60;", "&amp;amp; &amp;lt; &amp;nbsp; &amp;#60;"],
+    ["query URL link label stays unescaped", "[https://example.com/api?a=1&b=2](https://example.com/api?a=1&b=2)", "[https://example.com/api?a=1&b=2](https://example.com/api?a=1&b=2)"],
+    ["line-leading > stays escaped", "\\> not a quote", "\\> not a quote"],
+    ["real blockquote preserved", "> real quote", "> real quote"],
+    ["fenced code untouched", "```markdown\n- parent\n  - \nredis & mq\n```", "```markdown\n- parent\n  - \nredis & mq\n```"],
+    ["consecutive empty paragraphs without &nbsp;", "line 1\n\n\n\n\n\nline 2", "line 1\n\n\n\n\n\nline 2"],
+    ["legacy &nbsp; empty paragraph cleans up", "line 1\n\n&nbsp;\n\nline 2", "line 1\n\n\n\nline 2"],
+    ["setext heading with --- preserved", "Heading\n---", "## Heading"],
+  ];
+
+  for (const [label, input, expected] of cases) {
+    const out1 = mm.serialize(mm.parse(input));
+    assert.equal(out1, expected, `${label}: first pass mismatch`);
+    const out2 = mm.serialize(mm.parse(out1));
+    assert.equal(out2, out1, `${label}: roundtrip must be idempotent`);
+  }
+
+  // Trailing consecutive empty paragraphs do not emit `&nbsp;`
+  const trailingEmpty = mm.serialize({
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: "hello" }] },
+      { type: "paragraph" },
+      { type: "paragraph" },
+    ],
+  });
+  assert.equal(trailingEmpty.replace(/\n+$/, ""), "hello");
+
+  // Note previews / excerpts decode legacy `&amp;` and drop bare empty bullets / `&nbsp;`
+  const legacyMd = "- [ ] redis &amp; mq 今日均不上线，\n  - &nbsp;\n  - ";
+  assert.equal(getNoteDisplayTitle({ title: "", content: legacyMd }), "redis & mq 今日均不上线，");
+  assert.equal(getNoteExcerpt(legacyMd), "redis & mq 今日均不上线，");
+  assert.equal(formatTaskNotePreview("保留 `&amp;` 代码，解码 redis &amp; mq"), "保留 &amp; 代码，解码 redis & mq");
+});
+
+test("parseInlineMarkdown decodes HTML entities, escapes, strike, highlight, and balanced links without breaking code or snake_case", () => {
+  const tokens = parseInlineMarkdown(
+    "redis &amp; mq、user_id、~~旧方案~~、==重点==、<mark>标记</mark>、`&amp;`、1\\. 项、[维基](https://en.wikipedia.org/wiki/Foo_(bar))",
+  );
+  const textCombined = tokens
+    .filter((t) => t.type === "text")
+    .map((t) => t.text)
+    .join("");
+  assert.ok(textCombined.includes("redis & mq"));
+  assert.ok(textCombined.includes("user_id"));
+  assert.ok(textCombined.includes("1. 项"));
+  assert.ok(!textCombined.includes("&amp;"));
+  assert.ok(tokens.some((t) => t.type === "strike" && t.text === "旧方案"));
+  assert.ok(tokens.some((t) => t.type === "highlight" && t.text === "重点"));
+  assert.ok(tokens.some((t) => t.type === "highlight" && t.text === "标记"));
+  assert.ok(tokens.some((t) => t.type === "code" && t.text === "&amp;"));
+  assert.ok(
+    tokens.some(
+      (t) => t.type === "link" && t.label === "维基" && t.url === "https://en.wikipedia.org/wiki/Foo_(bar)",
+    ),
+  );
+});
+
+test("parseMarkdownBlocks merges blockquotes, parses checklists inside quotes and nested lists, tables, and hr", () => {
+  const md = [
+    "## 2026年12月24日",
+    "- [x] 主任务",
+    "  - [ ] 缩进子清单",
+    "> 已经和产品确认，字段加密",
+    "> - [ ] 写入查询方法转交给王华",
+    "",
+    "---",
+    "",
+    "| 字段 | 状态 |",
+    "| --- | ---: |",
+    "| redis &amp; mq | 待测 |",
+  ].join("\n");
+
+  const blocks = parseMarkdownBlocks(md);
+  assert.equal(blocks[0].type, "heading");
+  assert.equal(blocks[1].type, "checklist");
+  if (blocks[1].type === "checklist") {
+    assert.equal(blocks[1].items.length, 2);
+    assert.equal(blocks[1].items[0].depth, 0);
+    assert.equal(blocks[1].items[1].depth, 1);
+    assert.equal(blocks[1].items[1].lineIndex, 2);
+  }
+
+  // Consecutive > lines merge into ONE blockquote containing paragraph + interactive checklist
+  assert.equal(blocks[2].type, "blockquote");
+  if (blocks[2].type === "blockquote") {
+    assert.equal(blocks[2].blocks.length, 2);
+    assert.equal(blocks[2].blocks[0].type, "paragraph");
+    assert.equal(blocks[2].blocks[1].type, "checklist");
+    if (blocks[2].blocks[1].type === "checklist") {
+      assert.equal(blocks[2].blocks[1].items[0].lineIndex, 4);
+      assert.equal(blocks[2].blocks[1].items[0].done, false);
+    }
+  }
+
+  assert.equal(blocks[3].type, "hr");
+  assert.equal(blocks[4].type, "table");
+  if (blocks[4].type === "table") {
+    assert.equal(blocks[4].headers.length, 2);
+    assert.deepEqual(blocks[4].alignments, ["left", "right"]);
+    assert.equal(blocks[4].rows.length, 1);
+    assert.equal(blocks[4].rows[0][0][0].type, "text");
+    if (blocks[4].rows[0][0][0].type === "text") {
+      assert.equal(blocks[4].rows[0][0][0].text, "redis & mq");
+    }
+  }
+
+  // Checklist stats include top-level, indented, and quoted checklists
+  const stats = getNoteContentStats(md);
+  assert.equal(stats.tasksTotal, 3);
+  assert.equal(stats.tasksDone, 1);
+
+  // Toggling indented and quoted checklist lines updates exact line without corrupting prefixes
+  const afterIndentToggle = toggleMarkdownChecklistLine(md, 2);
+  assert.ok(afterIndentToggle.includes("  - [x] 缩进子清单"));
+  const afterQuoteToggle = toggleMarkdownChecklistLine(afterIndentToggle, 4);
+  assert.ok(afterQuoteToggle.includes("> - [x] 写入查询方法转交给王华"));
 });

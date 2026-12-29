@@ -31,7 +31,7 @@ function readModifiers(
   mapMetaToPrimaryOnMac = false,
 ): ShortcutModifier[] {
   const mods: ShortcutModifier[] = [];
-  const treatMetaAsCtrl = mapMetaToPrimaryOnMac && isMacOS() && event.metaKey && !event.altKey;
+  const treatMetaAsCtrl = mapMetaToPrimaryOnMac && isMacOS() && event.metaKey && !event.altKey && !event.ctrlKey;
   if (event.ctrlKey || treatMetaAsCtrl) mods.push("Ctrl");
   if (event.altKey) mods.push("Alt");
   if (event.shiftKey) mods.push("Shift");

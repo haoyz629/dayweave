@@ -43,7 +43,6 @@ html.dw-floating-doc .dw-tooltip-sub {
   --fl-hairline: var(--w-divider-soft);
   --fl-surface-tint: color-mix(in oklab, var(--w-canvas) calc(var(--fl-alpha) * 100%), transparent);
   --fl-anim-surface: color-mix(in oklab, var(--w-canvas) calc(min(88%, var(--fl-alpha) * 100% + 24%)), transparent);
-  --fl-anim-notes-surface: color-mix(in oklab, var(--w-bg-base) 24%, var(--fl-anim-surface));
   --fl-surface-border: var(--w-card-border);
   --fl-surface-shadow: var(--w-rim-top);
   --fl-surface-radius: var(--w-radius-md);
@@ -3389,7 +3388,6 @@ html[data-dock-anim="expanding"] .dw-fl-surface {
    ========================================================================= */
 .dw-fl-root[data-theme="dark"] {
   --fl-anim-surface: color-mix(in oklab, var(--w-canvas) calc(min(92%, var(--fl-alpha) * 100% + 42%)), transparent);
-  --fl-anim-notes-surface: color-mix(in oklab, var(--w-card) 26%, var(--fl-anim-surface));
   --fl-tools-idle-opacity: 0.48;
   --fl-ink-primary: var(--w-text);
   --fl-ink-secondary: var(--w-text-2);
@@ -4076,7 +4074,8 @@ html[data-dock-anim="expanding"] .dw-fl-surface {
   z-index: 2;
   box-sizing: border-box;
 }
-.dw-fl-surface.has-notes-wing .dw-fl-main-pane {
+.dw-fl-surface.has-notes-wing .dw-fl-main-pane,
+.dw-fl-root[data-notes-anim] .dw-fl-main-pane {
   flex: 0 0 min(calc(364px - var(--fl-bw-l) - var(--fl-bw-r)), 100%);
   width: min(calc(364px - var(--fl-bw-l) - var(--fl-bw-r)), 100%);
 }
@@ -4087,6 +4086,10 @@ html[data-dock-anim="expanding"] .dw-fl-surface {
 }
 .dw-fl-head .dw-fl-view-switch .dw-fl-view-btn {
   padding: 0 8px;
+}
+.dw-fl-notes-trigger svg {
+  width: 15px;
+  height: 15px;
 }
 .dw-fl-notes-trigger.is-active {
   color: var(--w-accent-ink);
@@ -4146,116 +4149,81 @@ html[data-dock-anim="expanding"] .dw-fl-surface {
   pointer-events: none;
 }
 
-/* Silky GPU-Only Notes Wing Slide Choreography (Fixed HWND + Pure translate3d) */
-.dw-fl-root[data-notes-anim] .dw-fl-surface {
-  background: transparent;
-  border-color: transparent;
-  border-width: 0;
-  border-radius: 0;
-  box-shadow: none;
-  transition: none;
-}
-.dw-fl-root[data-notes-anim][data-notes-side="left"] .dw-fl-surface-body {
-  justify-content: flex-end;
-}
-.dw-fl-root[data-notes-anim] .dw-fl-main-pane {
-  flex: 0 0 min(364px, 100%);
-  width: min(364px, 100%);
-  background: var(--fl-anim-surface);
-  border-style: solid;
-  border-color: var(--fl-surface-border);
-  border-width: var(--fl-bw-t) var(--fl-bw-r) var(--fl-bw-b) var(--fl-bw-l);
-  border-radius: var(--fl-r-tl) var(--fl-r-tr) var(--fl-r-br) var(--fl-r-bl);
-  box-shadow: var(--fl-surface-shadow);
-  overflow: hidden;
-  transition: none;
-}
+/* Silky Zero-Flicker Native Notes Wing Glide (Live Acrylic/Vibrancy + Fixed-340px No-Reflow Wing) */
 .dw-fl-root[data-notes-anim] .dw-fl-edge {
   pointer-events: none;
 }
+.dw-fl-root[data-notes-anim] .dw-fl-notes-slot.is-side-left {
+  justify-content: flex-start;
+}
+.dw-fl-root[data-notes-anim] .dw-fl-notes-slot.is-side-right {
+  justify-content: flex-end;
+}
 .dw-fl-root[data-notes-anim] .dw-fl-notes-wing {
-  background: var(--fl-anim-notes-surface);
-  border-style: solid;
-  border-color: var(--fl-surface-border);
-  box-shadow: var(--fl-surface-shadow);
-  overflow: hidden;
-  will-change: transform, opacity;
-  backface-visibility: hidden;
-}
-.dw-fl-root[data-notes-anim] .dw-fl-notes-wing.is-side-left {
-  border-width: var(--fl-bw-t) 0px var(--fl-bw-b) var(--fl-bw-l);
-  border-radius: var(--fl-r-tl) 0px 0px var(--fl-r-bl);
-}
-.dw-fl-root[data-notes-anim] .dw-fl-notes-wing.is-side-right {
-  border-width: var(--fl-bw-t) var(--fl-bw-r) var(--fl-bw-b) 0px;
-  border-radius: 0px var(--fl-r-tr) var(--fl-r-br) 0px;
-}
-.dw-fl-root[data-notes-anim="opening"] .dw-fl-main-pane {
-  transition:
-    border-radius 90ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.dw-fl-root[data-notes-anim="closing"] .dw-fl-main-pane {
-  transition:
-    border-radius 90ms cubic-bezier(0.32, 0.72, 0, 1) 120ms,
-    border-color 120ms cubic-bezier(0.32, 0.72, 0, 1) 90ms;
-}
-.dw-fl-root[data-notes-anim="opening"][data-notes-side="left"] .dw-fl-main-pane,
-.dw-fl-root[data-notes-anim="prep-close"][data-notes-side="left"] .dw-fl-main-pane {
-  border-top-left-radius: 0px;
-  border-bottom-left-radius: 0px;
-  border-left-color: var(--fl-hairline);
-}
-.dw-fl-root[data-notes-anim="opening"][data-notes-side="right"] .dw-fl-main-pane,
-.dw-fl-root[data-notes-anim="prep-close"][data-notes-side="right"] .dw-fl-main-pane {
-  border-top-right-radius: 0px;
-  border-bottom-right-radius: 0px;
-  border-right-color: var(--fl-hairline);
-}
-.dw-fl-root[data-notes-anim="open-start"] .dw-fl-notes-wing.is-side-left {
-  transform: translate3d(100%, 0, 0);
-  opacity: 0.92;
-  transition: none;
+  flex: 0 0 340px;
+  width: 340px;
   pointer-events: none;
 }
-.dw-fl-root[data-notes-anim="open-start"] .dw-fl-notes-wing.is-side-right {
-  transform: translate3d(-100%, 0, 0);
-  opacity: 0.92;
-  transition: none;
+/* Windows right-anchored bridged glide: opaque WS_EX_LAYERED freeze bridge holds the stationary
+   right schedule pane, so hide the underlying main pane and pre-paint the full 340px left wing at
+   x=0..340 inside the gliding HWND for zero repaint lag and zero double-pane ghosting. */
+.dw-fl-root[data-notes-anim="glide-open-bridged"] .dw-fl-main-pane,
+.dw-fl-root[data-notes-anim="glide-close-bridged"] .dw-fl-main-pane {
+  visibility: hidden;
   pointer-events: none;
 }
-.dw-fl-root[data-notes-anim="opening"] .dw-fl-notes-wing {
-  transform: translate3d(0, 0, 0);
-  opacity: 1;
+.dw-fl-root[data-notes-anim="glide-open-bridged"] .dw-fl-notes-slot.is-side-left,
+.dw-fl-root[data-notes-anim="glide-close-bridged"] .dw-fl-notes-slot.is-side-left {
+  overflow: visible;
+}
+.dw-fl-root[data-notes-anim="glide-close"] .dw-fl-notes-wing,
+.dw-fl-root[data-notes-anim="glide-close-bridged"] .dw-fl-notes-wing {
+  opacity: 0.78;
+  transition: opacity 180ms ease-in;
+}
+@keyframes dw-fln-mac-enter-left {
+  from {
+    opacity: 0.65;
+    transform: translate3d(18px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes dw-fln-mac-enter-right {
+  from {
+    opacity: 0.65;
+    transform: translate3d(-18px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+.dw-fl-root[data-platform="macos"][data-notes-anim="glide-open"] .dw-fl-notes-wing.is-side-left {
+  animation: dw-fln-mac-enter-left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.dw-fl-root[data-platform="macos"][data-notes-anim="glide-open"] .dw-fl-notes-wing.is-side-right {
+  animation: dw-fln-mac-enter-right 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.dw-fl-root[data-platform="macos"][data-notes-anim="glide-close"] .dw-fl-notes-wing.is-side-left {
+  transform: translate3d(18px, 0, 0);
+  opacity: 0.65;
   transition:
-    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 160ms ease-out;
+    transform 195ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 170ms ease-in;
 }
-.dw-fl-root[data-notes-anim="prep-close"] .dw-fl-notes-wing {
-  transform: translate3d(0, 0, 0);
-  opacity: 1;
-  transition: none;
-  pointer-events: none;
-}
-.dw-fl-root[data-notes-anim="closing"] .dw-fl-notes-wing.is-side-left {
-  transform: translate3d(100%, 0, 0);
-  opacity: 0.88;
-  pointer-events: none;
+.dw-fl-root[data-platform="macos"][data-notes-anim="glide-close"] .dw-fl-notes-wing.is-side-right {
+  transform: translate3d(-18px, 0, 0);
+  opacity: 0.65;
   transition:
-    transform 210ms cubic-bezier(0.32, 0.72, 0, 1),
-    opacity 190ms ease-in;
-}
-.dw-fl-root[data-notes-anim="closing"] .dw-fl-notes-wing.is-side-right {
-  transform: translate3d(-100%, 0, 0);
-  opacity: 0.88;
-  pointer-events: none;
-  transition:
-    transform 210ms cubic-bezier(0.32, 0.72, 0, 1),
-    opacity 190ms ease-in;
+    transform 195ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 170ms ease-in;
 }
 @media (prefers-reduced-motion: reduce) {
-  .dw-fl-root[data-notes-anim] .dw-fl-main-pane,
   .dw-fl-root[data-notes-anim] .dw-fl-notes-wing {
+    animation: none !important;
     transform: none !important;
     transition: none !important;
   }
@@ -5525,14 +5493,6 @@ html[data-dock-anim="expanding"] .dw-fl-surface {
 :root[data-style="terrazzo"] .dw-fl-notes-wing.is-side-right {
   border-left-color: var(--w-card-border);
 }
-:root[data-style="terrazzo"] .dw-fl-root[data-notes-anim="opening"][data-notes-side="left"] .dw-fl-main-pane,
-:root[data-style="terrazzo"] .dw-fl-root[data-notes-anim="prep-close"][data-notes-side="left"] .dw-fl-main-pane {
-  border-left-color: var(--w-card-border);
-}
-:root[data-style="terrazzo"] .dw-fl-root[data-notes-anim="opening"][data-notes-side="right"] .dw-fl-main-pane,
-:root[data-style="terrazzo"] .dw-fl-root[data-notes-anim="prep-close"][data-notes-side="right"] .dw-fl-main-pane {
-  border-right-color: var(--w-card-border);
-}
 :root[data-style="terrazzo"] .dw-fln-wing-head {
   border-bottom: 1.5px solid var(--w-card-border);
 }
@@ -5562,6 +5522,6 @@ html[data-dock-anim="expanding"] .dw-fl-surface {
 }
 
 /* macOS vibrancy tonal harmony for notes wing */
-.dw-fl-root[data-platform="macos"][data-theme="dark"]:not([data-notes-anim]) .dw-fl-notes-wing {
+.dw-fl-root[data-platform="macos"][data-theme="dark"] .dw-fl-notes-wing {
   background: color-mix(in oklab, var(--w-bg-base) 26%, transparent);
 }

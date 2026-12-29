@@ -1823,6 +1823,7 @@ function normalizeFloatingState(raw: unknown): FloatingState {
     dockCollapsed: Boolean(partial.dockCollapsed) && edgeSnap && dockedEdge !== "none",
     notesOpen,
     notesSide,
+    notesBridged: Boolean(partial.notesBridged),
     shortcut: typeof partial.shortcut === "string" ? partial.shortcut : DEFAULT_FLOATING_STATE.shortcut,
     launchOnStart: partial.launchOnStart !== false,
   };
@@ -1861,7 +1862,7 @@ export async function setFloatingView(view: FloatingView): Promise<FloatingState
   return writeDevFloatingState({ ...cur, view, lastExpandedView, notesOpen });
 }
 
-export type FloatingNotesAnimPhase = "prep" | "reveal" | "shrink" | "finish";
+export type FloatingNotesAnimPhase = "prep" | "slide" | "snap" | "reveal" | "shrink" | "finish";
 
 export async function setFloatingNotesOpen(open: boolean): Promise<FloatingState> {
   if (isDesktopRuntime()) {
@@ -1884,10 +1885,14 @@ export async function animateFloatingNotesWing(
     );
   }
   const cur = readDevFloatingState();
-  if (open && phase === "prep" && (!isCompactNotesHostView(cur.view) || !cur.visible || cur.dockCollapsed)) {
+  if (open && (phase === "prep" || phase === "snap") && (!isCompactNotesHostView(cur.view) || !cur.visible || cur.dockCollapsed)) {
     return cur;
   }
-  if ((open && phase === "prep") || (!open && phase === "shrink") || phase === "finish") {
+  if (
+    (open && (phase === "prep" || phase === "snap")) ||
+    (!open && (phase === "slide" || phase === "snap" || phase === "shrink")) ||
+    phase === "finish"
+  ) {
     return writeDevFloatingState({ ...cur, notesOpen: open });
   }
   return cur;

@@ -43,7 +43,6 @@ import {
   setFloatingEdgeSnap,
   setFloatingLayer,
   setFloatingLocked,
-  setFloatingNotesOpen,
   setFloatingTheme,
   setFloatingView,
   setRecurringOccurrenceState,
@@ -158,53 +157,30 @@ const BOARD_SPAN_GAP = 2;
 
 type NotesWingAnimState =
   | null
-  | "prep-open"
-  | "open-start"
   | "opening"
-  | "prep-close"
+  | "glide-open"
+  | "glide-open-bridged"
   | "closing"
-  | "close-settle";
+  | "glide-close"
+  | "glide-close-bridged"
+  | "glide-settle";
 
-function waitFrames(count = 2): Promise<void> {
-  return new Promise((resolve) => {
-    let done = false;
-    let remaining = Math.max(1, count);
-    const finish = () => {
-      if (done) return;
-      done = true;
-      window.clearTimeout(guard);
-      resolve();
-    };
-    const guard = window.setTimeout(finish, Math.max(60, count * 34));
-    const step = () => {
-      if (done) return;
-      remaining -= 1;
-      if (remaining <= 0) finish();
-      else window.requestAnimationFrame(step);
-    };
-    window.requestAnimationFrame(step);
-  });
-}
-
-function waitViewportAndPaint(expectWide: boolean): Promise<void> {
+function waitDomAndPaint(isDomReady?: () => boolean, frames = 2): Promise<void> {
   return new Promise((resolve) => {
     let done = false;
     let painted = 0;
-    const desktop = isDesktopRuntime();
     const finish = () => {
       if (done) return;
       done = true;
       window.clearTimeout(guard);
       resolve();
     };
-    const guard = window.setTimeout(finish, desktop ? 140 : 48);
+    const guard = window.setTimeout(finish, Math.max(64, frames * 48));
     const tick = () => {
       if (done) return;
-      const w = window.innerWidth;
-      const widthReady = !desktop || (expectWide ? w >= 520 : w <= 460);
-      if (widthReady) {
+      if (!isDomReady || isDomReady()) {
         painted += 1;
-        if (painted >= 2) {
+        if (painted >= frames) {
           finish();
           return;
         }
@@ -215,28 +191,33 @@ function waitViewportAndPaint(expectWide: boolean): Promise<void> {
   });
 }
 
-function waitWingTransition(el: HTMLElement | null, timeoutMs: number): Promise<void> {
+function waitViewportAndPaint(expectWide: boolean, isDomReady?: () => boolean): Promise<void> {
   return new Promise((resolve) => {
-    if (!el) {
-      resolve();
-      return;
-    }
     let done = false;
+    let painted = 0;
+    const desktop = isDesktopRuntime();
     const finish = () => {
       if (done) return;
       done = true;
-      el.removeEventListener("transitionend", onEnd);
-      el.removeEventListener("transitioncancel", onEnd);
-      window.clearTimeout(timer);
+      window.clearTimeout(guard);
       resolve();
     };
-    const onEnd = (ev: TransitionEvent) => {
-      if (ev.target !== el || ev.propertyName !== "transform") return;
-      finish();
+    const guard = window.setTimeout(finish, desktop ? 180 : 48);
+    const tick = () => {
+      if (done) return;
+      const w = window.innerWidth;
+      const widthReady = !desktop || (expectWide ? w >= 520 : w <= 460);
+      const domReady = !isDomReady || isDomReady();
+      if (widthReady && domReady) {
+        painted += 1;
+        if (painted >= 2) {
+          finish();
+          return;
+        }
+      }
+      window.requestAnimationFrame(tick);
     };
-    el.addEventListener("transitionend", onEnd);
-    el.addEventListener("transitioncancel", onEnd);
-    const timer = window.setTimeout(finish, timeoutMs);
+    window.requestAnimationFrame(tick);
   });
 }
 
@@ -390,6 +371,11 @@ export function FloatingApp() {
   const notesWingFlushRef = useRef<(() => Promise<void>) | null>(null);
   const setNotesAnimState = useCallback((next: NotesWingAnimState) => {
     notesAnimRef.current = next;
+    const rootEl = surfaceRef.current?.closest<HTMLElement>(".dw-fl-root");
+    if (rootEl) {
+      if (next) rootEl.dataset.notesAnim = next;
+      else delete rootEl.dataset.notesAnim;
+    }
     setNotesAnim(next);
   }, []);
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -1192,48 +1178,33 @@ export function FloatingApp() {
   );
 
   const handleOpenNotesWing = useCallback(async () => {
-    const curAnim = notesAnimRef.current;
-    if (curAnim === "closing") {
-      // Seamlessly reverse an in-flight collapse without resizing the HWND.
-      const seq = ++notesAnimSeqRef.current;
-      try {
+    if (flState.notesOpen || notesAnimRef.current !== null) return;
+    const seq = ++notesAnimSeqRef.current;
+    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    try {
+      if (reducedMotion) {
         setNotesAnimState("opening");
-        await waitWingTransition(notesWingElRef.current, 290);
+        const snapped = await animateFloatingNotesWing("snap", true);
+        if (seq !== notesAnimSeqRef.current) return;
+        if (!snapped.notesOpen) {
+          await animateFloatingNotesWing("finish", false).catch(() => {});
+          setFlState(snapped);
+          setNotesAnimState(null);
+          return;
+        }
+        setFlState(snapped);
+        await waitViewportAndPaint(true, () => Boolean(notesWingElRef.current));
         if (seq !== notesAnimSeqRef.current) return;
         const finalState = await animateFloatingNotesWing("finish", true);
         if (seq !== notesAnimSeqRef.current) return;
         setFlState(finalState);
         setNotesAnimState(null);
-      } catch (err) {
-        if (seq !== notesAnimSeqRef.current) return;
-        const fallback = await animateFloatingNotesWing("finish", true).catch(() => null);
-        if (fallback) setFlState(fallback);
-        setNotesAnimState(null);
-        showToast(`展开便签侧栏失败：${String(err)}`, true);
+        return;
       }
-      return;
-    }
-    if (flState.notesOpen || curAnim !== null) return;
 
-    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    if (reducedMotion) {
-      try {
-        const updated = await setFloatingNotesOpen(true);
-        setFlState(updated);
-      } catch (err) {
-        showToast(`展开便签侧栏失败：${String(err)}`, true);
-      }
-      return;
-    }
-
-    const seq = ++notesAnimSeqRef.current;
-    try {
-      // Phase 1: Paint opaque-tinted card surface on main pane before native Acrylic turns off.
-      setNotesAnimState("prep-open");
-      await waitFrames(2);
-      if (seq !== notesAnimSeqRef.current) return;
-
-      // Phase 2: Rust disables Acrylic, bridges left-anchored x-shift, and expands HWND 364 -> 704.
+      // Phase 1: Keep main pane 100% visible while native captures the freeze bridge (if x shifts)
+      // and keeps Acrylic/vibrancy continuously active.
+      setNotesAnimState("opening");
       const prepped = await animateFloatingNotesWing("prep", true);
       if (seq !== notesAnimSeqRef.current) return;
       if (!prepped.notesOpen) {
@@ -1243,20 +1214,36 @@ export function FloatingApp() {
         return;
       }
 
-      // Phase 3: Mount notes wing tucked behind main pane and wait for 704px frame commit.
+      // Phase 2: Mount the fixed-340px notes wing. When Windows has an active opaque freeze bridge
+      // covering the stationary right pane, hide the underlying main pane and pre-paint the full
+      // 340px left wing behind the bridge so the 60fps SetWindowPos glide has zero repaint lag.
       setFlState(prepped);
-      setNotesAnimState("open-start");
-      await waitViewportAndPaint(true);
+      if (prepped.notesBridged) {
+        setNotesAnimState("glide-open-bridged");
+        await waitDomAndPaint(() => Boolean(notesWingElRef.current), 2);
+      } else {
+        setNotesAnimState("glide-open");
+        if (isMacOS()) {
+          await waitViewportAndPaint(true, () => Boolean(notesWingElRef.current));
+        } else {
+          await waitDomAndPaint(() => Boolean(notesWingElRef.current), 2);
+        }
+      }
       if (seq !== notesAnimSeqRef.current) return;
 
-      // Phase 4: Uncloak live 704px HWND & release freeze bridge, then glide wing out on GPU.
-      await animateFloatingNotesWing("reveal", true);
-      if (seq !== notesAnimSeqRef.current) return;
-      setNotesAnimState("opening");
-      await waitWingTransition(notesWingElRef.current, 300);
+      // Phase 3: Run 60fps native glide (SetWindowPos width glide on Windows, NSVisualEffectView
+      // + rounded CALayer.mask glide on macOS).
+      await animateFloatingNotesWing("slide", true);
       if (seq !== notesAnimSeqRef.current) return;
 
-      // Phase 5: Restore native Acrylic seamlessly once the slide completes.
+      // Phase 4: If Windows bridged the stationary right pane, restore main pane behind the still-
+      // active opaque bridge and wait 2 painted frames before tearing down the bridge.
+      if (prepped.notesBridged) {
+        setNotesAnimState("glide-settle");
+        await waitViewportAndPaint(true, () => Boolean(notesWingElRef.current));
+        if (seq !== notesAnimSeqRef.current) return;
+      }
+
       const finalState = await animateFloatingNotesWing("finish", true);
       if (seq !== notesAnimSeqRef.current) return;
       setFlState(finalState);
@@ -1271,10 +1258,7 @@ export function FloatingApp() {
   }, [flState.notesOpen, setNotesAnimState, showToast]);
 
   const handleCloseNotesWing = useCallback(async () => {
-    const curAnim = notesAnimRef.current;
-    const reversingOpen = curAnim === "opening";
-    if (!reversingOpen && (!flState.notesOpen || curAnim !== null)) return;
-
+    if (!flState.notesOpen || notesAnimRef.current !== null) return;
     const seq = ++notesAnimSeqRef.current;
     if (notesWingFlushRef.current) {
       await notesWingFlushRef.current();
@@ -1282,42 +1266,49 @@ export function FloatingApp() {
     if (seq !== notesAnimSeqRef.current) return;
 
     const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    if (reducedMotion && !reversingOpen) {
-      try {
-        const updated = await setFloatingNotesOpen(false);
-        setFlState(updated);
-      } catch (err) {
-        showToast(`收起便签侧栏失败：${String(err)}`, true);
-      }
-      return;
-    }
-
     try {
-      if (!reversingOpen) {
-        // Phase 1: Switch both panes to animation tint, then turn off native Acrylic while keeping 704px HWND.
-        setNotesAnimState("prep-close");
-        await waitFrames(2);
+      if (reducedMotion) {
+        setNotesAnimState("closing");
+        const snapped = await animateFloatingNotesWing("snap", false);
         if (seq !== notesAnimSeqRef.current) return;
-        await animateFloatingNotesWing("prep", false);
+        setFlState(snapped);
+        await waitViewportAndPaint(false, () => !notesWingElRef.current);
         if (seq !== notesAnimSeqRef.current) return;
+        const finalState = await animateFloatingNotesWing("finish", false);
+        if (seq !== notesAnimSeqRef.current) return;
+        setFlState(finalState);
+        setNotesAnimState(null);
+        return;
       }
 
-      // Phase 2: Pure GPU slide-in behind main pane, exposing the real desktop pixel-by-pixel.
+      // Phase 1: Snapshot stationary right pane into non-cloaked bridge (Windows right-anchor)
+      // while keeping native Acrylic/vibrancy and the left notes wing live.
       setNotesAnimState("closing");
-      await waitWingTransition(notesWingElRef.current, 270);
-      if (seq !== notesAnimSeqRef.current) return;
-      await waitFrames(1);
+      const prepped = await animateFloatingNotesWing("prep", false);
       if (seq !== notesAnimSeqRef.current) return;
 
-      // Phase 3: Bridge left-anchored x-shift, shrink HWND 704 -> 364, unmount wing, wait 364px paint.
-      const shrunk = await animateFloatingNotesWing("shrink", false);
+      // Phase 2: Hide underlying main pane behind active Windows bridge before x moves right.
+      if (prepped.notesBridged) {
+        setNotesAnimState("glide-close-bridged");
+        await waitDomAndPaint(undefined, 1);
+      } else {
+        setNotesAnimState("glide-close");
+      }
+      if (seq !== notesAnimSeqRef.current) return;
+
+      // Phase 3: Run 60fps native retract glide 704 -> 364.
+      const shrunk = await animateFloatingNotesWing("slide", false);
       if (seq !== notesAnimSeqRef.current) return;
       setFlState(shrunk);
-      setNotesAnimState("close-settle");
-      await waitViewportAndPaint(false);
-      if (seq !== notesAnimSeqRef.current) return;
 
-      // Phase 4: Uncloak 364px HWND, release freeze bridge, restore native Acrylic.
+      // Phase 4: Restore main pane behind bridge (Windows right-anchor / macOS bridged resize)
+      // and wait 2 painted 364px frames before removing the bridge.
+      if (prepped.notesBridged || isMacOS()) {
+        setNotesAnimState("glide-settle");
+        await waitViewportAndPaint(false, () => !notesWingElRef.current);
+        if (seq !== notesAnimSeqRef.current) return;
+      }
+
       const finalState = await animateFloatingNotesWing("finish", false);
       if (seq !== notesAnimSeqRef.current) return;
       setFlState(finalState);
@@ -1334,21 +1325,7 @@ export function FloatingApp() {
   const handleToggleNotesWing = useCallback(async () => {
     setPopoverOpen(false);
     setCtxMenu(null);
-    const curAnim = notesAnimRef.current;
-    if (
-      curAnim === "prep-open" ||
-      curAnim === "open-start" ||
-      curAnim === "prep-close" ||
-      curAnim === "close-settle"
-    ) {
-      return;
-    }
-    if (curAnim === "opening") {
-      await handleCloseNotesWing();
-      return;
-    }
-    if (curAnim === "closing") {
-      await handleOpenNotesWing();
+    if (notesAnimRef.current !== null) {
       return;
     }
     if (flState.notesOpen) {
@@ -3452,9 +3429,10 @@ export function FloatingApp() {
   const canHostNotesWing = !isWideBoardView;
   const showNotesWing = canHostNotesWing && flState.notesOpen && !flState.dockCollapsed;
   const notesTriggerActive =
-    notesAnim === "prep-open" ||
-    notesAnim === "open-start" ||
     notesAnim === "opening" ||
+    notesAnim === "glide-open" ||
+    notesAnim === "glide-open-bridged" ||
+    (notesAnim === "glide-settle" && flState.notesOpen) ||
     (notesAnim === null && flState.notesOpen);
   const notesWingElement = showNotesWing ? (
     <div className={`dw-fl-notes-slot is-side-${flState.notesSide}`}>
@@ -3565,18 +3543,18 @@ export function FloatingApp() {
                     onClick={() => void handleToggleNotesWing()}
                   >
                     <svg
-                      width="14"
-                      height="14"
+                      width="15"
+                      height="15"
                       viewBox="0 0 24 24"
                       fill="none"
                       stroke="currentColor"
-                      strokeWidth="1.8"
+                      strokeWidth="1.75"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                       aria-hidden="true"
                     >
-                      <path d="M5 3h14a2 2 0 0 1 2 2v9l-7 7H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z" />
-                      <path d="M14 21v-5a2 2 0 0 1 2-2h5M8 8h8M8 12h4" />
+                      <path d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" />
+                      <path d="M14 3v5h5M8.5 13h7M8.5 16.5h4.5" />
                     </svg>
                   </button>
                 )}

@@ -121,6 +121,7 @@ export interface FloatingState {
   dockCollapsed: boolean;
   notesOpen: boolean;
   notesSide: FloatingNotesSide;
+  notesBridged?: boolean;
   shortcut: string;
   launchOnStart: boolean;
 }

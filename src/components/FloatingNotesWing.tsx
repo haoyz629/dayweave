@@ -99,7 +99,7 @@ const ICONS = {
   quote: "M10 8H6a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h2v2a2 2 0 0 1-2 2M20 8h-4a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h2v2a2 2 0 0 1-2 2",
   bold: "M7 5h6a3.5 3.5 0 0 1 0 7H7V5Zm0 7h7a3.5 3.5 0 0 1 0 7H7v-7Z",
   code: "m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14",
-  note: "M6 3.5h8l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 19V5A1.5 1.5 0 0 1 6.5 3.5Zm8 0V8h4M8.5 12h7M8.5 15.5h4.5",
+  note: "M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM14 3v5h5M8.5 13h7M8.5 16.5h4.5",
 } as const;
 
 function WingIcon({ name, size = 14 }: { name: keyof typeof ICONS; size?: number }) {

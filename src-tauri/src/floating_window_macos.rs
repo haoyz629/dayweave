@@ -41,9 +41,10 @@ use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewWindow};
 use crate::AppState;
 
 use super::{
-    DesktopGeometry, clamp_probe_to_monitor, dock_debug_log, handle_display_power_off, normalize_docked_edge,
-    normalize_resolved_theme, schedule_display_recovery, trigger_quick_capture, ParsedShortcut,
-    FLOATING_LABEL, KEY_DOCKED_EDGE, KEY_EDGE_SNAP,
+    DesktopGeometry, clamp_probe_to_monitor, compute_notes_mask_layer_rect, dock_debug_log,
+    handle_display_power_off, normalize_docked_edge, normalize_resolved_theme,
+    schedule_display_recovery, trigger_quick_capture, ParsedShortcut, FLOATING_LABEL,
+    KEY_DOCKED_EDGE, KEY_EDGE_SNAP,
 };
 
 // =========================================================================
@@ -270,6 +271,7 @@ static HOOKS_INSTALLED: AtomicBool = AtomicBool::new(false);
 static OBSERVER_TOKENS: Mutex<Vec<SendObserverToken>> = Mutex::new(Vec::new());
 static NOTES_BRIDGE_WINDOW: Mutex<Option<SendBridgeWindow>> = Mutex::new(None);
 static NOTES_BRIDGE_SEQ: AtomicU64 = AtomicU64::new(0);
+static LAST_BACKDROP_DARK: AtomicBool = AtomicBool::new(false);
 static DESKTOP_LAYER_ACTIVE: AtomicBool = AtomicBool::new(false);
 static TEMP_FRONT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LAYER_APPLY_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -902,6 +904,7 @@ unsafe fn apply_native_backdrop_on_main(
     let Some(ns_win) = ns_window_ref(win) else {
         return;
     };
+    LAST_BACKDROP_DARK.store(is_dark, Ordering::SeqCst);
     ns_win.setOpaque(false);
     ns_win.setBackgroundColor(Some(&NSColor::clearColor()));
     ns_win.setAcceptsMouseMovedEvents(true);
@@ -987,10 +990,6 @@ pub fn apply_native_backdrop_sync(win: &WebviewWindow, _opacity: u8, theme: &str
     });
 }
 
-pub fn set_window_cloaked_sync(win: &WebviewWindow, cloaked: bool) -> bool {
-    set_window_cloaked_if(win, cloaked, || true)
-}
-
 fn notes_bridge_snapshot_rect_in_view(
     win_top_left_pt: (f64, f64),
     view_size_pt: (f64, f64),
@@ -1033,7 +1032,6 @@ unsafe fn destroy_notes_bridge_on_main(_mtm: MainThreadMarker) {
     let old = NOTES_BRIDGE_WINDOW.lock().ok().and_then(|mut g| g.take());
     if let Some(SendBridgeWindow(bridge)) = old {
         bridge.orderOut(None);
-        CATransaction::flush();
     }
 }
 
@@ -1045,12 +1043,17 @@ fn notify_bridge_ready(slot: &Mutex<Option<mpsc::SyncSender<bool>>>, ok: bool) {
     }
 }
 
-pub fn show_notes_freeze_bridge_sync(
+/// Snapshot the stationary schedule pane, mount a borderless bridge `NSWindow` with matching
+/// `NSVisualEffectView` vibrancy + shadow underneath the snapshot, and atomically order it above
+/// (optionally cloaking `win` with `alphaValue = 0.0`) inside a single disabled-action `CATransaction`
+/// so macOS never shows a blur drop, double-blur frame, or blank gap during left-shift resizes.
+pub fn place_notes_freeze_bridge_sync(
     win: &WebviewWindow,
     x: i32,
     y: i32,
     w: i32,
     h: i32,
+    cloak_floating: bool,
 ) -> bool {
     if w <= 0 || h <= 0 {
         return false;
@@ -1078,6 +1081,7 @@ pub fn show_notes_freeze_bridge_sync(
             }
             unsafe {
                 destroy_notes_bridge_on_main(mtm);
+                CATransaction::flush();
                 let Some(ns_win) = ns_window_ref(&win_clone) else {
                     notify_bridge_ready(&tx_main, false);
                     return;
@@ -1119,11 +1123,15 @@ pub fn show_notes_freeze_bridge_sync(
                 let floating_collection = ns_win.collectionBehavior();
                 let floating_scale = ns_win.backingScaleFactor().max(1.0);
                 let floating_win_num = ns_win.windowNumber();
+                let is_dark = LAST_BACKDROP_DARK.load(Ordering::SeqCst);
+                let (corner_radius, docked_edge) =
+                    read_floating_backdrop_mask_spec(win_clone.app_handle());
                 let bridge_rect = NSRect::new(
                     NSPoint::new(f64::from(x), primary_h - (f64::from(y) + f64::from(h))),
                     NSSize::new(f64::from(w), f64::from(h)),
                 );
 
+                let win_cb = win_clone.clone();
                 let tx_cb = Arc::clone(&tx_main);
                 let block: RcBlock<dyn Fn(*mut AnyObject, *mut AnyObject)> =
                     RcBlock::new(move |img_ptr: *mut AnyObject, _err_ptr: *mut AnyObject| {
@@ -1136,6 +1144,10 @@ pub fn show_notes_freeze_bridge_sync(
                             return;
                         };
                         unsafe {
+                            let Some(ns_win_now) = ns_window_ref(&win_cb) else {
+                                notify_bridge_ready(&tx_cb, false);
+                                return;
+                            };
                             let bridge = NSWindow::initWithContentRect_styleMask_backing_defer(
                                 NSWindow::alloc(mtm),
                                 bridge_rect,
@@ -1146,34 +1158,81 @@ pub fn show_notes_freeze_bridge_sync(
                             bridge.setReleasedWhenClosed(false);
                             bridge.setOpaque(false);
                             bridge.setBackgroundColor(Some(&NSColor::clearColor()));
-                            bridge.setHasShadow(false);
+                            bridge.setHasShadow(true);
                             bridge.setIgnoresMouseEvents(true);
                             bridge.setAnimationBehavior(NSWindowAnimationBehavior::None);
                             bridge.setLevel(floating_level);
                             bridge.setCollectionBehavior(floating_collection);
+                            let appearance_name = if is_dark {
+                                NSAppearanceNameDarkAqua
+                            } else {
+                                NSAppearanceNameAqua
+                            };
+                            if let Some(appearance) = NSAppearance::appearanceNamed(appearance_name) {
+                                bridge.setAppearance(Some(&appearance));
+                            }
 
                             let Some(cv) = bridge.contentView() else {
                                 notify_bridge_ready(&tx_cb, false);
                                 return;
                             };
-                            cv.setWantsLayer(true);
-                            let Some(layer) = cv.layer() else {
+                            let bounds = cv.bounds();
+                            let vev = NSVisualEffectView::initWithFrame(
+                                NSVisualEffectView::alloc(mtm),
+                                bounds,
+                            );
+                            vev.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+                            vev.setState(NSVisualEffectState::Active);
+                            vev.setMaterial(floating_backdrop_material(is_dark));
+                            vev.setAlphaValue(1.0);
+                            let mask = create_vibrancy_mask_image(corner_radius, &docked_edge);
+                            vev.setMaskImage(mask.as_deref());
+                            cv.addSubview_positioned_relativeTo(
+                                &vev,
+                                NSWindowOrderingMode::Below,
+                                None,
+                            );
+
+                            let img_view = NSView::initWithFrame(NSView::alloc(mtm), bounds);
+                            let vev_ref: &NSView = &vev;
+                            let img_ref: &NSView = &img_view;
+                            cv.addSubview_positioned_relativeTo(
+                                img_ref,
+                                NSWindowOrderingMode::Above,
+                                Some(vev_ref),
+                            );
+                            img_view.setWantsLayer(true);
+                            let Some(layer) = img_view.layer() else {
                                 notify_bridge_ready(&tx_cb, false);
                                 return;
                             };
                             layer.setContentsScale(floating_scale);
                             layer.setContents(Some(&*img_ptr));
 
+                            CATransaction::begin();
+                            CATransaction::setDisableActions(true);
                             destroy_notes_bridge_on_main(mtm);
                             bridge.orderWindow_relativeTo(
                                 NSWindowOrderingMode::Above,
                                 floating_win_num,
                             );
+                            bridge.invalidateShadow();
+                            if cloak_floating {
+                                ns_win_now.setAlphaValue(0.0);
+                            }
+                            CATransaction::commit();
                             CATransaction::flush();
                             if let Ok(mut guard) = NOTES_BRIDGE_WINDOW.lock() {
                                 *guard = Some(SendBridgeWindow(bridge));
                             } else {
+                                CATransaction::begin();
+                                CATransaction::setDisableActions(true);
+                                if cloak_floating {
+                                    ns_win_now.setAlphaValue(1.0);
+                                }
                                 bridge.orderOut(None);
+                                CATransaction::commit();
+                                CATransaction::flush();
                                 notify_bridge_ready(&tx_cb, false);
                                 return;
                             }
@@ -1207,30 +1266,110 @@ pub fn show_notes_freeze_bridge_sync(
     }
 }
 
-pub fn hide_notes_freeze_bridge_sync(win: &WebviewWindow) {
+/// Atomically resize (optional) and clip both `NSVisualEffectView` (live behind-window vibrancy)
+/// and `contentView.layer.mask` (rounded `CALayer`) inside one disabled-action `CATransaction`
+/// so macOS glides the notes wing smoothly without resizing `WKWebView` or toggling vibrancy.
+pub fn apply_notes_wing_clip_sync(
+    win: &WebviewWindow,
+    clip_local: Option<(f64, f64, f64, f64)>,
+    resize_rect: Option<(i32, i32, i32, i32)>,
+    restore_shadow: bool,
+) {
+    remember_app_handle(win.app_handle());
+    let (corner_radius, docked_edge) = read_floating_backdrop_mask_spec(win.app_handle());
+    let win_clone = win.clone();
+    let _ = run_win_on_main_sync(win, 250, move |_mtm, _w| unsafe {
+        let Some(ns_win) = ns_window_ref(&win_clone) else {
+            return;
+        };
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        if let Some((x, y, w, h)) = resize_rect {
+            set_ns_window_rect_pt(ns_win, x, y, w, h);
+        }
+        if let Some(content_view) = ns_win.contentView() {
+            let bounds = content_view.bounds();
+            let view_flipped = content_view.isFlipped();
+            let vibrancy_id = NSString::from_str(VIBRANCY_VIEW_ID);
+            match clip_local {
+                Some(vis_tl) => {
+                    content_view.setWantsLayer(true);
+                    let subviews = content_view.subviews();
+                    for i in 0..subviews.count() {
+                        let sub = subviews.objectAtIndex(i);
+                        if sub.identifier().as_deref() == Some(&*vibrancy_id) {
+                            sub.setFrame(top_left_to_ns_rect(
+                                vis_tl,
+                                bounds.size.height,
+                                view_flipped,
+                            ));
+                        }
+                    }
+                    if let Some(root_layer) = content_view.layer() {
+                        root_layer.setMasksToBounds(true);
+                        let layer_flipped = root_layer.isGeometryFlipped();
+                        let (ml, mt, mr, mb) =
+                            compute_notes_mask_layer_rect(vis_tl, corner_radius, &docked_edge);
+                        let mask_w = (mr - ml).max(0.0);
+                        let mask_h = (mb - mt).max(0.0);
+                        let mask_y = if layer_flipped {
+                            mt
+                        } else {
+                            bounds.size.height - mb
+                        };
+                        let mask = CALayer::new();
+                        mask.setFrame(CGRect::new(
+                            CGPoint::new(ml, mask_y),
+                            CGSize::new(mask_w, mask_h),
+                        ));
+                        let black = NSColor::blackColor();
+                        mask.setBackgroundColor(Some(&black.CGColor()));
+                        if corner_radius > 0.0 {
+                            let _: () = msg_send![&*mask, setCornerRadius: corner_radius];
+                        }
+                        root_layer.setMask(Some(&mask));
+                    }
+                    ns_win.setHasShadow(false);
+                }
+                None => {
+                    reset_slide_visuals(ns_win);
+                    if restore_shadow {
+                        ns_win.setHasShadow(true);
+                        ns_win.invalidateShadow();
+                    }
+                }
+            }
+        }
+        CATransaction::commit();
+        CATransaction::flush();
+    });
+}
+
+/// Atomically uncloak `win` and order out any active freeze bridge inside the same
+/// disabled-action `CATransaction` so macOS WindowServer swaps them on one vsync frame.
+pub fn reveal_window_and_hide_notes_bridge_sync(win: &WebviewWindow, was_cloaked: bool) {
     NOTES_BRIDGE_SEQ.fetch_add(1, Ordering::SeqCst);
     let has_bridge = NOTES_BRIDGE_WINDOW
         .lock()
         .ok()
         .is_some_and(|g| g.is_some());
-    if !has_bridge {
+    if !was_cloaked && !has_bridge {
         return;
     }
-    let _ = run_win_on_main_sync(win, 250, |mtm, _w| unsafe {
+    let win_clone = win.clone();
+    let _ = run_win_on_main_sync(win, 250, move |mtm, _w| unsafe {
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        if was_cloaked {
+            if let Some(ns_win) = ns_window_ref(&win_clone) {
+                ns_win.setAlphaValue(1.0);
+                ns_win.invalidateShadow();
+            }
+        }
         destroy_notes_bridge_on_main(mtm);
-    });
-}
-
-pub fn flush_compositor_sync() {
-    if MainThreadMarker::new().is_some() {
+        CATransaction::commit();
         CATransaction::flush();
-        return;
-    }
-    if let Some(app) = current_app_handle() {
-        let _ = run_on_main_sync(&app, 120, |_mtm| {
-            CATransaction::flush();
-        });
-    }
+    });
 }
 
 pub fn set_window_cloaked_if<F>(win: &WebviewWindow, cloaked: bool, should_apply: F) -> bool

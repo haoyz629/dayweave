@@ -1,6 +1,6 @@
 [package]
 name = "dayweave"
-version = "0.2.22"
+version = "0.3.0"
 description = "今序 · Dayweave — 本地优先任务排程与番茄专注"
 authors = ["今序开发者"]
 license = "MIT"

@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Logo } from "../logo";
 import { isDesktopRuntime } from "../tauri";
 import type { AppModule, CalendarView } from "../types/dayweave";
+import { isMacOS } from "../utils/platform";
 import { tip } from "./TooltipHost";
 
 interface TitleBarProps {
@@ -28,7 +29,9 @@ export function TitleBar({
   onError,
   pomodoroWidget,
 }: TitleBarProps) {
+  const mac = isMacOS();
   const [maximized, setMaximized] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
 
   useEffect(() => {
     if (!isDesktopRuntime()) return;
@@ -36,8 +39,14 @@ export function TitleBar({
     let disposed = false;
     let unlisten: (() => void) | undefined;
     const refresh = async () => {
-      const value = await appWindow.isMaximized();
-      if (!disposed) setMaximized(value);
+      const [maxVal, fsVal] = await Promise.all([
+        appWindow.isMaximized().catch(() => false),
+        mac ? appWindow.isFullscreen().catch(() => false) : Promise.resolve(false),
+      ]);
+      if (!disposed) {
+        setMaximized(maxVal);
+        setFullscreen(fsVal);
+      }
     };
     void refresh().catch(() => {});
     void appWindow
@@ -53,7 +62,7 @@ export function TitleBar({
       disposed = true;
       unlisten?.();
     };
-  }, []);
+  }, [mac]);
 
   async function runWindowAction(action: "minimize" | "toggleMaximize" | "close" | "startDragging") {
     if (!isDesktopRuntime()) return;
@@ -70,7 +79,7 @@ export function TitleBar({
 
   return (
     <header
-      className="dw-titlebar"
+      className={`dw-titlebar${mac ? " is-mac" : ""}${fullscreen ? " is-fullscreen" : ""}`}
       aria-label="应用标题栏"
       onMouseDown={(e) => {
         if (
@@ -153,45 +162,47 @@ export function TitleBar({
           </div>
         )}
 
-        <div className="dw-win-controls" role="group" aria-label="窗口控制">
-          <button
-            type="button"
-            className="dw-win-btn"
-            aria-label="最小化"
-            onClick={() => void runWindowAction("minimize")}
-            {...tip("最小化", { side: "bottom" })}
-          >
-            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-              <path d="M0.5 5h9" stroke="currentColor" strokeWidth="1.2" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="dw-win-btn"
-            aria-label={maximized ? "还原窗口" : "最大化"}
-            onClick={() => void runWindowAction("toggleMaximize")}
-            {...tip(maximized ? "还原窗口" : "最大化", { side: "bottom" })}
-          >
-            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-              {maximized ? (
-                <path d="M2.5 0.5h7v7M0.5 2.5h7v7h-7z" stroke="currentColor" strokeWidth="1.1" />
-              ) : (
-                <rect x="0.8" y="0.8" width="8.4" height="8.4" stroke="currentColor" strokeWidth="1.1" />
-              )}
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="dw-win-btn is-close"
-            aria-label="关闭窗口"
-            onClick={() => void runWindowAction("close")}
-            {...tip("关闭窗口", { side: "bottom" })}
-          >
-            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-              <path d="m1 1 8 8m0-8-8 8" stroke="currentColor" strokeWidth="1.2" />
-            </svg>
-          </button>
-        </div>
+        {!mac && (
+          <div className="dw-win-controls" role="group" aria-label="窗口控制">
+            <button
+              type="button"
+              className="dw-win-btn"
+              aria-label="最小化"
+              onClick={() => void runWindowAction("minimize")}
+              {...tip("最小化", { side: "bottom" })}
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                <path d="M0.5 5h9" stroke="currentColor" strokeWidth="1.2" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="dw-win-btn"
+              aria-label={maximized ? "还原窗口" : "最大化"}
+              onClick={() => void runWindowAction("toggleMaximize")}
+              {...tip(maximized ? "还原窗口" : "最大化", { side: "bottom" })}
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                {maximized ? (
+                  <path d="M2.5 0.5h7v7M0.5 2.5h7v7h-7z" stroke="currentColor" strokeWidth="1.1" />
+                ) : (
+                  <rect x="0.8" y="0.8" width="8.4" height="8.4" stroke="currentColor" strokeWidth="1.1" />
+                )}
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="dw-win-btn is-close"
+              aria-label="关闭窗口"
+              onClick={() => void runWindowAction("close")}
+              {...tip("关闭窗口", { side: "bottom" })}
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                <path d="m1 1 8 8m0-8-8 8" stroke="currentColor" strokeWidth="1.2" />
+              </svg>
+            </button>
+          </div>
+        )}
       </div>
     </header>
   );

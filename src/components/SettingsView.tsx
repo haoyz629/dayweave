@@ -17,7 +17,11 @@ import { useHolidayCalendar } from "../holiday-calendar-sync";
 import { Logo } from "../logo";
 import {
   getAutostartEnabled,
+  getNotificationStatus,
+  onNotificationPermissionChanged,
+  openNotificationSettings,
   openProjectHomepage,
+  requestNotificationPermission,
   resetFloatingPosition,
   sendTestNotification,
   setAutostartEnabled,
@@ -27,6 +31,7 @@ import {
   setFloatingTheme,
   setFloatingView,
   setFloatingVisible,
+  type SystemNotificationStatus,
 } from "../tauri";
 import { getTagColorLabel, TAG_COLOR_CSS } from "../types/dayweave";
 import { buildTagGroups, getTopLevelTags } from "../utils/tags";
@@ -63,6 +68,7 @@ import { FloatingShortcutSetting } from "./FloatingShortcutSetting";
 import { NewTaskShortcutSetting } from "./NewTaskShortcutSetting";
 import { ThemeModeIcon } from "./ThemeModeIcon";
 import { THEME_STYLE_DESCRIPTIONS, THEME_STYLE_LABELS, THEME_STYLE_ORDER } from "../utils/theme";
+import { formatShortcutDisplay, getOsDisplayName, isMacOS } from "../utils/platform";
 import { tip } from "./TooltipHost";
 
 interface SettingsNavItem {
@@ -287,6 +293,8 @@ export function SettingsView({
   pomodoroState,
   onRunPomodoro,
 }: SettingsViewProps) {
+  const mac = isMacOS();
+  const osName = getOsDisplayName(mac);
   const holidaySnapshot = useHolidayCalendar();
   const scrollBodyRef = useRef<HTMLDivElement>(null);
   const navListRef = useRef<HTMLDivElement>(null);
@@ -306,6 +314,48 @@ export function SettingsView({
   collapsedGroupsRef.current = collapsedGroups;
 
   const [mcpStatus, setMcpStatus] = useState<McpStatus | null>(null);
+  const [notificationStatus, setNotificationStatus] = useState<SystemNotificationStatus | null>(null);
+  const [requestingNotificationAuth, setRequestingNotificationAuth] = useState(false);
+  const [sendingTestNotification, setSendingTestNotification] = useState(false);
+
+  const refreshNotificationStatus = useCallback(async () => {
+    if (!mac) return;
+    try {
+      const next = await getNotificationStatus();
+      setNotificationStatus(next);
+    } catch {
+      // ignore transient query errors
+    }
+  }, [mac]);
+
+  useEffect(() => {
+    if (!mac) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void refreshNotificationStatus();
+    void onNotificationPermissionChanged(() => {
+      if (active) void refreshNotificationStatus();
+    }).then((fn) => {
+      if (!active) fn();
+      else unlisten = fn;
+    });
+    const onWindowFocus = () => {
+      void refreshNotificationStatus();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void refreshNotificationStatus();
+      }
+    };
+    window.addEventListener("focus", onWindowFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      active = false;
+      unlisten?.();
+      window.removeEventListener("focus", onWindowFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [mac, refreshNotificationStatus]);
 
   const [indicator, setIndicator] = useState<{
     top: number;
@@ -727,7 +777,9 @@ export function SettingsView({
         { label: "默认耗时", value: durationLabel },
         {
           label: "新建快捷键",
-          value: settings.newTaskShortcut || "未启用",
+          value: settings.newTaskShortcut
+            ? formatShortcutDisplay(settings.newTaskShortcut, mac, { localPrimary: true })
+            : "未启用",
           mono: Boolean(settings.newTaskShortcut),
           tone: settings.newTaskShortcut ? undefined : "muted",
         },
@@ -740,7 +792,10 @@ export function SettingsView({
         },
         {
           label: "快捷呼出",
-          value: floatingState.visible && floatingState.shortcut ? floatingState.shortcut : "未启用",
+          value:
+            floatingState.visible && floatingState.shortcut
+              ? formatShortcutDisplay(floatingState.shortcut, mac)
+              : "未启用",
           mono: Boolean(floatingState.visible && floatingState.shortcut),
           tone: floatingState.visible && floatingState.shortcut ? undefined : "muted",
         },
@@ -768,6 +823,32 @@ export function SettingsView({
       ],
       notifications: [
         { label: "桌面通知", value: settings.reminderEnabled ? "已开启" : "已关闭", tone: settings.reminderEnabled ? undefined : "muted" },
+        ...(mac && notificationStatus && notificationStatus.authorization !== "unbundled"
+          ? [
+              {
+                label: "系统权限",
+                value:
+                  notificationStatus.authorization === "denied"
+                    ? "未开启"
+                    : notificationStatus.authorization === "notDetermined"
+                      ? "待授权"
+                      : notificationStatus.authorization === "provisional"
+                        ? "仅静默通知"
+                        : !notificationStatus.canDisplayAlert
+                          ? "未开启横幅"
+                          : notificationStatus.alertStyle === "alert"
+                            ? "已允许 · 提醒"
+                            : "已允许 · 横幅",
+                tone: (
+                  notificationStatus.authorization === "denied"
+                    ? "error"
+                    : notificationStatus.canDisplayAlert
+                      ? "success"
+                      : "muted"
+                ) as "success" | "error" | "muted",
+              },
+            ]
+          : []),
         {
           label: "提前提醒",
           value: settings.reminderEnabled ? `提前 ${settings.taskLeadMinutes} 分钟` : "已暂停",
@@ -776,7 +857,7 @@ export function SettingsView({
       ],
       system: [
         { label: "开机启动", value: autostart ? "已开启" : "未开启", tone: autostart ? undefined : "muted" },
-        { label: "关闭窗口", value: settings.closeToTray ? "最小化到托盘" : "直接退出" },
+        { label: "关闭窗口", value: settings.closeToTray ? (mac ? "隐藏到后台" : "最小化到托盘") : "直接退出" },
       ],
       mcp: [
         {
@@ -818,7 +899,9 @@ export function SettingsView({
     floatingState.visible,
     hasUpdateAttention,
     holidaySnapshot.years,
+    mac,
     mcpStatus,
+    notificationStatus,
     pomodoroState,
     resolvedTheme,
     settings.autoCheckAppUpdates,
@@ -913,14 +996,59 @@ export function SettingsView({
     }
   }
 
+  async function handleRequestNotificationPermission() {
+    if (requestingNotificationAuth) return;
+    setRequestingNotificationAuth(true);
+    try {
+      const next = await requestNotificationPermission();
+      setNotificationStatus(next);
+      if (next.authorization === "authorized" && next.canDisplayAlert) {
+        onNotify("macOS 系统通知权限已开启");
+      } else if (next.authorization === "denied") {
+        onNotify(`macOS 系统已关闭「${next.appName}」的通知权限，请点击「打开系统通知设置」开启`, true);
+      } else if (next.authorization === "notDetermined") {
+        onNotify("已向 macOS 发起授权，请在屏幕右上角提示中点击「选项 → 允许」");
+      } else if (next.authorization === "authorized" && !next.canDisplayAlert) {
+        onNotify(`系统已允许通知，但「${next.appName}」的提醒样式为「无」，请在系统通知设置中改为横幅或提醒`, true);
+      }
+    } catch (error) {
+      onNotify(`请求系统通知权限失败：${String(error)}`, true);
+    } finally {
+      setRequestingNotificationAuth(false);
+    }
+  }
+
+  async function handleOpenNotificationSettings() {
+    try {
+      await openNotificationSettings();
+    } catch (error) {
+      onNotify(`无法打开系统通知设置：${String(error)}`, true);
+    }
+  }
+
   async function handleTestNotification() {
+    if (sendingTestNotification) return;
+    setSendingTestNotification(true);
     try {
       await sendTestNotification();
       onNotify("测试通知已发送");
     } catch (error) {
-      onNotify(`发送测试通知失败：${String(error)}`, true);
+      const message = String(error).replace(/^Error:\s*/i, "");
+      onNotify(message.includes("通知") ? message : `发送测试通知失败：${message}`, true);
+    } finally {
+      setSendingTestNotification(false);
+      if (mac) {
+        void refreshNotificationStatus();
+      }
     }
   }
+
+  const notificationNeedsAttention =
+    mac &&
+    settings.reminderEnabled &&
+    notificationStatus !== null &&
+    notificationStatus.authorization !== "unbundled" &&
+    !notificationStatus.canDisplayAlert;
 
   const mcpDotTone: "running" | "error" | null = !mcpStatus || !mcpStatus.enabled
     ? null
@@ -1019,6 +1147,12 @@ export function SettingsView({
                                   {tags.length}
                                 </span>
                               )}
+                              {item.id === "notifications" && notificationNeedsAttention && (
+                                <span
+                                  className="dw-settings-nav-meta-dot is-error"
+                                  aria-label="macOS 通知权限未就绪"
+                                />
+                              )}
                               {item.id === "mcp" && mcpDotTone && (
                                 <span
                                   className={`dw-settings-nav-meta-dot is-${mcpDotTone}`}
@@ -1110,7 +1244,7 @@ export function SettingsView({
                       <div className="dw-settings-row-title">主应用外观</div>
                       <div className="dw-settings-row-sub">
                         {settings.themeMode === "system"
-                          ? `跟随 Windows 系统浅色与暗色外观（当前：${resolvedTheme === "dark" ? "暗色" : "浅色"}）`
+                          ? `跟随 ${osName} 系统浅色与暗色外观（当前：${resolvedTheme === "dark" ? "暗色" : "浅色"}）`
                           : settings.themeMode === "dark"
                             ? `固定使用「${THEME_STYLE_LABELS[settings.themeStyle]}」暗色外观，夜间排程舒适护眼`
                             : `固定使用「${THEME_STYLE_LABELS[settings.themeStyle]}」浅色外观`}
@@ -1945,7 +2079,9 @@ export function SettingsView({
                       <div className="dw-settings-row">
                         <div>
                           <div className="dw-settings-row-title">浮窗视图形态</div>
-                          <div className="dw-settings-row-sub">也可在浮窗顶部或系统托盘菜单随时切换</div>
+                          <div className="dw-settings-row-sub">
+                            {mac ? "也可在浮窗顶部或菜单栏图标随时切换" : "也可在浮窗顶部或系统托盘菜单随时切换"}
+                          </div>
                         </div>
                         <FluentSelect<FloatingView>
                           ariaLabel="浮窗视图形态"
@@ -2027,7 +2163,11 @@ export function SettingsView({
                       <div className="dw-settings-row">
                         <div>
                           <div className="dw-settings-row-title">显示层级</div>
-                          <div className="dw-settings-row-sub">置顶悬浮压在窗口上方；贴靠桌面留在壁纸层且 Win+D 保留</div>
+                          <div className="dw-settings-row-sub">
+                            {mac
+                              ? "置顶悬浮跨桌面置顶显示；贴靠桌面常驻壁纸层且不随窗口切换上浮"
+                              : "置顶悬浮压在窗口上方；贴靠桌面留在壁纸层且 Win+D 保留"}
+                          </div>
                         </div>
                         <div className="dw-theme-seg is-cols-2" role="group" aria-label="显示层级">
                           <span
@@ -2070,7 +2210,9 @@ export function SettingsView({
                         <div>
                           <div className="dw-settings-row-title">边缘吸附与自动收起</div>
                           <div className="dw-settings-row-sub">
-                            拖至工作区外边缘（左 / 右 / 顶 / 底）四边自动吸附，自动避让系统任务栏及第三方顶栏/Dock（自动隐藏任务栏边缘除外）；置顶悬浮与贴靠桌面均支持自动收起为紧凑边缘标签，收起动画严格裁剪在工作区内，仅悬停或点击标签时平滑展开
+                            {mac
+                              ? "拖至工作区外边缘（左 / 右 / 顶 / 底）四边自动吸附，自动避让顶部菜单栏与程序坞（自动隐藏程序坞边缘除外）；置顶悬浮与贴靠桌面均支持自动收起为紧凑边缘标签，收起动画严格裁剪在工作区内，仅悬停或点击标签时平滑展开"
+                              : "拖至工作区外边缘（左 / 右 / 顶 / 底）四边自动吸附，自动避让系统任务栏及第三方顶栏/Dock（自动隐藏任务栏边缘除外）；置顶悬浮与贴靠桌面均支持自动收起为紧凑边缘标签，收起动画严格裁剪在工作区内，仅悬停或点击标签时平滑展开"}
                           </div>
                         </div>
                         <button
@@ -2150,7 +2292,9 @@ export function SettingsView({
                     <div>
                       <div className="dw-settings-row-title">任务桌面通知</div>
                       <div className="dw-settings-row-sub">
-                        关闭后不再弹出任务开始前、结束前及稍后提醒的 Windows 通知
+                        {mac
+                          ? "关闭后不再弹出任务开始前、结束前及稍后提醒的 macOS 通知"
+                          : "关闭后不再弹出任务开始前、结束前及稍后提醒的 Windows 通知"}
                       </div>
                     </div>
                     <button
@@ -2165,12 +2309,90 @@ export function SettingsView({
                     </button>
                   </div>
 
+                  {mac && notificationStatus && (
+                    <div className="dw-settings-row dw-notif-permission-row">
+                      <div className="dw-notif-permission-meta">
+                        <div className="dw-notif-permission-head">
+                          <div className="dw-settings-row-title">macOS 系统通知权限</div>
+                          <span
+                            className={`dw-notif-status-pill is-${
+                              notificationStatus.authorization === "unbundled"
+                                ? "muted"
+                                : notificationStatus.authorization === "denied"
+                                  ? "error"
+                                  : notificationStatus.canDisplayAlert
+                                    ? "ok"
+                                    : "warn"
+                            }`}
+                          >
+                            <span className="dw-mcp-status-dot" aria-hidden="true" />
+                            {notificationStatus.authorization === "unbundled"
+                              ? "开发模式"
+                              : notificationStatus.authorization === "denied"
+                                ? "未开启"
+                                : notificationStatus.authorization === "notDetermined"
+                                  ? "待授权"
+                                  : notificationStatus.authorization === "provisional"
+                                    ? "仅静默通知"
+                                    : !notificationStatus.canDisplayAlert
+                                      ? "未开启横幅"
+                                      : notificationStatus.alertStyle === "alert"
+                                        ? "已允许 · 提醒"
+                                        : "已允许 · 横幅"}
+                          </span>
+                        </div>
+                        <div className="dw-settings-row-sub">
+                          {notificationStatus.authorization === "unbundled"
+                            ? "当前以未打包二进制运行，无法注册原生 macOS 通知中心权限；请使用打包后的 Dayweave.app 验证通知。"
+                            : notificationStatus.authorization === "denied"
+                              ? `macOS 系统已关闭「${notificationStatus.appName}」的通知权限，任务提醒与测试通知都会被拦截。请打开系统设置并开启「允许通知」（回到应用后自动更新状态）。`
+                              : notificationStatus.authorization === "notDetermined"
+                                ? `尚未完成授权。点击「请求授权」后请在屏幕右上角提示中点「选项 → 允许」；若直接点击弹窗正文打开了系统设置，请手动开启「${notificationStatus.appName}」的「允许通知」。`
+                                : notificationStatus.authorization === "provisional"
+                                  ? `「${notificationStatus.appName}」当前仅静默送达通知中心，不会在桌面弹出横幅。请前往系统设置开启「允许通知」并选择横幅或提醒。`
+                                  : !notificationStatus.canDisplayAlert
+                                    ? `系统已允许通知，但「${notificationStatus.appName}」的提醒样式设为「无」，桌面不会弹出横幅。请在系统通知设置中改为「横幅」或「提醒」。`
+                                    : !notificationStatus.soundEnabled
+                                      ? `系统横幅已就绪，但「${notificationStatus.appName}」的通知提示音当前已关闭，可在系统通知设置中开启声音。`
+                                      : "系统通知已就绪；如希望提醒持续停留在桌面直到处理，可在系统通知设置中将样式改为「提醒」。"}
+                        </div>
+                      </div>
+                      <div className="dw-notif-permission-actions">
+                        {(notificationStatus.authorization === "notDetermined" ||
+                          notificationStatus.authorization === "provisional") && (
+                          <button
+                            type="button"
+                            className="dw-btn-primary"
+                            disabled={requestingNotificationAuth}
+                            onClick={() => void handleRequestNotificationPermission()}
+                          >
+                            {requestingNotificationAuth ? "请求中…" : "请求授权"}
+                          </button>
+                        )}
+                        {notificationStatus.canOpenSettings && notificationStatus.authorization !== "unbundled" && (
+                          <button
+                            type="button"
+                            className={
+                              notificationStatus.authorization === "denied" ||
+                              (notificationStatus.authorization === "authorized" && !notificationStatus.canDisplayAlert)
+                                ? "dw-btn-primary"
+                                : "dw-btn-ghost"
+                            }
+                            onClick={() => void handleOpenNotificationSettings()}
+                          >
+                            {notificationStatus.canDisplayAlert ? "系统通知设置" : "打开系统通知设置"}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="dw-settings-row" style={settings.reminderEnabled ? undefined : { opacity: 0.56 }}>
                     <div>
                       <div className="dw-settings-row-title">日程提前提醒</div>
                       <div className="dw-settings-row-sub">
                         {settings.reminderEnabled
-                          ? "已安排时间的普通任务、子任务和重复事项，都会在开始前和结束前触发 Windows 通知"
+                          ? `已安排时间的普通任务、子任务和重复事项，都会在开始前和结束前触发 ${osName} 通知`
                           : "已关闭任务桌面通知，重新开启后将恢复此提前时长"}
                       </div>
                     </div>
@@ -2195,10 +2417,10 @@ export function SettingsView({
                       <button
                         type="button"
                         className="dw-btn-ghost"
-                        disabled={!settings.reminderEnabled}
+                        disabled={!settings.reminderEnabled || sendingTestNotification}
                         onClick={() => void handleTestNotification()}
                       >
-                        测试通知
+                        {sendingTestNotification ? "发送中…" : "测试通知"}
                       </button>
                     </div>
                   </div>
@@ -2221,7 +2443,7 @@ export function SettingsView({
                   <div className="dw-settings-row">
                     <div>
                       <div className="dw-settings-row-title">开机启动</div>
-                      <div className="dw-settings-row-sub">登录 Windows 后自动在后台运行</div>
+                      <div className="dw-settings-row-sub">登录 {osName} 后自动在后台运行</div>
                     </div>
                     <button
                       type="button"
@@ -2236,8 +2458,14 @@ export function SettingsView({
 
                   <div className="dw-settings-row">
                     <div>
-                      <div className="dw-settings-row-title">关闭窗口时最小化到托盘</div>
-                      <div className="dw-settings-row-sub">点击右上角关闭后驻留系统托盘以保持定时提醒</div>
+                      <div className="dw-settings-row-title">
+                        {mac ? "关闭窗口时隐藏到后台" : "关闭窗口时最小化到托盘"}
+                      </div>
+                      <div className="dw-settings-row-sub">
+                        {mac
+                          ? "点击左上角关闭后驻留菜单栏与程序坞以保持定时提醒"
+                          : "点击右上角关闭后驻留系统托盘以保持定时提醒"}
+                      </div>
                     </div>
                     <button
                       type="button"

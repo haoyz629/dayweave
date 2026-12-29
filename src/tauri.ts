@@ -525,6 +525,15 @@ function resolveDevOccurrence(record: DevOccurrenceRecord): RecurringOccurrence 
 
 export type ReminderTarget = { date: string; blockId: string; taskId: string };
 export type ReminderAction = { target: ReminderTarget; action: "open" | "completed" };
+export type SystemNotificationStatus = {
+  authorization: "authorized" | "denied" | "notDetermined" | "provisional" | "unbundled";
+  alertStyle: "alert" | "banner" | "none" | "unknown";
+  alertEnabled: boolean;
+  soundEnabled: boolean;
+  canDisplayAlert: boolean;
+  appName: string;
+  canOpenSettings: boolean;
+};
 
 export function setAppWindowTitle(title: string): Promise<void> {
   document.title = title;
@@ -535,6 +544,11 @@ export function setAppWindowTitle(title: string): Promise<void> {
 export function onReminderActivated(handler: (event: ReminderAction) => void): Promise<() => void> {
   if (!isDesktopRuntime()) return Promise.resolve(() => {});
   return listen<ReminderAction>("reminder-activated", (event) => handler(event.payload));
+}
+
+export function onNotificationPermissionChanged(handler: () => void): Promise<() => void> {
+  if (!isDesktopRuntime()) return Promise.resolve(() => {});
+  return listen<void>("notification-permission-changed", () => handler());
 }
 
 export async function getWorkspaceSnapshot(): Promise<WorkspaceSnapshot> {
@@ -1596,6 +1610,32 @@ export async function setAutostartEnabled(enabled: boolean): Promise<boolean> {
   return enabled;
 }
 
+export async function getNotificationStatus(): Promise<SystemNotificationStatus> {
+  if (isDesktopRuntime()) {
+    return invokeDesktop<SystemNotificationStatus>("get_notification_status");
+  }
+  return {
+    authorization: "authorized",
+    alertStyle: "banner",
+    alertEnabled: true,
+    soundEnabled: true,
+    canDisplayAlert: true,
+    appName: "Dayweave",
+    canOpenSettings: false,
+  };
+}
+
+export async function requestNotificationPermission(): Promise<SystemNotificationStatus> {
+  if (isDesktopRuntime()) {
+    return invokeDesktop<SystemNotificationStatus>("request_notification_permission");
+  }
+  return getNotificationStatus();
+}
+
+export async function openNotificationSettings(): Promise<void> {
+  if (isDesktopRuntime()) return invokeDesktop<void>("open_notification_settings");
+}
+
 export async function sendTestNotification(): Promise<void> {
   if (isDesktopRuntime()) return invokeDesktop<void>("send_test_notification");
 }
@@ -1802,6 +1842,8 @@ export const endPomodoroMiniResize = () => invokeDesktop<PomodoroWindowState>("e
 export const resetPomodoroMiniSize = () => invokeDesktop<PomodoroWindowState>("reset_pomodoro_mini_size");
 export const onPomodoroWindowState = (handler: (state: PomodoroWindowState) => void) =>
   listen<PomodoroWindowState>("pomodoro-window-state-updated", ({ payload }) => handler(payload));
+export const onPomodoroNativeHover = (handler: (hovered: boolean) => void) =>
+  listen<boolean>("pomodoro-native-hover", ({ payload }) => handler(Boolean(payload)));
 
 export async function setFloatingCapsuleQuickOpen(open: boolean, menu = false): Promise<void> {
   if (isDesktopRuntime()) return invokeDesktop<void>("set_floating_capsule_quick_open", { open, menu });
@@ -2026,6 +2068,13 @@ export interface MainFocusRequestPayload {
 export async function onMainFocusRequest(handler: (payload: MainFocusRequestPayload) => void): Promise<() => void> {
   if (isDesktopRuntime()) {
     return listen<MainFocusRequestPayload>("main-focus-request", (ev) => handler(ev.payload));
+  }
+  return () => {};
+}
+
+export async function onOpenSettings(handler: () => void): Promise<() => void> {
+  if (isDesktopRuntime()) {
+    return listen("open-settings", () => handler());
   }
   return () => {};
 }

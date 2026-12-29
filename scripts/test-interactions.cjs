@@ -8,9 +8,18 @@ const mode = process.argv[2] || 'core';
 assert.ok(['core', 'calendar', 'trash', 'consistency', 'subtasks', 'updates', 'navigation', 'overdue', 'backup'].includes(mode), `Unknown suite: ${mode}`);
 fs.mkdirSync(dir, {recursive:true});
 const profile = fs.mkdtempSync(path.join(dir, `profile-${mode}-`));
-const browser = process.env.DAYWEAVE_TEST_CHROME || [process.env.ProgramFiles, process.env['ProgramFiles(x86)']]
-  .filter(Boolean).flatMap(root => ['Google/Chrome/Application/chrome.exe', 'Microsoft/Edge/Application/msedge.exe']
-    .map(exe => path.join(root, exe))).find(exe => fs.existsSync(exe));
+const browserCandidates =
+  process.platform === 'darwin'
+    ? [
+        '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+        '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+        '/Applications/Chromium.app/Contents/MacOS/Chromium',
+      ]
+    : [process.env.ProgramFiles, process.env['ProgramFiles(x86)']]
+        .filter(Boolean)
+        .flatMap(root => ['Google/Chrome/Application/chrome.exe', 'Microsoft/Edge/Application/msedge.exe']
+          .map(exe => path.join(root, exe)));
+const browser = process.env.DAYWEAVE_TEST_CHROME || browserCandidates.find(exe => fs.existsSync(exe));
 assert.ok(browser && fs.existsSync(browser), 'Install Chrome/Edge or set DAYWEAVE_TEST_CHROME to its executable.');
 const {pathToFileURL} = require('node:url');
 function fixture(mode) {

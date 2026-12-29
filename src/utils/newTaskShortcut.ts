@@ -52,6 +52,15 @@ export const RESERVED_SHORTCUT_CHORDS = new Set([
   "Alt+Tab",
 ]);
 
+export const MACOS_RESERVED_SHORTCUT_CHORDS = new Set([
+  "Win+Q",
+  "Win+H",
+  "Win+M",
+  "Win+W",
+  "Win+Tab",
+  "Shift+Win+Q",
+]);
+
 export function normalizeShortcutMainKey(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -158,9 +167,10 @@ export function resolveShortcutMainKey(event: {
   return "";
 }
 
-export function isReservedShortcutChord(raw: string): boolean {
+export function isReservedShortcutChord(raw: string, mac = false): boolean {
   const canonical = canonicalizeShortcut(raw, { allowWin: true, requireCtrlOrAlt: false });
-  return Boolean(canonical && RESERVED_SHORTCUT_CHORDS.has(canonical));
+  if (!canonical) return false;
+  return RESERVED_SHORTCUT_CHORDS.has(canonical) || (mac && MACOS_RESERVED_SHORTCUT_CHORDS.has(canonical));
 }
 
 export function shortcutsEqual(a: string, b: string): boolean {

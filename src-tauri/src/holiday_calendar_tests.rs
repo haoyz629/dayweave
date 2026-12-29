@@ -168,7 +168,7 @@ fn cached_current_file_404_still_applies_explicit_next_notice_dates() {
 
 #[test]
 fn synthetic_download_reopen_offline_and_per_instance_isolation() {
-    let root=std::env::var_os("PI_SCRATCH_DIR").or_else(||std::env::var_os("TEMP")).unwrap();
+    let root=std::env::var_os("PI_SCRATCH_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
     let directory=tempfile::tempdir_in(root).unwrap(); let path=directory.path().join("holiday-test.sqlite");
     let mut db=Connection::open(&path).unwrap(); db.execute_batch(MIGRATION).unwrap();
     let mut state=CalendarState::load(&db).unwrap();

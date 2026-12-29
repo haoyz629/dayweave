@@ -51,6 +51,10 @@ pub const MINI_MAX_HEIGHT: f64 = 136.0; // 112 + 24
 const SIDEBAR_AVOID_GAP_LOGICAL: f64 = 12.0;
 const DODGE_ANIM_DURATION_MS: u64 = 170;
 const DODGE_ANIM_FRAME_MS: u64 = 12;
+#[cfg(target_os = "macos")]
+const HOVER_WATCH_TICK_MS: u64 = 50;
+#[cfg(target_os = "macos")]
+const HOVER_IDLE_TICK_MS: u64 = 240;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -197,6 +201,10 @@ pub struct PomodoroWindowRuntime {
     anchor_pos: Mutex<Option<(i32, i32)>>,
     dodging: AtomicBool,
     anim_gen: AtomicU64,
+    #[cfg(target_os = "macos")]
+    hover_watcher_started: AtomicBool,
+    #[cfg(target_os = "macos")]
+    hover_sync_gen: AtomicU64,
 }
 
 impl PomodoroWindowRuntime {
@@ -216,6 +224,10 @@ impl PomodoroWindowRuntime {
             anchor_pos: Mutex::new(None),
             dodging: AtomicBool::new(false),
             anim_gen: AtomicU64::new(0),
+            #[cfg(target_os = "macos")]
+            hover_watcher_started: AtomicBool::new(false),
+            #[cfg(target_os = "macos")]
+            hover_sync_gen: AtomicU64::new(0),
         }
     }
 }
@@ -670,6 +682,9 @@ fn animate_window_to(app: &AppHandle, win: &WebviewWindow, target_x: i32, target
             let x = (start_x + dx * eased).round() as i32;
             let y = (start_y + dy * eased).round() as i32;
             if let Some(w) = app_clone.get_webview_window(POMODORO_LABEL) {
+                #[cfg(target_os = "macos")]
+                floating_window::win_move_direct(&w, x, y);
+                #[cfg(not(target_os = "macos"))]
                 let _ = w.set_position(PhysicalPosition::new(x, y));
             } else {
                 return;
@@ -677,6 +692,159 @@ fn animate_window_to(app: &AppHandle, win: &WebviewWindow, target_x: i32, target
             if step < steps {
                 std::thread::sleep(Duration::from_millis(DODGE_ANIM_FRAME_MS));
             }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(rt) = app_clone.try_state::<PomodoroWindowRuntime>() {
+            rt.hover_sync_gen.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+}
+
+/// Pure geometry: determine whether the global physical cursor `(cx, cy)` lies within the
+/// docked Pomodoro window's hover-expand / stay-open hit region, excluding drag-grip strips
+/// on collapsed running tabs so grabbing the grip never triggers hover expansion.
+#[cfg(any(target_os = "macos", test))]
+pub fn cursor_in_pomodoro_hover_zone(
+    edge: DockEdge,
+    collapsed: bool,
+    slim_fin: bool,
+    win_rect: (i32, i32, i32, i32),
+    scale: f64,
+    cx: i32,
+    cy: i32,
+) -> bool {
+    let (l, t, r, b) = win_rect;
+    let s = scale.max(0.5);
+    if !collapsed {
+        let pad = (8.0 * s).round() as i32;
+        return cx >= l - pad && cx < r + pad && cy >= t - pad && cy < b + pad;
+    }
+    let edge_pad = (4.0 * s).round() as i32;
+    if slim_fin {
+        return cx >= l - edge_pad && cx < r + edge_pad && cy >= t - edge_pad && cy < b + edge_pad;
+    }
+    let outer_pad = (8.0 * s).round() as i32;
+    match edge {
+        DockEdge::Right => {
+            // 130x76 logical: 12px left pad + 18px left drag grip -> expand body starts at +30pt.
+            let x_min = l + (30.0 * s).round() as i32;
+            cx >= x_min && cx < r + edge_pad && cy >= t + outer_pad && cy < b - outer_pad
+        }
+        DockEdge::Left => {
+            // 130x76 logical: expand body 0..100pt, drag grip 100..118pt, 12px right pad.
+            let x_max = l + (100.0 * s).round() as i32;
+            cx >= l - edge_pad && cx < x_max && cy >= t + outer_pad && cy < b - outer_pad
+        }
+        DockEdge::Top => {
+            // 238x48 logical: 12px left/right/bottom pad, drag grip on rightmost 20pt before pad.
+            let x_min = l + outer_pad;
+            let x_max = r - (32.0 * s).round() as i32;
+            let y_max = b - outer_pad;
+            cx >= x_min && cx < x_max && cy >= t - edge_pad && cy < y_max
+        }
+        DockEdge::Bottom => {
+            let x_min = l + outer_pad;
+            let x_max = r - (32.0 * s).round() as i32;
+            let y_min = t + outer_pad;
+            cx >= x_min && cx < x_max && cy >= y_min && cy < b + edge_pad
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn ensure_hover_watcher(app: &AppHandle) {
+    let Some(rt) = app.try_state::<PomodoroWindowRuntime>() else {
+        return;
+    };
+    if rt.hover_watcher_started.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        let mut last_hovered: Option<bool> = None;
+        let mut last_sync_gen: u64 = 0;
+
+        loop {
+            let Some(rt) = app_clone.try_state::<PomodoroWindowRuntime>() else {
+                break;
+            };
+            let Some(dock) = current_dock(&app_clone) else {
+                if last_hovered == Some(true) {
+                    let _ = app_clone.emit_to(POMODORO_LABEL, "pomodoro-native-hover", false);
+                }
+                last_hovered = None;
+                std::thread::sleep(Duration::from_millis(HOVER_IDLE_TICK_MS));
+                continue;
+            };
+            let Some(win) = app_clone.get_webview_window(POMODORO_LABEL) else {
+                last_hovered = None;
+                std::thread::sleep(Duration::from_millis(HOVER_IDLE_TICK_MS));
+                continue;
+            };
+            if !win.is_visible().unwrap_or(false) || rt.drag_active.load(Ordering::Relaxed) {
+                last_hovered = None;
+                std::thread::sleep(Duration::from_millis(HOVER_IDLE_TICK_MS));
+                continue;
+            }
+
+            let sync_gen = rt.hover_sync_gen.load(Ordering::Relaxed);
+            let force_emit = sync_gen != last_sync_gen;
+            if force_emit {
+                last_sync_gen = sync_gen;
+            }
+
+            if let (Some((cx, cy)), Ok(pos), Ok(size)) = (
+                floating_window::win_get_cursor_pos(),
+                win.outer_position(),
+                win.outer_size(),
+            ) {
+                let win_rect = (
+                    pos.x,
+                    pos.y,
+                    pos.x + size.width as i32,
+                    pos.y + size.height as i32,
+                );
+                let scale = win.scale_factor().unwrap_or(1.0);
+                let collapsed = dock_collapsed(&app_clone);
+                let slim_fin = is_dock_slim_active(&app_clone);
+                let mut hovered = cursor_in_pomodoro_hover_zone(
+                    dock.edge,
+                    collapsed,
+                    slim_fin,
+                    win_rect,
+                    scale,
+                    cx,
+                    cy,
+                );
+                if collapsed && hovered {
+                    if floating_window::win_is_primary_mouse_button_down() {
+                        hovered = false;
+                    } else {
+                        let (always_on_top, _) = read_prefs(&app_clone);
+                        let floating_behind_pomo =
+                            always_on_top && floating_window::is_floating_layer_desktop(&app_clone);
+                        if !floating_behind_pomo {
+                            if let Some((sl, st, sr, sb)) =
+                                floating_window::active_sidebar_rect(&app_clone)
+                            {
+                                if cx >= sl && cx < sr && cy >= st && cy < sb {
+                                    hovered = false;
+                                }
+                            }
+                        }
+                    }
+                }
+                if last_hovered != Some(hovered) || force_emit {
+                    last_hovered = Some(hovered);
+                    let _ = app_clone.emit_to(POMODORO_LABEL, "pomodoro-native-hover", hovered);
+                }
+            }
+
+            std::thread::sleep(Duration::from_millis(HOVER_WATCH_TICK_MS));
+        }
+
+        if let Some(rt) = app_clone.try_state::<PomodoroWindowRuntime>() {
+            rt.hover_watcher_started.store(false, Ordering::SeqCst);
         }
     });
 }
@@ -725,6 +893,7 @@ fn ensure_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     .always_on_top(always_on_top)
     .visible(false)
     .focused(false)
+    .accept_first_mouse(true)
     .initialization_script(concat!(
         "window.__DAYWEAVE_POMODORO_WINDOW__ = true;\n",
         "window.addEventListener('contextmenu', function (e) { e.preventDefault(); }, true);"
@@ -733,6 +902,9 @@ fn ensure_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     .map_err(|e| format!("创建独立番茄浮窗失败：{e}"))?;
 
     let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+    floating_window::configure_pomodoro_window(&window, always_on_top);
+    #[cfg(target_os = "macos")]
+    ensure_hover_watcher(app);
 
     if let Some(dock) = dock {
         let (px, py) = dock.probe_point();
@@ -1213,6 +1385,7 @@ pub fn reset_mini_size(app: &AppHandle) -> Result<PomodoroWindowStateDto, String
 pub fn apply_settings(app: &AppHandle, always_on_top: bool, _avoid_sidebar: bool) {
     if let Some(win) = app.get_webview_window(POMODORO_LABEL) {
         let _ = win.set_always_on_top(always_on_top);
+        floating_window::configure_pomodoro_window(&win, always_on_top);
     }
     sync_sidebar_avoidance_internal(app, true);
     emit_state(app);
@@ -1278,6 +1451,16 @@ fn set_dock_collapsed(app: &AppHandle, collapsed: bool) -> Result<PomodoroWindow
         && rt.dock_collapsed.swap(collapsed, Ordering::SeqCst) != collapsed
     {
         sync_sidebar_avoidance_internal(app, false);
+        #[cfg(target_os = "macos")]
+        {
+            if !collapsed {
+                if let Some(win) = app.get_webview_window(POMODORO_LABEL) {
+                    let (always_on_top, _) = read_prefs(app);
+                    floating_window::win_raise_no_activate(&win, always_on_top);
+                }
+            }
+            rt.hover_sync_gen.fetch_add(1, Ordering::SeqCst);
+        }
         emit_state(app);
     }
     Ok(read_state(app))
@@ -1391,6 +1574,10 @@ fn sync_sidebar_avoidance_internal(app: &AppHandle, animate: bool) {
                 floating_window::win_force_repaint(&win);
             }
         }
+    }
+    #[cfg(target_os = "macos")]
+    if prev_dodging != dodging || dock_released || moved || resized {
+        rt.hover_sync_gen.fetch_add(1, Ordering::SeqCst);
     }
     if prev_dodging != dodging || dock_released {
         emit_state(app);
@@ -2079,5 +2266,28 @@ mod tests {
             dock_edge_at(600, 1032 - eval_h - 10, eval_w, eval_h, target_work, 1.0, None, all),
             Some(DockEdge::Bottom)
         );
+    }
+
+    #[test]
+    fn cursor_in_pomodoro_hover_zone_matches_fin_tab_and_excludes_drag_grips() {
+        // Collapsed slim fin on right edge (10x84 @ 2x -> 20x168)
+        let fin = (2860, 400, 2880, 568);
+        assert!(cursor_in_pomodoro_hover_zone(DockEdge::Right, true, true, fin, 2.0, 2875, 480));
+        assert!(!cursor_in_pomodoro_hover_zone(DockEdge::Right, true, true, fin, 2.0, 2840, 480));
+
+        // Collapsed running tab on right edge (130x76 @ 1x): left drag grip [0..30) excluded, body [30..130] included
+        let right_tab = (1790, 200, 1920, 276);
+        assert!(!cursor_in_pomodoro_hover_zone(DockEdge::Right, true, false, right_tab, 1.0, 1810, 238));
+        assert!(cursor_in_pomodoro_hover_zone(DockEdge::Right, true, false, right_tab, 1.0, 1850, 238));
+
+        // Collapsed running bar on top edge (238x48 @ 1x): right drag grip excluded, left expand body included
+        let top_bar = (800, 25, 1038, 73);
+        assert!(cursor_in_pomodoro_hover_zone(DockEdge::Top, true, false, top_bar, 1.0, 900, 40));
+        assert!(!cursor_in_pomodoro_hover_zone(DockEdge::Top, true, false, top_bar, 1.0, 1020, 40));
+
+        // Expanded docked card keeps hover active with an 8pt safety pad
+        let expanded = (1564, 200, 1920, 512);
+        assert!(cursor_in_pomodoro_hover_zone(DockEdge::Right, false, false, expanded, 1.0, 1560, 350));
+        assert!(!cursor_in_pomodoro_hover_zone(DockEdge::Right, false, false, expanded, 1.0, 1540, 350));
     }
 }

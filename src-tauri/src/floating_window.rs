@@ -189,7 +189,7 @@ pub enum WakeCursorGuard {
 }
 
 pub struct FloatingRuntime {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     hotkey_manager: Mutex<Option<win_impl::HotkeyController>>,
     window_create_lock: Mutex<()>,
     capsule_quick_open: AtomicBool,
@@ -223,7 +223,7 @@ pub struct FloatingRuntime {
 impl FloatingRuntime {
     pub fn new() -> Self {
         Self {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             hotkey_manager: Mutex::new(None),
             window_create_lock: Mutex::new(()),
             capsule_quick_open: AtomicBool::new(false),
@@ -2638,7 +2638,32 @@ fn monitor_for_window_dock(
         let size = win.outer_size().ok()?;
         Some((pos.x, pos.y, pos.x + size.width as i32, pos.y + size.height as i32))
     })?;
+    #[cfg(any(windows, target_os = "macos"))]
     let monitors = enum_monitors();
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let monitors: Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> = win
+        .available_monitors()
+        .ok()
+        .filter(|list| !list.is_empty())
+        .map(|list| {
+            list.into_iter()
+                .map(|m| {
+                    let p = m.position();
+                    let s = m.size();
+                    let w = m.work_area();
+                    (
+                        (p.x, p.y, p.x + s.width as i32, p.y + s.height as i32),
+                        (
+                            w.position.x,
+                            w.position.y,
+                            w.position.x + w.size.width as i32,
+                            w.position.y + w.size.height as i32,
+                        ),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_else(enum_monitors);
     if let Some(mon) = select_outer_dock_monitor(docked_edge, rect, &monitors) {
         return Some(mon);
     }
@@ -2744,6 +2769,13 @@ fn sync_floating_native_backdrop_sync(app: &AppHandle, win: &WebviewWindow, coll
     let state = read_state(app);
     let effective_theme = effective_floating_theme(app, &state.theme);
     apply_native_backdrop_sync(win, state.opacity, effective_theme, collapsed);
+}
+
+#[cfg(target_os = "macos")]
+pub fn sync_native_backdrop_if_open(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+        sync_floating_native_backdrop(app, &win);
+    }
 }
 
 fn refresh_floating_window_surface(app: &AppHandle, win: &WebviewWindow) {
@@ -3029,7 +3061,7 @@ fn recover_floating_surface_and_dock(app: &AppHandle, reason: &'static str) {
     crate::pomodoro_window::sync_work_area_change(app);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn handle_display_power_off(app: &AppHandle, source: &'static str) {
     let Some(rt) = app.try_state::<FloatingRuntime>() else {
         return;
@@ -3039,7 +3071,7 @@ fn handle_display_power_off(app: &AppHandle, source: &'static str) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn schedule_display_recovery(app: &AppHandle, reason: &'static str, require_prior_off: bool) -> bool {
     let Some(rt) = app.try_state::<FloatingRuntime>() else {
         return false;
@@ -3287,9 +3319,10 @@ fn animate_dock_transition(
     let start_h = (start_b - start_y).max(1);
     let edge_static = normalize_docked_edge(edge);
     let edge_owned = edge_static.to_string();
-    // Only clip the slide animation when a taskbar / third-party bar / Dock occupies the edge;
-    // ordinary outer screen edges never touch SetWindowRgn.
-    let clip_enabled = edge_has_work_inset(&edge_owned, mon_rect, work_rect);
+    // Only clip the slide animation when a taskbar / third-party bar / Dock occupies the edge
+    // (or on macOS top dock where AppKit constrains windows below the top screen/menu bar).
+    let clip_enabled = edge_has_work_inset(&edge_owned, mon_rect, work_rect)
+        || (cfg!(target_os = "macos") && edge_owned == "top");
     let size_changes = (start_w - target_w).abs() > 1 || (start_h - target_h).abs() > 1;
     if !size_changes {
         let reverse_clip = clip_enabled.then_some(SlideClip {
@@ -3341,8 +3374,10 @@ fn animate_dock_transition(
         return;
     }
 
-    let clip_to_work =
-        should_clip_dock_animation(&edge_owned, mon_rect, work_rect, &clip_taskbar_rects());
+    // Windows uses DWM Cloak + GPU CSS slide on inset edges to eliminate WebView2 resize flash;
+    // macOS uses its native CoreAnimation CALayer clamped-slide path (`use_rgn_clip`).
+    let clip_to_work = cfg!(windows)
+        && should_clip_dock_animation(&edge_owned, mon_rect, work_rect, &clip_taskbar_rects());
     let use_rgn_clip = clip_enabled && !clip_to_work;
     let my_gen = if use_rgn_clip {
         cancel_dock_animation_keep_clip(app)
@@ -3908,13 +3943,13 @@ fn dock_watch_tick(
 }
 
 fn ensure_dock_watcher(app: &AppHandle) {
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let _ = app;
         return;
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let Some(runtime) = app.try_state::<FloatingRuntime>() else {
             return;
@@ -3994,6 +4029,7 @@ pub fn ensure_floating_window(app: &AppHandle) -> Result<WebviewWindow, String> 
     .always_on_top(state.layer != "desktop")
     .visible(false)
     .focused(false)
+    .accept_first_mouse(true)
     .initialization_script(concat!(
         "window.__DAYWEAVE_FLOATING_WINDOW__ = true;\n",
         "window.addEventListener('contextmenu', function (e) { e.preventDefault(); }, true);"
@@ -4066,9 +4102,11 @@ pub fn should_show_floating_on_startup(launch_on_start: bool) -> bool {
 }
 
 pub fn initialize_on_startup(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    win_impl::refresh_screens(app);
     let state = read_state(app);
     // Register configured global shortcut (best effort on startup)
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let _ = register_global_shortcut(app, &state.shortcut);
     ensure_dock_watcher(app);
 
@@ -4080,7 +4118,7 @@ pub fn initialize_on_startup(app: &AppHandle) {
             set_dock_grace(app, 1800);
             let _ = win.show();
             apply_layer_to_window(&win, &state.layer);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if state.layer == "top" {
                 let app_clone = app.clone();
                 std::thread::spawn(move || {
@@ -4286,6 +4324,10 @@ pub fn set_edge_snap(app: &AppHandle, enabled: bool) -> Result<FloatingStateDto,
         } else if let Some(rt) = app.try_state::<FloatingRuntime>() {
             cancel_dock_animation(app);
             rt.dock_collapsed.store(false, Ordering::SeqCst);
+            #[cfg(target_os = "macos")]
+            if let Some(win) = app.get_webview_window(FLOATING_LABEL) {
+                sync_floating_native_backdrop(app, &win);
+            }
         }
         clear_remembered_expanded_rect(app);
     } else {
@@ -4597,13 +4639,17 @@ pub fn open_main_with_focus(
 pub fn set_shortcut(app: &AppHandle, shortcut: &str) -> Result<FloatingStateDto, String> {
     let trimmed = shortcut.trim();
     let parsed = parse_optional_shortcut(trimmed)?;
-    if parsed.is_some_and(ParsedShortcut::is_reserved) {
+    if cfg!(windows) && parsed.is_some_and(ParsedShortcut::is_reserved) {
         return Err("F12 是 Windows 为调试保留的按键，请更换组合".into());
     }
+    #[cfg(target_os = "macos")]
+    if parsed.is_some_and(win_impl::is_macos_reserved_shortcut) {
+        return Err("该快捷键为 macOS 系统保留，请更换组合".into());
+    }
     let persist = || write_setting(app, KEY_SHORTCUT, trimmed);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     with_hotkey_controller(app, |controller| controller.bind_and_persist(parsed, persist))?;
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     persist()?;
     let next = read_state(app);
     emit_floating_state(app);
@@ -4611,12 +4657,12 @@ pub fn set_shortcut(app: &AppHandle, shortcut: &str) -> Result<FloatingStateDto,
 }
 
 pub fn check_shortcut(app: &AppHandle, raw: &str) -> Result<&'static str, String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let shortcut = parse_shortcut(raw)?;
         with_hotkey_controller(app, |controller| controller.probe(shortcut))
     }
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let _ = (app, raw);
         Ok("unsupported")
@@ -4836,6 +4882,8 @@ pub fn end_drag(app: &AppHandle) -> Result<(), String> {
                     move_window_direct(&win, clamped.0, clamped.1);
                 }
                 save_window_position(app, clamped.0, clamped.1);
+                #[cfg(target_os = "macos")]
+                sync_floating_native_backdrop(app, &win);
                 emit_floating_state(app);
             }
         }
@@ -5194,9 +5242,9 @@ fn primary_monitor_work_and_scale(win: &WebviewWindow) -> ((i32, i32, i32, i32),
         let size = monitor.size();
         let cx = pos.x + (size.width as i32) / 2;
         let cy = pos.y + (size.height as i32) / 2;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let work = monitor_work_rect(cx, cy);
-        #[cfg(not(windows))]
+        #[cfg(all(not(windows), not(target_os = "macos")))]
         let work = {
             let w = monitor.work_area();
             (
@@ -5371,10 +5419,10 @@ pub fn parse_shortcut(raw: &str) -> Result<ParsedShortcut, String> {
 
     for part in parts {
         match part.to_ascii_lowercase().as_str() {
-            "alt" => alt = true,
+            "alt" | "opt" | "option" => alt = true,
             "ctrl" | "control" => ctrl = true,
             "shift" => shift = true,
-            "win" | "super" | "meta" => win = true,
+            "win" | "super" | "meta" | "cmd" | "command" => win = true,
             other => {
                 if vk.is_some() {
                     return Err(format!("快捷键格式不支持多个主键：{raw}"));
@@ -7704,9 +7752,13 @@ mod win_impl {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+#[path = "floating_window_macos.rs"]
+mod win_impl;
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 mod win_impl {
-    use tauri::WebviewWindow;
+    use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
 
     pub fn read_system_prefers_dark() -> bool {
         false
@@ -7760,8 +7812,10 @@ mod win_impl {
     pub fn is_primary_mouse_button_down() -> bool {
         false
     }
-    pub fn get_window_rect(_win: &WebviewWindow) -> Option<(i32, i32, i32, i32)> {
-        None
+    pub fn get_window_rect(win: &WebviewWindow) -> Option<(i32, i32, i32, i32)> {
+        let pos = win.outer_position().ok()?;
+        let size = win.outer_size().ok()?;
+        Some((pos.x, pos.y, pos.x + size.width as i32, pos.y + size.height as i32))
     }
     pub fn can_snap_outer_edges(
         _mon_rect: (i32, i32, i32, i32),
@@ -7822,10 +7876,16 @@ mod win_impl {
     pub fn enum_monitors_fresh() -> Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
         enum_monitors()
     }
-    pub fn move_window_direct(_win: &WebviewWindow, _x: i32, _y: i32) {}
-    pub fn set_window_rect_direct(_win: &WebviewWindow, _x: i32, _y: i32, _w: i32, _h: i32) {}
-    pub fn set_window_rect_sync(_win: &WebviewWindow, _x: i32, _y: i32, _w: i32, _h: i32) -> bool {
-        false
+    pub fn move_window_direct(win: &WebviewWindow, x: i32, y: i32) {
+        let _ = win.set_position(PhysicalPosition::new(x, y));
+    }
+    pub fn set_window_rect_direct(win: &WebviewWindow, x: i32, y: i32, w: i32, h: i32) {
+        let _ = win.set_position(PhysicalPosition::new(x, y));
+        let _ = win.set_size(PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
+    }
+    pub fn set_window_rect_sync(win: &WebviewWindow, x: i32, y: i32, w: i32, h: i32) -> bool {
+        set_window_rect_direct(win, x, y, w, h);
+        true
     }
     pub fn monitor_rect_and_work(_x: i32, _y: i32) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
         ((0, 0, 1920, 1080), (0, 0, 1920, 1080))
@@ -7994,7 +8054,26 @@ pub fn restore_desktop_layer_on_blur(app: &AppHandle) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "macos")]
+pub(crate) fn is_floating_layer_desktop(app: &AppHandle) -> bool {
+    read_state(app).layer == "desktop"
+}
+
+pub(crate) fn activate_app(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    win_impl::activate_app(app);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+pub(crate) fn configure_pomodoro_window(win: &WebviewWindow, always_on_top: bool) {
+    #[cfg(target_os = "macos")]
+    win_impl::configure_pomodoro_window(win, always_on_top);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (win, always_on_top);
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 fn with_hotkey_controller<T>(
     app: &AppHandle,
     f: impl FnOnce(&win_impl::HotkeyController) -> Result<T, String>,
@@ -8013,7 +8092,7 @@ fn with_hotkey_controller<T>(
     f(controller)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn register_global_shortcut(app: &AppHandle, raw: &str) -> Result<(), String> {
     let parsed = parse_optional_shortcut(raw)?;
     with_hotkey_controller(app, |controller| controller.bind(parsed).map(|_| ()))

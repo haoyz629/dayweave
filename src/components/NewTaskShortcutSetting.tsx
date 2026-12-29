@@ -5,6 +5,7 @@ import {
   LOCAL_SHORTCUT_MODIFIER_ORDER,
   shortcutsEqual,
 } from "../utils/newTaskShortcut";
+import { formatShortcutDisplay, isMacOS } from "../utils/platform";
 import { ShortcutSettingRow } from "./ShortcutSettingRow";
 
 const SHORTCUT_LABEL = "新建任务快捷键";
@@ -20,6 +21,9 @@ export function NewTaskShortcutSetting({
   disabled: boolean;
   onSave: (next: string) => void | Promise<void>;
 }) {
+  const mac = isMacOS();
+  const displayDefault = formatShortcutDisplay(DEFAULT_NEW_TASK_SHORTCUT, mac, { localPrimary: true });
+
   return (
     <ShortcutSettingRow
       title={SHORTCUT_LABEL}
@@ -28,21 +32,32 @@ export function NewTaskShortcutSetting({
       defaultShortcut={DEFAULT_NEW_TASK_SHORTCUT}
       allowedModifiers={LOCAL_SHORTCUT_MODIFIER_ORDER}
       requireCtrlOrAlt
-      disallowedModifierMessage="主窗口快捷键不支持 Win 键，请使用 Ctrl 或 Alt 组合。"
-      invalidMessage="请至少使用 Ctrl 或 Alt（可加 Shift）搭配受支持的主键。"
+      localPrimary
+      disallowedModifierMessage={
+        mac
+          ? "该组合键暂不支持，请使用 ⌘ / ⌃ 或 ⌥（可加 ⇧）搭配主键。"
+          : "主窗口快捷键不支持 Win 键，请使用 Ctrl 或 Alt 组合。"
+      }
+      invalidMessage={
+        mac
+          ? "请至少使用 ⌘ / ⌃ 或 ⌥（可加 ⇧）搭配受支持的主键。"
+          : "请至少使用 Ctrl 或 Alt（可加 Shift）搭配受支持的主键。"
+      }
       availableMessage="可用于主窗口新建任务"
       pickNeedKeyText="请选择一个主键即可免触发检测占用状态。"
-      pickNeedModText="请至少点选 Ctrl 或 Alt（可搭配 Shift）。"
+      pickNeedModText={mac ? "请至少点选 ⌘/⌃ 或 ⌥（可搭配 ⇧）。" : "请至少点选 Ctrl 或 Alt（可搭配 Shift）。"}
       recorderAriaLabel="录入新建任务快捷键"
-      triggerAriaLabelEnabled={(cur) => `${SHORTCUT_LABEL}：${cur}，点击修改`}
+      triggerAriaLabelEnabled={(cur) => `${SHORTCUT_LABEL}：${formatShortcutDisplay(cur, mac, { localPrimary: true })}，点击修改`}
       triggerAriaLabelDisabled={`${SHORTCUT_LABEL}：已关闭，点击录入`}
       triggerTipEditing="收起快捷键录入"
       triggerTipEnabled="点击修改主窗口新建任务快捷键"
       triggerTipDisabled="点击直接录入主窗口新建任务快捷键"
       switchAriaLabel="启用新建任务快捷键"
       switchTipEnabled="关闭新建任务快捷键"
-      switchTipDisabled={(fallback) => `启用新建任务快捷键（${fallback}）`}
-      resetTip={`恢复为默认快捷键 ${DEFAULT_NEW_TASK_SHORTCUT}`}
+      switchTipDisabled={(fallback) =>
+        `启用新建任务快捷键（${formatShortcutDisplay(fallback, mac, { localPrimary: true })}）`
+      }
+      resetTip={`恢复为默认快捷键 ${displayDefault}`}
       disabled={disabled}
       onPrecheck={(candidate) => {
         if (shortcutsEqual(candidate, shortcut)) {

@@ -28,6 +28,7 @@ import {
   toggleQuickDatePrefix,
 } from "../utils/quickCapture";
 import { formatDateShortCn, fmtMinutes } from "../utils/dateUtils";
+import { formatShortcutDisplay, isMacOS } from "../utils/platform";
 
 export interface TopQuickCaptureProps {
   activeModule: AppModule;
@@ -391,7 +392,7 @@ export function TopQuickCapture({
     }
     if (e.key === "Enter") {
       if (wide && !e.ctrlKey && !e.metaKey) return;
-      if (note && e.shiftKey && !e.ctrlKey) {
+      if (note && e.shiftKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         const { selectionStart: a, selectionEnd: b } = e.currentTarget;
         edit(body.slice(0, a) + "\n" + body.slice(b), a + 1);
@@ -498,7 +499,7 @@ export function TopQuickCapture({
                 <span className="hotkeys">
                   Enter 换行
                   <span />
-                  Ctrl + Enter {target ? "追加" : "保存"}
+                  {isMacOS() ? "⌘" : "Ctrl"} + Enter {target ? "追加" : "保存"}
                 </span>
               )}
               {!open && Boolean(note ? draft : task) && <span className="switch-tip">草稿</span>}
@@ -537,7 +538,12 @@ export function TopQuickCapture({
                   type="button"
                   className="plain expand dw-quick-detail-btn"
                   aria-label="详细新建任务"
-                  {...tip("打开详细新建弹窗", { shortcut: newTaskShortcut || undefined, side: "bottom" })}
+                  {...tip("打开详细新建弹窗", {
+                    shortcut: newTaskShortcut
+                      ? formatShortcutDisplay(newTaskShortcut, isMacOS(), { localPrimary: true })
+                      : undefined,
+                    side: "bottom",
+                  })}
                   onClick={detailed}
                 >
                   <CaptureIcon name="expand" />
@@ -557,7 +563,7 @@ export function TopQuickCapture({
                       if (e.key === "Enter") {
                         e.preventDefault();
                         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                        if (e.ctrlKey) void submit();
+                        if (e.ctrlKey || e.metaKey) void submit();
                         else focus(0);
                       }
                     }}

@@ -20,6 +20,7 @@ import {
   listRecurringOccurrencesRange,
   onMainThemeSynced,
   onPomodoroCompleted,
+  onPomodoroNativeHover,
   onPomodoroWindowState,
   onWorkspaceUpdated,
   playPomodoroChime,
@@ -50,6 +51,7 @@ import {
   parseSettingsMap,
   resolveTaskColor,
 } from "../types/dayweave";
+import { isMacOS } from "../utils/platform";
 import type {
   AppSettings,
   FloatingTheme,
@@ -598,13 +600,31 @@ export function PomodoroWindowApp() {
 
     const unlistenWin = onPomodoroWindowState((s) => {
       if (!disposed) {
-        setWinState(s);
+        setWinState((prev) => {
+          if (prev.dodging !== s.dodging || prev.dockedEdge !== s.dockedEdge) {
+            suppressHoverRef.current = false;
+          }
+          return s;
+        });
         if (s.mini || s.dockCollapsed || !s.visible) {
           setView("timer");
           setInlineConfirm(null);
         }
       }
     });
+    const unlistenNativeHover = isMacOS()
+      ? onPomodoroNativeHover((nativeHovered) => {
+          if (disposed || dragActiveRef.current) return;
+          if (nativeHovered) {
+            if (performance.now() < suppressHoverUntilRef.current) return;
+            suppressHoverRef.current = false;
+            setHovered(true);
+          } else {
+            suppressHoverRef.current = false;
+            setHovered(false);
+          }
+        })
+      : null;
     const unlistenTheme = onMainThemeSynced((isDark) => {
       if (!disposed) setLiveMainTheme(isDark ? "dark" : "light");
     });
@@ -631,6 +651,7 @@ export function PomodoroWindowApp() {
       disposed = true;
       window.clearInterval(dayTick);
       void unlistenWin.then((u) => u());
+      void unlistenNativeHover?.then((u) => u());
       void unlistenTheme.then((u) => u());
       void unlistenWorkspace.then((u) => u());
       void unlistenCompleted.then((u) => u());
@@ -773,8 +794,14 @@ export function PomodoroWindowApp() {
   }, [clearHover]);
 
   const dockEvents = {
-    onPointerEnter: () => setHovered(true),
-    onPointerMove: () => setHovered(true),
+    onPointerEnter: () => {
+      suppressHoverRef.current = false;
+      setHovered(true);
+    },
+    onPointerMove: () => {
+      suppressHoverRef.current = false;
+      setHovered(true);
+    },
     onPointerLeave: clearHover,
   };
 
@@ -836,6 +863,7 @@ export function PomodoroWindowApp() {
       });
     };
 
+    const mac = isMacOS();
     const onMove = (ev: PointerEvent) => {
       if (!dragActiveRef.current) return;
       if (Math.hypot(ev.screenX - dragStartRef.current.x, ev.screenY - dragStartRef.current.y) > 3) {
@@ -858,7 +886,7 @@ export function PomodoroWindowApp() {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
-      handle.removeEventListener("lostpointercapture", onUp);
+      if (!mac) handle.removeEventListener("lostpointercapture", onUp);
       window.removeEventListener("blur", onUp);
       try {
         if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
@@ -870,7 +898,7 @@ export function PomodoroWindowApp() {
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
-    handle.addEventListener("lostpointercapture", onUp);
+    if (!mac) handle.addEventListener("lostpointercapture", onUp);
     window.addEventListener("blur", onUp);
   }, []);
 

@@ -614,7 +614,12 @@ fn set_ui_setting(
     key: String,
     value: String,
 ) -> Result<(), String> {
-    with_database_emit(&app, &state, |db| db.set_ui_setting(&key, &value))
+    with_database_emit(&app, &state, |db| db.set_ui_setting(&key, &value))?;
+    #[cfg(target_os = "macos")]
+    if key == "ui.theme_style" {
+        floating_window::sync_native_backdrop_if_open(&app);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -958,6 +963,23 @@ fn persist_autostart_pref(app: &AppHandle, enabled: bool) {
     write_installer_autostart_pref(enabled);
 }
 
+#[cfg(target_os = "macos")]
+fn macos_launch_agent_plist_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(
+        std::path::PathBuf::from(home)
+            .join("Library")
+            .join("LaunchAgents")
+            .join("com.dayweave.desktop.plist"),
+    )
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_launch_agent_needs_repair(plist_content: &str, expected_exe: &std::path::Path) -> bool {
+    let expected = expected_exe.to_string_lossy();
+    !plist_content.contains(expected.as_ref())
+}
+
 fn reconcile_autostart_on_startup(app: &AppHandle) {
     let current_exe = std::env::current_exe().ok();
     if current_exe.as_deref().is_some_and(is_cargo_target_executable) {
@@ -1001,6 +1023,20 @@ fn reconcile_autostart_on_startup(app: &AppHandle) {
             }
         }
     }
+    #[cfg(target_os = "macos")]
+    if reg_enabled == Some(true) {
+        if let (Some(exe), Some(plist_path)) = (
+            current_exe.as_deref().and_then(|p| p.canonicalize().ok()),
+            macos_launch_agent_plist_path(),
+        ) {
+            if let Ok(content) = fs::read_to_string(&plist_path) {
+                if macos_launch_agent_needs_repair(&content, &exe) {
+                    let _ = launch.disable();
+                    let _ = launch.enable();
+                }
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -1016,6 +1052,7 @@ fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> 
         return Err("开发构建目录中的程序不能修改开机自启，请从已安装版本中设置".into());
     }
     if enabled {
+        #[cfg(windows)]
         match read_task_manager_autostart_disabled() {
             Some(false) => {}
             Some(true) => return Err("已在 Windows 系统启动项中禁用，请在「系统设置 → 应用 → 启动」或任务管理器中重新启用".into()),
@@ -1035,14 +1072,32 @@ fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> 
 }
 
 #[tauri::command]
-fn send_test_notification(app: AppHandle) -> Result<(), String> {
-    desktop_notifications::show(
+async fn get_notification_status(
+    app: AppHandle,
+) -> Result<desktop_notifications::SystemNotificationStatus, String> {
+    desktop_notifications::get_status(&app).await
+}
+
+#[tauri::command]
+async fn request_notification_permission(
+    app: AppHandle,
+) -> Result<desktop_notifications::SystemNotificationStatus, String> {
+    desktop_notifications::request_permission(&app).await
+}
+
+#[tauri::command]
+fn open_notification_settings(app: AppHandle) -> Result<(), String> {
+    desktop_notifications::open_settings(&app)
+}
+
+#[tauri::command]
+async fn send_test_notification(app: AppHandle) -> Result<(), String> {
+    desktop_notifications::show_verified(
         &app,
         "提醒已准备好",
         "之后的任务提醒会显示在这里。",
-        None,
-        false,
     )
+    .await
 }
 
 #[tauri::command]
@@ -1062,6 +1117,7 @@ fn show_main_window(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+    floating_window::activate_app(app);
 }
 
 fn toggle_main_window(app: &AppHandle) {
@@ -1076,7 +1132,7 @@ fn toggle_main_window(app: &AppHandle) {
     }
 }
 
-#[cfg(any(test, not(windows)))]
+#[cfg(any(test, all(not(windows), not(target_os = "macos"))))]
 fn app_logo(mode: &str) -> Result<tauri::image::Image<'static>, String> {
     if !matches!(mode, "light" | "dark") {
         return Err("不支持的明暗模式".into());
@@ -1085,8 +1141,14 @@ fn app_logo(mode: &str) -> Result<tauri::image::Image<'static>, String> {
     Ok(tauri::image::Image::new(rgba, 128, 128))
 }
 
+#[cfg(any(test, not(target_os = "macos")))]
 fn tray_logo() -> tauri::image::Image<'static> {
     tauri::image::Image::new(include_bytes!("../icons/tray.rgba"), 32, 32)
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn tray_logo_macos() -> tauri::image::Image<'static> {
+    tauri::image::Image::new(include_bytes!("../icons/tray-macos.rgba"), 44, 44)
 }
 
 #[cfg(windows)]
@@ -1153,7 +1215,7 @@ fn initialize_app_logo(app: AppHandle) -> Result<(), String> {
             apply_windows_window_icons(hwnd);
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let icon = app_logo("light")?;
         if let Some(window) = app.get_webview_window("main") {
@@ -1162,6 +1224,70 @@ fn initialize_app_logo(app: AppHandle) -> Result<(), String> {
                 .map_err(|error| error.to_string())?;
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn setup_macos_app_menu(app: &mut tauri::App) -> tauri::Result<()> {
+    use tauri::menu::Submenu;
+
+    let open_settings = MenuItem::with_id(
+        app,
+        "macos_open_settings",
+        "偏好设置…",
+        true,
+        Some("CmdOrCtrl+,"),
+    )?;
+    let app_submenu = Submenu::with_items(
+        app,
+        "今序 · Dayweave",
+        true,
+        &[
+            &PredefinedMenuItem::about(app, Some("关于今序 · Dayweave"), None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &open_settings,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, Some("隐藏今序"))?,
+            &PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?,
+            &PredefinedMenuItem::show_all(app, Some("全部显示"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::quit(app, Some("退出今序"))?,
+        ],
+    )?;
+
+    let edit_submenu = Submenu::with_items(
+        app,
+        "编辑",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, Some("撤销"))?,
+            &PredefinedMenuItem::redo(app, Some("重做"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, Some("剪切"))?,
+            &PredefinedMenuItem::copy(app, Some("复制"))?,
+            &PredefinedMenuItem::paste(app, Some("粘贴"))?,
+            &PredefinedMenuItem::select_all(app, Some("全选"))?,
+        ],
+    )?;
+
+    let window_submenu = Submenu::with_items(
+        app,
+        "窗口",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, Some("最小化"))?,
+            &PredefinedMenuItem::fullscreen(app, Some("切换全屏"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::close_window(app, Some("关闭窗口"))?,
+        ],
+    )?;
+
+    let menu = Menu::with_items(app, &[&app_submenu, &edit_submenu, &window_submenu])?;
+    app.set_menu(menu)?;
     Ok(())
 }
 
@@ -1257,11 +1383,16 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
         reset: pomo_reset,
         last: Mutex::new(initial),
     });
+    #[cfg(target_os = "macos")]
+    let tray_icon_img = tray_logo_macos();
+    #[cfg(not(target_os = "macos"))]
+    let tray_icon_img = tray_logo();
+
     let builder = TrayIconBuilder::with_id("main-tray")
-        .icon(tray_logo())
+        .icon(tray_icon_img)
         .menu(&menu)
         .tooltip(initial_tooltip)
-        .show_menu_on_left_click(false)
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| match event.id.as_ref() {
             "main_toggle" => toggle_main_window(app),
             "floating_toggle" => {
@@ -1296,17 +1427,20 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
             }
             "quit" => app.exit(0),
             _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let tauri::tray::TrayIconEvent::Click {
-                button: tauri::tray::MouseButton::Left,
-                button_state: tauri::tray::MouseButtonState::Up,
-                ..
-            } = event
-            {
-                show_main_window(tray.app_handle());
-            }
         });
+    #[cfg(target_os = "macos")]
+    let builder = builder.icon_as_template(true);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.on_tray_icon_event(|tray, event| {
+        if let tauri::tray::TrayIconEvent::Click {
+            button: tauri::tray::MouseButton::Left,
+            button_state: tauri::tray::MouseButtonState::Up,
+            ..
+        } = event
+        {
+            show_main_window(tray.app_handle());
+        }
+    });
     builder.build(app)?;
     Ok(())
 }
@@ -1757,11 +1891,16 @@ fn clamp_main_window_after_dpi_change(app: &AppHandle, new_scale: f64) {
 }
 
 pub fn run() {
+    #[cfg(windows)]
+    let autostart_name = legacy::AUTOSTART_NAME;
+    #[cfg(not(windows))]
+    let autostart_name = "com.dayweave.desktop";
+
     let app = tauri::Builder::default()
         .plugin(single_instance_plugin())
         .plugin(
             tauri_plugin_autostart::Builder::new()
-                .app_name(legacy::AUTOSTART_NAME)
+                .app_name(autostart_name)
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
@@ -1785,13 +1924,21 @@ pub fn run() {
             application.manage(pomodoro_window::PomodoroWindowRuntime::new());
             application.manage(app_update::AppUpdateState::default());
             legacy::migrate_local_storage(&application.path().app_local_data_dir()?)?;
-            let main_win = tauri::WebviewWindowBuilder::from_config(
+            let main_builder = tauri::WebviewWindowBuilder::from_config(
                 application,
                 &application.config().app.windows[0],
             )?
-            .initialization_script(DISABLE_CONTEXT_MENU_SCRIPT)
-            .build()?;
+            .initialization_script(DISABLE_CONTEXT_MENU_SCRIPT);
+            #[cfg(target_os = "macos")]
+            let main_builder = main_builder
+                .decorations(true)
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true)
+                .traffic_light_position(tauri::LogicalPosition::new(16.0, 18.0));
+            let main_win = main_builder.build()?;
             fit_main_window_on_startup(&main_win);
+            #[cfg(target_os = "macos")]
+            setup_macos_app_menu(application)?;
             setup_tray(application)?;
             let app_handle = application.handle().clone();
             if let Ok(backend) = mcp::McpBackend::from_app(&app_handle) {
@@ -1801,17 +1948,26 @@ pub fn run() {
             floating_window::initialize_main_window_theme(&app_handle);
             initialize_app_logo(app_handle.clone()).map_err(std::io::Error::other)?;
             floating_window::initialize_on_startup(&app_handle);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if let Err(error) = desktop_notifications::initialize(
                 &app_handle,
                 &application.path().app_local_data_dir()?.join("notifications"),
             ) {
-                eprintln!("Windows 通知初始化失败：{error}");
+                eprintln!("桌面通知初始化失败：{error}");
             }
             launch_holiday_worker(app_handle.clone());
             pomodoro::launch(app_handle.clone());
             launch_reminder_worker(app_handle);
             Ok(())
+        })
+        .on_menu_event(|app, event| {
+            #[cfg(target_os = "macos")]
+            if event.id.as_ref() == "macos_open_settings" {
+                show_main_window(app);
+                let _ = app.emit_to("main", "open-settings", ());
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
         })
         .on_window_event(|window: &Window, event: &WindowEvent| {
             if window.label() == pomodoro_window::POMODORO_LABEL {
@@ -1954,6 +2110,9 @@ pub fn run() {
             sync_main_window_theme,
             get_autostart_enabled,
             set_autostart_enabled,
+            get_notification_status,
+            request_notification_permission,
+            open_notification_settings,
             send_test_notification,
             set_app_window_title,
             export_text_to_downloads,
@@ -2018,12 +2177,17 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("启动今序时发生无法恢复的错误");
 
-    app.run(|app_handle, event| {
-        if let tauri::RunEvent::Exit = event {
+    app.run(|app_handle, event| match event {
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen { .. } => {
+            show_main_window(app_handle);
+        }
+        tauri::RunEvent::Exit => {
             if let Some(mcp_runtime) = app_handle.try_state::<mcp::McpRuntime>() {
                 tauri::async_runtime::block_on(mcp_runtime.shutdown());
             }
         }
+        _ => {}
     });
 }
 
@@ -2033,9 +2197,22 @@ mod autostart_tests {
 
     use super::{
         decide_autostart_on_startup, format_windows_run_command, is_cargo_target_executable,
-        is_startup_approved_disabled, parse_windows_run_exe_path, should_update_autostart_command,
-        AutostartStartupAction::*,
+        is_startup_approved_disabled, macos_launch_agent_needs_repair, parse_windows_run_exe_path,
+        should_update_autostart_command, AutostartStartupAction::*,
     };
+
+    #[test]
+    fn macos_launch_agent_detects_moved_app_bundle() {
+        let plist = r#"<plist><dict><key>ProgramArguments</key><array><string>/Users/demo/Downloads/Dayweave.app/Contents/MacOS/Dayweave</string></array></dict></plist>"#;
+        assert!(!macos_launch_agent_needs_repair(
+            plist,
+            Path::new("/Users/demo/Downloads/Dayweave.app/Contents/MacOS/Dayweave"),
+        ));
+        assert!(macos_launch_agent_needs_repair(
+            plist,
+            Path::new("/Applications/Dayweave.app/Contents/MacOS/Dayweave"),
+        ));
+    }
 
     #[test]
     fn startup_approval_flag_distinguishes_enabled_and_disabled() {

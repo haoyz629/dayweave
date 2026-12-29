@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import App from "./App";
 import { FloatingApp } from "./components/FloatingApp";
 import { PomodoroWindowApp } from "./components/PomodoroWindowApp";
+import { isMacOS } from "./utils/platform";
 import "./assets/fonts/fonts.css";
 import "./styles/tokens.css";
 import "./styles/controls.css";
@@ -147,6 +148,38 @@ window.addEventListener(
   },
   true,
 );
+
+// On macOS WebKit/WKWebView, track pointer vs keyboard input modality so auto-focused
+// confirmation dialog Cancel buttons never show a focus ring when opened by mouse/trackpad,
+// while preserving native Chromium `:focus-visible` behavior unchanged on Windows.
+if (isMacOS()) {
+  const setFocusModality = (modality: "pointer" | "keyboard") => {
+    if (document.documentElement.dataset.focusModality !== modality) {
+      document.documentElement.dataset.focusModality = modality;
+    }
+  };
+  setFocusModality("pointer");
+  window.addEventListener("pointerdown", () => setFocusModality("pointer"), true);
+  window.addEventListener("mousedown", () => setFocusModality("pointer"), true);
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (
+        event.key === "Tab" ||
+        event.key === "ArrowUp" ||
+        event.key === "ArrowDown" ||
+        event.key === "ArrowLeft" ||
+        event.key === "ArrowRight" ||
+        event.key === "Home" ||
+        event.key === "End"
+      ) {
+        setFocusModality("keyboard");
+      }
+    },
+    true,
+  );
+}
 
 if (windowKind === "floating" || windowKind === "pomodoro") {
   if (windowKind === "floating") {

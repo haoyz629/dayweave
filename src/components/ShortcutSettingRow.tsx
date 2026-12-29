@@ -6,6 +6,7 @@ import {
   SHORTCUT_MODIFIER_ORDER,
   type ShortcutModifier,
 } from "../utils/newTaskShortcut";
+import { formatShortcutDisplay, formatShortcutKeycap, isMacOS } from "../utils/platform";
 import { FluentSelect, type FluentSelectOption } from "./FluentSelect";
 import { tip } from "./TooltipHost";
 
@@ -25,16 +26,30 @@ const MAIN_KEY_SELECT_OPTIONS: FluentSelectOption<string>[] = SHORTCUT_MAIN_KEY_
   label: opt.label,
 }));
 
-function readModifiers(event: Pick<ReactKeyboardEvent, "ctrlKey" | "altKey" | "shiftKey" | "metaKey">): ShortcutModifier[] {
+function readModifiers(
+  event: Pick<ReactKeyboardEvent, "ctrlKey" | "altKey" | "shiftKey" | "metaKey">,
+  mapMetaToPrimaryOnMac = false,
+): ShortcutModifier[] {
   const mods: ShortcutModifier[] = [];
-  if (event.ctrlKey) mods.push("Ctrl");
+  const treatMetaAsCtrl = mapMetaToPrimaryOnMac && isMacOS() && event.metaKey && !event.altKey;
+  if (event.ctrlKey || treatMetaAsCtrl) mods.push("Ctrl");
   if (event.altKey) mods.push("Alt");
   if (event.shiftKey) mods.push("Shift");
-  if (event.metaKey) mods.push("Win");
+  if (event.metaKey && !treatMetaAsCtrl) mods.push("Win");
   return mods;
 }
 
-function ShortcutKeycaps({ keys, holding = false }: { keys: string[]; holding?: boolean }) {
+function ShortcutKeycaps({
+  keys,
+  holding = false,
+  localPrimary = false,
+}: {
+  keys: string[];
+  holding?: boolean;
+  localPrimary?: boolean;
+}) {
+  const mac = isMacOS();
+  const hasAlt = keys.includes("Alt");
   return (
     <span className="dw-shortcut-keys">
       {keys.map((key, index) => (
@@ -44,7 +59,9 @@ function ShortcutKeycaps({ keys, holding = false }: { keys: string[]; holding?: 
               +
             </span>
           )}
-          <kbd className={`dw-shortcut-keycap${holding ? " is-holding" : ""}`}>{key}</kbd>
+          <kbd className={`dw-shortcut-keycap${holding ? " is-holding" : ""}`}>
+            {formatShortcutKeycap(key, mac, { localPrimary, hasAlt })}
+          </kbd>
         </span>
       ))}
     </span>
@@ -101,6 +118,7 @@ export interface ShortcutSettingRowProps {
   defaultShortcut: string;
   allowedModifiers: readonly ShortcutModifier[];
   requireCtrlOrAlt?: boolean;
+  localPrimary?: boolean;
   disallowedModifierMessage?: string;
   invalidMessage: string;
   availableMessage: string;
@@ -122,14 +140,17 @@ export interface ShortcutSettingRowProps {
   onCommit: (nextShortcut: string, fromEditor: boolean) => Promise<void>;
 }
 
-const DEFAULT_CHECK_LABELS: Record<Exclude<CheckState, "available" | "invalid">, string> = {
-  checking: "正在检测…",
-  active: "这组快捷键已在今序启用。",
-  occupied: "该快捷键已被占用，请换一组。",
-  reserved: "Windows 不允许注册此快捷键，请换一组。",
-  unsupported: "仅 Windows 桌面版支持检测。",
-  error: "暂无法检测，请重试。",
-};
+function getDefaultCheckLabels(): Record<Exclude<CheckState, "available" | "invalid">, string> {
+  const mac = isMacOS();
+  return {
+    checking: "正在检测…",
+    active: "这组快捷键已在今序启用。",
+    occupied: "该快捷键已被占用，请换一组。",
+    reserved: mac ? "系统不允许注册此快捷键，请换一组。" : "Windows 不允许注册此快捷键，请换一组。",
+    unsupported: "仅桌面版支持检测。",
+    error: "暂无法检测，请重试。",
+  };
+}
 
 export function ShortcutSettingRow({
   title,
@@ -138,6 +159,7 @@ export function ShortcutSettingRow({
   defaultShortcut,
   allowedModifiers,
   requireCtrlOrAlt = false,
+  localPrimary = false,
   disallowedModifierMessage,
   invalidMessage,
   availableMessage,
@@ -348,7 +370,7 @@ export function ShortcutSettingRow({
   function record(event: ReactKeyboardEvent<HTMLInputElement>) {
     event.stopPropagation();
     const key = resolveShortcutMainKey(event);
-    const reportedMods = readModifiers(event);
+    const reportedMods = readModifiers(event, localPrimary);
     const imeKey = event.nativeEvent.isComposing || event.key === "Process" || event.key === "Unidentified";
     const mods = imeKey && key === "Space" && reportedMods.length === 0 && heldModsRef.current.includes("Ctrl")
       ? heldModsRef.current
@@ -390,7 +412,7 @@ export function ShortcutSettingRow({
   function handleRecorderKeyUp(event: ReactKeyboardEvent<HTMLInputElement>) {
     const held = heldModsRef.current;
     if (held.length === 0) return;
-    const mods = readModifiers(event);
+    const mods = readModifiers(event, localPrimary);
     // An IME can hide Space's keydown but still deliver its keyup while Ctrl is held.
     if (
       !pending.current &&
@@ -434,6 +456,9 @@ export function ShortcutSettingRow({
     }
   }
 
+  const mac = isMacOS();
+  const defaultCheckLabels = getDefaultCheckLabels();
+  const displayDefaultShortcut = formatShortcutDisplay(defaultShortcut, mac, { localPrimary });
   const draftKeys = draft ? draft.split("+").filter(Boolean) : [];
   const currentKeys = shortcut ? shortcut.split("+").filter(Boolean) : [];
   const pickHasValidMods = hasRequiredModifiers(pickedMods);
@@ -454,9 +479,9 @@ export function ShortcutSettingRow({
         ? availableMessage
         : check === "invalid"
           ? invalidMessage
-          : DEFAULT_CHECK_LABELS[check];
+          : defaultCheckLabels[check];
   const feedbackText = showInterceptHint
-    ? `按住 ${interceptedMods!.join("+")} 时失焦，可能已被系统或其他应用截获`
+    ? `按住 ${formatShortcutDisplay(interceptedMods!.join("+"), mac, { localPrimary })} 时失焦，可能已被系统或其他应用截获`
     : saveError || (check ? resolvedCheckLabel : pickIncompleteText);
   const feedbackTone: FeedbackTone | null = showInterceptHint
     ? "warn"
@@ -535,7 +560,7 @@ export function ShortcutSettingRow({
           >
             {enabled ? (
               <>
-                <ShortcutKeycaps keys={currentKeys} />
+                <ShortcutKeycaps keys={currentKeys} localPrimary={localPrimary} />
                 {isDefault && <span className="dw-shortcut-default-tag">默认</span>}
               </>
             ) : (
@@ -624,7 +649,7 @@ export function ShortcutSettingRow({
                 <div className="dw-shortcut-capture-visual" aria-hidden="true">
                   {draftKeys.length > 0 ? (
                     <>
-                      <ShortcutKeycaps keys={draftKeys} />
+                      <ShortcutKeycaps keys={draftKeys} localPrimary={localPrimary} />
                       {feedbackTone && !showInterceptHint && (
                         <span className={`dw-shortcut-capture-badge is-${feedbackTone}`}>
                           <StatusIcon tone={feedbackTone} />
@@ -633,14 +658,14 @@ export function ShortcutSettingRow({
                     </>
                   ) : heldMods.length > 0 ? (
                     <span className="dw-shortcut-holding-row">
-                      <ShortcutKeycaps keys={heldMods} holding />
+                      <ShortcutKeycaps keys={heldMods} holding localPrimary={localPrimary} />
                       <span className="dw-shortcut-plus">+</span>
                       <span className="dw-shortcut-await">等待主键…</span>
                     </span>
                   ) : (
                     <span className="dw-shortcut-prompt">
                       <span className="dw-shortcut-rec-dot" />
-                      <span>直接按下组合键，如 {defaultShortcut}</span>
+                      <span>直接按下组合键，如 {displayDefaultShortcut}</span>
                     </span>
                   )}
                 </div>
@@ -673,7 +698,10 @@ export function ShortcutSettingRow({
                         disabled={isBusy}
                         onClick={() => togglePickedMod(mod)}
                       >
-                        {mod}
+                        {formatShortcutKeycap(mod, mac, {
+                          localPrimary,
+                          hasAlt: pickedMods.includes("Alt"),
+                        })}
                       </button>
                     );
                   })}

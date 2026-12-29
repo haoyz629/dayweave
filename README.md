@@ -2,16 +2,16 @@
   <img src="src-tauri/icons/dayweave.svg" width="72" height="72" alt="今序图标" />
   <h1>今序 · Dayweave</h1>
   <p><strong>把待办放进真实的一天。</strong></p>
-  <p>Windows 本地任务排程与番茄计时工具。不用注册账号，数据存在本机 SQLite 里，断网也能正常用。</p>
+  <p>Windows &amp; macOS 本地任务排程与番茄计时工具。不用注册账号，数据存在本机 SQLite 里，断网也能正常用。</p>
   <p>
-    <strong><a href="https://github.com/haoyz629/dayweave/releases/latest">下载 Windows 安装包</a></strong>
+    <strong><a href="https://github.com/haoyz629/dayweave/releases/latest">下载安装包（Windows / macOS）</a></strong>
     · <a href="#从待办到时间轴">功能演示</a>
     · <a href="#本地-mcp">本地 MCP</a>
     · <a href="#本地开发">本地开发</a>
     · <a href="LICENSE">MIT License</a>
   </p>
   <p>
-    <sub>本地 SQLite · 三套主题 · 独立番茄窗 · 桌面浮窗 · 可选本地 MCP</sub>
+    <sub>Windows &amp; macOS · 本地 SQLite · 三套主题 · 独立番茄窗 · 桌面浮窗 · 可选本地 MCP</sub>
   </p>
 </div>
 
@@ -58,9 +58,9 @@
 ## 其他常用功能
 
 - **月历与节假日**：查看跨日任务、农历、节气和休/班标记，也可以把待安排任务直接拖到具体日期上。
-- **重复事项与提醒**：支持每天、法定工作日、每周、每月以及自定义间隔，重复任务也能带子任务；改规则不影响历史完成记录，定时任务可以开 Windows 提醒。
+- **重复事项与提醒**：支持每天、法定工作日、每周、每月以及自定义间隔，重复任务也能带子任务；改规则不影响历史完成记录，定时任务可以开系统桌面提醒。
 - **桌面浮窗**：可以在悬浮胶囊、今日轻单、紧凑月历和桌面大月历之间切换，按全局快捷键随时记一条，不用切回主窗口。
-- **离线备份与恢复**：在「偏好设置 → 数据管理」导出 `.dayweave-backup` 文件就能迁到新电脑。恢复前会先把原数据存到 `%APPDATA%\com.dayweave.desktop\backups`，再替换任务、标签、草稿、重复历史和回收站，不动设备设置（备份文件未加密，请自行保管）。
+- **离线备份与恢复**：在「偏好设置 → 数据管理」导出 `.dayweave-backup` 文件就能跨设备迁移（支持 Windows 与 macOS 互通）。恢复前会先把原数据存到本机备份目录（Windows 为 `%APPDATA%\com.dayweave.desktop\backups`，macOS 为 `~/Library/Application Support/com.dayweave.desktop/backups`），再替换任务、标签、草稿、重复历史和回收站，不动设备设置（备份文件未加密，请自行保管）。
 
 > 任务、排期、番茄和完成记录都存在本机 SQLite 里，日常使用不依赖联网；只有检查应用更新、更新年度节假日数据时才会访问网络。
 
@@ -95,21 +95,25 @@
 
 ## 下载与安装
 
-支持 **Windows 10 / 11（64 位）**，到 [GitHub Releases](https://github.com/haoyz629/dayweave/releases/latest) 下载最新的 `.exe` 安装包。
+到 [GitHub Releases](https://github.com/haoyz629/dayweave/releases/latest) 下载最新安装包：
+
+- **Windows 10 / 11（64 位）**：下载 `dayweave_<版本>_x64-setup.exe` 安装运行。
+- **macOS 13.3+（Apple Silicon & Intel）**：根据芯片架构下载 `Dayweave_<版本>_aarch64.dmg`（Apple Silicon）或 `Dayweave_<版本>_x64.dmg`（Intel），打开后将 `Dayweave.app` 拖入「应用程序（`/Applications`）」再启动。
+  > 首次打开如遇 macOS 未公证提示，请在「系统设置 → 隐私与安全性」中允许打开一次；后续应用内自动更新将直接原地替换并重启。
 
 ## 本地开发
 
 当前源码版本为 `v0.2.21`。
 
-技术栈：**Tauri v2 · React · TypeScript · Rust · SQLite**。在 Windows 上准备好 Node.js 22+、Rust 工具链和 [Tauri 构建依赖](https://v2.tauri.app/start/prerequisites/#windows)，然后在仓库根目录运行：
+技术栈：**Tauri v2 · React · TypeScript · Rust · SQLite**。在 Windows 或 macOS 上准备好 Node.js 22+、Rust 工具链和 [Tauri 构建依赖](https://v2.tauri.app/start/prerequisites/)，然后在仓库根目录运行：
 
-```powershell
+```bash
 npm ci
 npm run tauri:dev
 ```
 
 ## 反馈与许可
 
-有问题或建议欢迎提 [GitHub Issues](https://github.com/haoyz629/dayweave/issues)。反馈报错时尽量带上应用版本、Windows 版本和复现步骤，记得挡住截图里的私人任务和 MCP 令牌。
+有问题或建议欢迎提 [GitHub Issues](https://github.com/haoyz629/dayweave/issues)。反馈报错时尽量带上应用版本、系统版本（Windows / macOS）和复现步骤，记得挡住截图里的私人任务和 MCP 令牌。
 
 本项目采用 [MIT License](LICENSE)；第三方依赖与素材适用各自的许可证。感谢 [Linux.do 社区](https://linux.do/)。

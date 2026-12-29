@@ -462,11 +462,10 @@ function parseSingleDateToken(
   return { matched: false };
 }
 
-export function extractDateFromText(
+function findFirstDateToken(
   text: string,
   options?: QuickCaptureOptions,
-): { datePrefix: string | null; targetDate: string | null; cleaned: string } {
-  let found: ParsedDateToken | null = null;
+): ParsedDateToken | null {
   const tokenRe = /\S+/g;
   let m: RegExpExecArray | null;
   while ((m = tokenRe.exec(text)) !== null) {
@@ -474,15 +473,22 @@ export function extractDateFromText(
     if (tok.startsWith("#") || tok.startsWith("＃")) continue;
     const res = parseSingleDateToken(tok, options?.todayDate, options?.defaultDate);
     if (res.matched) {
-      found = {
+      return {
         token: tok,
         targetDate: res.targetDate,
         index: m.index,
         length: tok.length,
       };
-      break;
     }
   }
+  return null;
+}
+
+export function extractDateFromText(
+  text: string,
+  options?: QuickCaptureOptions,
+): { datePrefix: string | null; targetDate: string | null; cleaned: string } {
+  const found = findFirstDateToken(text, options);
   if (!found) {
     return { datePrefix: null, targetDate: null, cleaned: text };
   }
@@ -971,54 +977,65 @@ function extractFirstLineTitle(content: string): string {
   return firstLine || "未命名便签";
 }
 
-const NOTE_LEADING_RELATIVE_DATE_RE =
-  /^(?:(?:[#>*\-]+\s+|\d+\.\s+))?(大后天|今天|今日|明天|明日|后天|今早|今晚|明早|明晚)/;
-const NOTE_RELATIVE_OFFSETS: Record<string, number> = {
-  今天: 0,
-  今日: 0,
-  今早: 0,
-  今晚: 0,
-  明天: 1,
-  明日: 1,
-  明早: 1,
-  明晚: 1,
-  后天: 2,
-  大后天: 3,
-};
+export function extractNoteGroupFromText(
+  text: string,
+  noteGroups: NoteGroup[],
+): { groupId: string; groupName: string; matchedGroupToken: string | null; cleaned: string } {
+  const { id, name, matchedToken, cleaned } = extractNamedHashEntity(text, noteGroups);
+  return {
+    groupId: id,
+    groupName: name,
+    matchedGroupToken: matchedToken,
+    cleaned,
+  };
+}
 
-function extractNoteDateFromText(
+export function extractNoteDateFromText(
   text: string,
   options?: QuickCaptureOptions,
-): { datePrefix: string | null; linkedDate: string | null } {
-  const firstLine = text
-    .replace(/\r\n/g, "\n")
-    .split("\n")
-    .map((line) => line.trim())
-    .find(Boolean);
-  if (!firstLine) return { datePrefix: null, linkedDate: null };
-
-  const tokenized = extractDateFromText(firstLine, options);
-  if (tokenized.datePrefix) {
-    return { datePrefix: tokenized.datePrefix, linkedDate: tokenized.targetDate };
+): { datePrefix: string | null; linkedDate: string | null; cleaned: string } {
+  const normalized = text.replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  const firstNonEmptyIdx = lines.findIndex((line) => line.trim().length > 0);
+  if (firstNonEmptyIdx === -1) {
+    return { datePrefix: null, linkedDate: null, cleaned: text };
   }
 
-  const leading = NOTE_LEADING_RELATIVE_DATE_RE.exec(firstLine);
-  if (leading) {
-    const token = leading[1];
-    const offset = NOTE_RELATIVE_OFFSETS[token];
-    const normalizedPrefix =
-      token === "今早" || token === "今晚"
-        ? "今天"
-        : token === "明早" || token === "明晚"
-          ? "明天"
-          : token;
-    return {
-      datePrefix: normalizedPrefix,
-      linkedDate: options?.todayDate ? shiftYmd(options.todayDate, offset) : null,
-    };
+  const line = lines[firstNonEmptyIdx];
+  const found = findFirstDateToken(line, options);
+  if (!found) {
+    return { datePrefix: null, linkedDate: null, cleaned: text };
   }
 
-  return { datePrefix: null, linkedDate: null };
+  const before = line.slice(0, found.index);
+  const after = line.slice(found.index + found.length);
+  const hasNonWsBefore = /\S/.test(before);
+  const hasNonWsAfter = /\S/.test(after);
+
+  let nextLines: string[];
+  if (!hasNonWsBefore && !hasNonWsAfter) {
+    let nextIdx = firstNonEmptyIdx + 1;
+    while (nextIdx < lines.length && lines[nextIdx].trim().length === 0) {
+      nextIdx += 1;
+    }
+    nextLines = [...lines.slice(0, firstNonEmptyIdx), ...lines.slice(nextIdx)];
+  } else {
+    const cleanedLine =
+      hasNonWsBefore && hasNonWsAfter
+        ? before.replace(/[^\S\r\n]+$/, " ") + after.replace(/^[^\S\r\n]+/, "")
+        : hasNonWsAfter
+          ? before + after.replace(/^[^\S\r\n]+/, "")
+          : before.replace(/[^\S\r\n]+$/, "") + after;
+    nextLines = [...lines];
+    nextLines[firstNonEmptyIdx] = cleanedLine;
+  }
+
+  const cleaned = nextLines.join("\n").replace(/^(?:[^\S\r\n]*\n)+/, "").trimEnd();
+  return {
+    datePrefix: found.token,
+    linkedDate: found.targetDate,
+    cleaned,
+  };
 }
 
 export function parseQuickNoteCapture(
@@ -1027,19 +1044,22 @@ export function parseQuickNoteCapture(
   options?: QuickCaptureOptions,
 ): ParsedQuickNoteCapture {
   const raw = rawInput.trim();
-  const { id, name, matchedToken, cleaned } = extractNamedHashEntity(raw, noteGroups);
-  const content = cleaned.trim();
-  const hasContent = content.length > 0;
-  const { datePrefix, linkedDate } = hasContent
-    ? extractNoteDateFromText(content, options)
-    : { datePrefix: null, linkedDate: null };
+  const { groupId, groupName, matchedGroupToken, cleaned: withoutGroupRaw } = extractNoteGroupFromText(
+    raw,
+    noteGroups,
+  );
+  const withoutGroup = withoutGroupRaw.trim();
+  const { datePrefix, linkedDate, cleaned: content } = withoutGroup
+    ? extractNoteDateFromText(withoutGroup, options)
+    : { datePrefix: null, linkedDate: null, cleaned: "" };
+  const hasContent = content.trim().length > 0;
   return {
     content,
     displayTitle: hasContent ? extractFirstLineTitle(content) : "未命名便签",
     hasContent,
-    groupId: id,
-    groupName: name,
-    matchedGroupToken: matchedToken,
+    groupId,
+    groupName,
+    matchedGroupToken,
     datePrefix,
     linkedDate,
   };

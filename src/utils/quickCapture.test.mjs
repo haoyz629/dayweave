@@ -91,23 +91,67 @@ test("parseQuickCapture supports Chinese time and duration expressions", () => {
   assert.equal(t6.isFlex, true);
 });
 
-test("parseQuickNoteCapture extracts #group and relative dates while preserving prose", () => {
+test("parseQuickNoteCapture extracts and strips #group and standalone date tokens while preserving natural prose", () => {
   const n1 = parseQuickNoteCapture("明天 下午3点 客户反馈的高优需求 #工作笔记", NOTE_GROUPS, OPTS);
   assert.equal(n1.groupId, "ng-1");
   assert.equal(n1.groupName, "工作笔记");
-  assert.equal(n1.content, "明天 下午3点 客户反馈的高优需求");
-  assert.equal(n1.displayTitle, "明天 下午3点 客户反馈的高优需求");
+  assert.equal(n1.content, "下午3点 客户反馈的高优需求");
+  assert.equal(n1.displayTitle, "下午3点 客户反馈的高优需求");
+  assert.equal(n1.hasContent, true);
   assert.equal(n1.datePrefix, "明天");
   assert.equal(n1.linkedDate, "2026-12-24");
 
+  // Date-only or date + group input must not be counted as content
+  const onlyToday = parseQuickNoteCapture("今天", NOTE_GROUPS, OPTS);
+  assert.equal(onlyToday.datePrefix, "今天");
+  assert.equal(onlyToday.linkedDate, "2026-12-23");
+  assert.equal(onlyToday.content, "");
+  assert.equal(onlyToday.hasContent, false);
+  assert.equal(onlyToday.displayTitle, "未命名便签");
+
+  const onlyTomorrowGroup = parseQuickNoteCapture("明天 #工作笔记", NOTE_GROUPS, OPTS);
+  assert.equal(onlyTomorrowGroup.datePrefix, "明天");
+  assert.equal(onlyTomorrowGroup.linkedDate, "2026-12-24");
+  assert.equal(onlyTomorrowGroup.groupId, "ng-1");
+  assert.equal(onlyTomorrowGroup.content, "");
+  assert.equal(onlyTomorrowGroup.hasContent, false);
+
+  const tightDateGroup = parseQuickNoteCapture("今天#工作笔记", NOTE_GROUPS, OPTS);
+  assert.equal(tightDateGroup.datePrefix, "今天");
+  assert.equal(tightDateGroup.linkedDate, "2026-12-23");
+  assert.equal(tightDateGroup.groupId, "ng-1");
+  assert.equal(tightDateGroup.content, "");
+  assert.equal(tightDateGroup.hasContent, false);
+
+  // Leading, middle, trailing, and markdown-prefixed standalone date tokens are stripped
+  const leadingToday = parseQuickNoteCapture("今天 整理周报", NOTE_GROUPS, OPTS);
+  assert.equal(leadingToday.datePrefix, "今天");
+  assert.equal(leadingToday.linkedDate, "2026-12-23");
+  assert.equal(leadingToday.content, "整理周报");
+  assert.equal(leadingToday.displayTitle, "整理周报");
+
+  const trailingDate = parseQuickNoteCapture("买牛奶 明天 #工作笔记", NOTE_GROUPS, OPTS);
+  assert.equal(trailingDate.datePrefix, "明天");
+  assert.equal(trailingDate.linkedDate, "2026-12-24");
+  assert.equal(trailingDate.groupId, "ng-1");
+  assert.equal(trailingDate.content, "买牛奶");
+
+  const headingDate = parseQuickNoteCapture("# 明天 会议纪要", NOTE_GROUPS, OPTS);
+  assert.equal(headingDate.datePrefix, "明天");
+  assert.equal(headingDate.linkedDate, "2026-12-24");
+  assert.equal(headingDate.content, "# 会议纪要");
+  assert.equal(headingDate.displayTitle, "会议纪要");
+
+  // Non-delimited natural Chinese prose stays intact and is not falsely parsed as a date directive
   const n1Compact = parseQuickNoteCapture("明天去医院复查 #生活", NOTE_GROUPS, OPTS);
-  assert.equal(n1Compact.datePrefix, "明天");
-  assert.equal(n1Compact.linkedDate, "2026-12-24");
+  assert.equal(n1Compact.datePrefix, null);
+  assert.equal(n1Compact.linkedDate, null);
   assert.equal(n1Compact.content, "明天去医院复查 #生活");
 
   const n1Today = parseQuickNoteCapture("今天下午整理周报", NOTE_GROUPS, OPTS);
-  assert.equal(n1Today.datePrefix, "今天");
-  assert.equal(n1Today.linkedDate, "2026-12-23");
+  assert.equal(n1Today.datePrefix, null);
+  assert.equal(n1Today.linkedDate, null);
+  assert.equal(n1Today.content, "今天下午整理周报");
 
   const n2 = parseQuickNoteCapture("＃灵感收集 做一个极简分组笔记", NOTE_GROUPS, OPTS);
   assert.equal(n2.groupId, "ng-2");
@@ -139,9 +183,13 @@ test("parseQuickCapture and autocomplete support CJK text directly followed by #
   assert.equal(applied.nextCaret, 8);
 });
 
-test("note group parsing preserves Markdown paragraphs, hard breaks and indentation", () => {
+test("note group and date parsing preserves Markdown paragraphs, hard breaks and indentation", () => {
   const body = "评审  \n安排\n\n- 要点\n  - 具体内容";
   assert.equal(parseQuickNoteCapture(body + " #工作笔记", NOTE_GROUPS).content, body);
+  assert.equal(parseQuickNoteCapture("明天 " + body + " #工作笔记", NOTE_GROUPS, OPTS).content, body);
+  assert.equal(parseQuickNoteCapture("明天\n" + body, NOTE_GROUPS, OPTS).content, body);
+  assert.equal(parseQuickNoteCapture("明天\n\n  - 缩进要点", NOTE_GROUPS, OPTS).content, "  - 缩进要点");
+  assert.equal(parseQuickNoteCapture("评审 明天  \n安排", NOTE_GROUPS, OPTS).content, "评审  \n安排");
   assert.equal(parseQuickNoteCapture("开会 #工作笔记 记录", NOTE_GROUPS).content, "开会 记录");
   assert.equal(parseQuickNoteCapture(body + " #未匹配", NOTE_GROUPS).content, body + " #未匹配");
 });

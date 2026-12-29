@@ -16,6 +16,8 @@ import { NoteGroupPicker } from "./NoteGroupPicker";
 import { FluentDatePicker } from "./FluentDatePicker";
 import { QuickCaptureAutocompleteMenu, QuickTagCreateConfirm } from "./QuickCaptureAutocomplete";
 import {
+  extractNoteDateFromText,
+  extractNoteGroupFromText,
   parseQuickNoteCapture,
   getActiveQuickDirectives,
   parseQuickCapture,
@@ -112,13 +114,14 @@ export function TopQuickCapture({
   const preferredGroup = folder ?? context?.groupFilter;
   const groupDefault = groups.find((g) => g.id === preferredGroup)?.id ?? "";
   const parsed = parseQuickNoteCapture(body, groups, { todayDate: today });
-  const parsedTitleDate =
+  const parsedTitle =
     !parsed.linkedDate && title.trim()
-      ? parseQuickNoteCapture(title, groups, { todayDate: today }).linkedDate
+      ? extractNoteDateFromText(title.trim(), { todayDate: today })
       : null;
-  const parsedNoteDate = parsed.linkedDate ?? parsedTitleDate;
+  const parsedNoteDate = parsed.linkedDate ?? parsedTitle?.linkedDate ?? null;
   const selected = parsed.groupId || groupDefault;
   const content = parsed.content;
+  const cleanedTitle = parsedTitle ? parsedTitle.cleaned : title.trim();
   const activeDateOverride =
     dateOverride && dateOverride.forParsed === parsedNoteDate ? dateOverride.value : null;
   const date = activeDateOverride !== null ? activeDateOverride : (parsedNoteDate ?? today);
@@ -142,7 +145,7 @@ export function TopQuickCapture({
   const pendingTag = !matchedTag ? preview.pendingNewTag : null;
   const previewHasTitle = pendingTag ? preview.hasTitleWithoutPendingTag : preview.hasTitle;
   const previewDisplayTitle = pendingTag ? preview.titleWithoutPendingTag : preview.title;
-  const ready = note ? !!(target ? dest && body.trim() : content || title.trim()) : !!(preview.hasTitle && task.trim());
+  const ready = note ? !!(target ? dest && body.trim() : content || cleanedTitle) : !!(preview.hasTitle && task.trim());
   const ac =
     open && !dismissed && !picker && !tagConfirm && (!note || !target)
       ? getQuickCaptureAutocomplete(value, pos, mode, tags, groups, {
@@ -293,7 +296,9 @@ export function TopQuickCapture({
   }
   function assign(id: string) {
     setFolder(id);
-    if (parsed.matchedGroupToken) setBody(content);
+    if (parsed.matchedGroupToken) {
+      setBody(extractNoteGroupFromText(body.trim(), groups).cleaned.trim());
+    }
     dismiss(true);
     focus();
   }
@@ -307,7 +312,7 @@ export function TopQuickCapture({
       note
         ? saveNote(
             {
-              title: title.trim(),
+              title: target ? title.trim() : cleanedTitle,
               content: target ? body.trim() : content,
               tagId: "",
               groupId: selected,

@@ -328,6 +328,7 @@ export default function App() {
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [modalDraft, setModalDraft] = useState<Draft | null>(null);
   const [modalSeed, setModalSeed] = useState<CreateTaskSeed | null>(null);
+  const [weekPanelOpen, setWeekPanelOpen] = useState(false);
   const [poolDrag, setPoolDrag] = useState<PoolPointerDrag | null>(null);
   const poolDragRef = useRef<PoolPointerDrag | null>(null);
   poolDragRef.current = poolDrag;
@@ -695,6 +696,9 @@ export default function App() {
   const requestInspectorLeaveRef = useRef(requestInspectorLeave);
   requestInspectorLeaveRef.current = requestInspectorLeave;
 
+  const createModalOpenRef = useRef(createModalOpen);
+  createModalOpenRef.current = createModalOpen;
+
   // Global keyboard shortcuts (configurable New Task shortcut, Ctrl+Z undo, Escape)
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -702,7 +706,7 @@ export default function App() {
       if (isShortcutRecorderTarget(e.target) || isShortcutRecorderTarget(document.activeElement)) return;
       if (matchesNewTaskShortcut(e, settings.newTaskShortcut, isMacOS())) {
         e.preventDefault();
-        if (e.repeat || createModalOpen) return;
+        if (e.repeat || createModalOpenRef.current) return;
         setDraftsOpen(false);
         setModalDraft(null);
         setCreateModalOpen(true);
@@ -719,7 +723,7 @@ export default function App() {
           setPendingOccReschedule(null);
           return;
         }
-        if (createModalOpen) return;
+        if (createModalOpenRef.current) return;
         if (selectedTaskId || selectedOccurrence) {
           e.preventDefault();
           requestInspectorLeave({ kind: "close" });
@@ -1409,6 +1413,11 @@ export default function App() {
     handleDropSubtask,
     (msg) => showToast(msg, true),
   );
+
+  const draggingFromPanel = Boolean(poolDrag?.moved || subtaskDrag.drag?.moved);
+  useEffect(() => {
+    setWeekPanelOpen(false);
+  }, [activeModule, calendarView, draggingFromPanel]);
 
   const handleMoveOrResizeTask = useCallback(
     (task: Task, nextStartMin: number, nextDuration: number, nextDate?: string) => {
@@ -2596,7 +2605,7 @@ export default function App() {
       : null;
 
   return (
-    <div className={`win-app${poolDrag?.moved || subtaskDrag.drag?.moved ? " is-pool-dragging" : ""}`}>
+    <div className={`win-app${draggingFromPanel ? " is-pool-dragging" : ""}`}>
       <FocusProvider today={clock.date} revision={pomo?.historyRevision ?? 0}>
       <TitleBar
         activeModule={activeModule}
@@ -2681,7 +2690,32 @@ export default function App() {
 
         {/* MODULE 1: WORKBENCH (Day / Month) */}
         {activeModule === "workbench" && (
-          <main className="dw-workbench">
+          <main
+            className={`dw-workbench${calendarView === "week" ? " is-week" : ""}${weekPanelOpen ? " is-panel-open" : ""}`}
+            onKeyDown={(event) => {
+              if (weekPanelOpen && event.key === "Escape" && !event.defaultPrevented) {
+                setWeekPanelOpen(false);
+                event.currentTarget.querySelector<HTMLButtonElement>(".dw-week-panel-toggle")?.focus();
+                event.stopPropagation();
+              }
+            }}
+          >
+            {calendarView === "week" && (
+              <button
+                type="button"
+                className="dw-week-panel-toggle"
+                aria-expanded={weekPanelOpen}
+                aria-controls="workbench-left-panel"
+                onClick={(event) => {
+                  // WebKit does not always focus a button on pointer activation.
+                  event.currentTarget.focus({ preventScroll: true });
+                  setWeekPanelOpen((open) => !open);
+                }}
+              >
+                <span aria-hidden="true">{weekPanelOpen ? "‹" : "›"}</span>
+                <span>待安排</span>
+              </button>
+            )}
             <WorkbenchLeftPanel
               calendarView={calendarView}
               selectedDate={selectedDate}
@@ -2728,7 +2762,11 @@ export default function App() {
               onStartFocus={pomo ? (target) => void handleStartFocus(target) : undefined}
             />
 
-            <div className="dw-canvas">
+            <div
+              className="dw-canvas"
+              onPointerDownCapture={() => weekPanelOpen && setWeekPanelOpen(false)}
+              onFocusCapture={() => weekPanelOpen && setWeekPanelOpen(false)}
+            >
               {loaded && occurrenceStatus !== "ready" && (
                 <div className="dw-occurrence-status" role="status">
                   {occurrenceStatus === "loading" ? "正在加载重复事项…" : (
@@ -2795,6 +2833,7 @@ export default function App() {
                     onMoveOrResizeTask={handleMoveOrResizeTask}
                     onRequestRescheduleOccurrence={handleRequestRescheduleOccurrence}
                     onInlineCreateTask={handleInlineCreateTask}
+                    onCreateTag={handleCreateTagAndReturn}
                     onLocateTodayToast={(msg, isError) => showToast(msg, isError)}
                     onStartFocus={pomo ? (target) => void handleStartFocus(target) : undefined}
                     onQuickScheduleSubtask={handleQuickScheduleSubtask}
@@ -2862,6 +2901,7 @@ export default function App() {
                     onMoveOrResizeTask={handleMoveOrResizeTask}
                     onRequestRescheduleOccurrence={handleRequestRescheduleOccurrence}
                     onInlineCreateTask={handleInlineCreateTask}
+                    onCreateTag={handleCreateTagAndReturn}
                     onLocateTodayToast={(msg, isError) => showToast(msg, isError)}
                   />
                 </div>
@@ -3105,8 +3145,11 @@ export default function App() {
         drafts={drafts}
         tags={tags}
         selectedDate={selectedDate}
+        todayDate={clock.date}
+        snapStep={settings.snapStep}
         defaultDuration={settings.defaultDuration}
         autoDraft={settings.autoDraft}
+        onCreateTag={handleCreateTagAndReturn}
         onClose={() => {
           setCreateModalOpen(false);
           setModalDraft(null);

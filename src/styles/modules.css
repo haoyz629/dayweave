@@ -72,6 +72,23 @@
   gap: 10px;
 }
 
+.dw-task-quick-filters {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--w-text-2);
+  font-size: 12px;
+}
+.dw-task-quick-filters .dw-tab-btn {
+  background: var(--w-subtle);
+  border-color: var(--w-border);
+}
+.dw-task-quick-filters .dw-tab-btn.is-active {
+  color: var(--w-accent-ink);
+  background: var(--w-accent-soft);
+  border-color: var(--w-accent);
+}
+
 .dw-tab-group {
   display: inline-flex;
   align-items: center;
@@ -3450,36 +3467,23 @@ dialog.dw-modal.dw-update-modal {
   border: 1px solid oklch(50% 0.01 250 / 0.22);
 }
 
-.dw-theme-style-card.is-skylight .dw-theme-style-preview {
-  background: oklch(96.4% 0.011 248);
-  border-color: oklch(74% 0.022 248 / 0.45);
+/* Each miniature inherits its own theme tokens and the active light/dark mode. */
+.dw-theme-style-preview {
+  background: var(--w-canvas);
+  border: var(--w-card-border-w) solid var(--w-card-border);
+  border-radius: min(6px, var(--w-radius-md));
 }
-.dw-theme-style-card.is-skylight .dw-tsp-rail { background: oklch(93% 0.018 248); border-right: 1px solid oklch(74% 0.02 248 / 0.25); }
-.dw-theme-style-card.is-skylight .dw-tsp-bar { background: oklch(52% 0.168 258); }
-.dw-theme-style-card.is-skylight .dw-tsp-pomo { background: oklch(99.6% 0.003 248); border-radius: 5px; border: 1px solid oklch(74% 0.02 248 / 0.35); }
-.dw-theme-style-card.is-skylight .dw-tsp-track { background: oklch(53% 0.172 28); }
-.dw-theme-style-card.is-skylight .dw-tsp-cta { background: oklch(53% 0.172 28); border-radius: 3px; }
-
-.dw-theme-style-card.is-coral .dw-theme-style-preview {
-  background: oklch(95.2% 0.008 62);
-  border-color: oklch(80% 0.012 54);
+.dw-tsp-rail { background: var(--w-shell-panel); border-right: 1px solid var(--w-border); }
+.dw-tsp-bar { background: var(--w-accent); }
+.dw-tsp-pomo {
+  background: var(--w-card);
+  border-radius: min(5px, var(--w-radius-sm));
+  border: 1px solid var(--w-card-border);
+  box-shadow: var(--w-shadow-xs);
 }
-.dw-theme-style-card.is-coral .dw-tsp-rail { background: oklch(92.4% 0.009 60); border-right: 1px solid oklch(83% 0.011 56); }
-.dw-theme-style-card.is-coral .dw-tsp-bar { background: oklch(54% 0.165 29); }
-.dw-theme-style-card.is-coral .dw-tsp-pomo { background: oklch(98.8% 0.005 78); border-radius: 5px; border: 1px solid oklch(80% 0.012 52); box-shadow: 2px 2px 5px -2px oklch(32% 0.03 50 / 0.25); }
-.dw-theme-style-card.is-coral .dw-tsp-track { background: oklch(54% 0.165 29); }
-.dw-theme-style-card.is-coral .dw-tsp-cta { background: oklch(22% 0.011 40); border-radius: 3px; }
-
-.dw-theme-style-card.is-terrazzo .dw-theme-style-preview {
-  background: oklch(96% 0.009 82);
-  border-radius: 0;
-  border: 2px solid oklch(16% 0.006 60);
-}
-.dw-theme-style-card.is-terrazzo .dw-tsp-rail { background: oklch(92% 0.012 82); border-right: 1px solid oklch(76% 0.012 80); }
-.dw-theme-style-card.is-terrazzo .dw-tsp-bar { background: oklch(49% 0.155 36); }
-.dw-theme-style-card.is-terrazzo .dw-tsp-pomo { background: oklch(99.5% 0.003 82); border-radius: 0; border: 1.5px solid oklch(16% 0.006 60); box-shadow: 2px 2px 0 oklch(86% 0.014 80); }
-.dw-theme-style-card.is-terrazzo .dw-tsp-track { background: oklch(49% 0.155 36); }
-.dw-theme-style-card.is-terrazzo .dw-tsp-cta { background: oklch(16% 0.006 60); border-radius: 0; }
+.dw-tsp-track { background: var(--w-tomato); }
+.dw-tsp-cta { background: var(--w-btn-primary-bg); border-radius: min(3px, var(--w-radius-sm)); }
+.dw-theme-style-card.is-skylight .dw-tsp-cta { background: var(--w-tomato); }
 
 .dw-tsp-main {
   padding: 6px 8px;

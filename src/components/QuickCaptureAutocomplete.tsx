@@ -104,7 +104,9 @@ export function QuickCaptureAutocompleteMenu({
         </span>
       </div>
       {mode === "task" && !isCreateOnly && items.some((item) => item.category === "tag") && (
-        <div className="dw-qc-tag-tip">用 <strong>#父标签/子标签</strong> 可一次新建两级</div>
+        <div className="dw-qc-tag-tip">
+          用 <strong>#一级标签#二级标签</strong> 或 <strong>#父标签/子标签</strong> 可一次新建两级
+        </div>
       )}
       <div ref={listRef} className="dw-qc-ac-list win-scroll">
         {items.map((item, idx) => {

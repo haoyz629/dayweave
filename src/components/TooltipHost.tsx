@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { resolveTaskDotCss, type Tag } from "../types/dayweave";
 import { createPortal } from "react-dom";
 import { formatTaskNoteMultilinePreview, formatTaskNotePreview } from "../utils/markdownNote";
 
@@ -12,6 +13,7 @@ export interface TooltipOptions {
 
 export interface TooltipDataAttrs {
   "data-dw-tip"?: string;
+  "data-dw-tip-tag-color"?: string;
   "data-dw-tip-sub"?: string;
   "data-dw-tip-kbd"?: string;
   "data-dw-tip-side"?: TooltipSide;
@@ -41,7 +43,9 @@ export interface TaskTooltipFields {
   schedule?: string;
   period?: string;
   priority?: string;
+  tag?: Tag | null;
   tagName?: string;
+  tagColor?: string;
   subtasks?: string;
   note?: string;
   done?: boolean;
@@ -51,12 +55,13 @@ export interface TaskTooltipFields {
 export function taskTip(fields: TaskTooltipFields, side: TooltipSide = "top"): TooltipDataAttrs {
   // Newlines separate metadata rows. Keep the entire note in its own clamped row.
   const note = formatTaskNotePreview(fields.note);
+  const tagName = fields.tagName ?? fields.tag?.name;
   const lines = [
     fields.parent ? `所属：${fields.parent}` : "",
     fields.schedule ? `安排：${fields.schedule}` : "",
     fields.period ? `周期：${fields.period}` : "",
     fields.priority ? `优先：${fields.priority}` : "",
-    fields.tagName ? `标签：${fields.tagName}` : "",
+    tagName ? `标签：${tagName}` : "",
     fields.subtasks ? `进度：${fields.subtasks}` : "",
     note ? `备注：${note}` : "",
     fields.completedText
@@ -65,10 +70,12 @@ export function taskTip(fields: TaskTooltipFields, side: TooltipSide = "top"): T
         ? "完成：✓ 已完成"
         : "",
   ].filter(Boolean);
-  return tip(fields.title, {
+  const attrs = tip(fields.title, {
     sub: lines.length > 0 ? lines.join("\n") : undefined,
     side,
   });
+  if (tagName) attrs["data-dw-tip-tag-color"] = fields.tag ? resolveTaskDotCss(fields.tag) : fields.tagColor;
+  return attrs;
 }
 
 const STRUCTURED_ROW_RE = /^(所属|安排|周期|优先|标签|进度|专注|备注|完成)：/;
@@ -279,6 +286,7 @@ export function TooltipHost() {
               if (sep === -1) return <span key={idx} className="dw-tooltip-row-full">{line}</span>;
               const label = line.slice(0, sep);
               const val = line.slice(sep + 1);
+              const tagColor = label === "标签" && active.target.getAttribute("data-dw-tip-tag-color");
               const cls =
                 label === "完成"
                   ? " is-done tabular-nums"
@@ -298,7 +306,10 @@ export function TooltipHost() {
               return (
                 <div key={idx} className="dw-tooltip-row">
                   <span className="dw-tooltip-row-label">{label}</span>
-                  <span className={`dw-tooltip-row-value${cls}`}>{val}</span>
+                  <span className={`dw-tooltip-row-value${cls}`}>
+                    {tagColor && <i className="dw-section-dot" style={{ background: tagColor }} aria-hidden="true" />}
+                    {val}
+                  </span>
                 </div>
               );
             })}

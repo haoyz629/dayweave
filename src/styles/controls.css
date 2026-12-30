@@ -41,6 +41,25 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+.dw-fselect-trigger.is-pending-tag {
+  border-style: dashed;
+  border-color: var(--w-amber-border);
+  background: color-mix(in srgb, var(--w-amber-soft) 48%, var(--w-input));
+}
+.dw-fselect-trigger.is-pending-tag:hover:not(:disabled) {
+  border-color: var(--w-amber);
+  background: color-mix(in srgb, var(--w-amber-soft) 68%, var(--w-input));
+}
+.dw-fselect-pending-pill {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: min(4px, var(--w-radius-sm));
+  background: var(--w-amber-soft);
+  color: var(--w-amber-text);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+}
 
 .dw-fselect-value {
   display: inline-flex;
@@ -184,6 +203,184 @@
 .dw-fselect-option.is-selected .dw-fselect-opt-badge {
   color: var(--w-accent-ink);
   opacity: 0.85;
+}
+
+/* ---- Searchable & Creatable Task Tag Select ---- */
+.dw-fselect-menu.dw-tag-select-menu {
+  padding: 6px;
+  gap: 6px;
+  max-height: none;
+  overflow: visible;
+}
+.dw-tag-select-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--w-radius-md);
+  border: 1px solid var(--w-border-strong);
+  background: var(--w-input);
+  color: var(--w-text-3);
+  transition: border-color var(--w-dur-fast) var(--w-ease), box-shadow var(--w-dur-fast) var(--w-ease), background-color var(--w-dur-fast) var(--w-ease);
+}
+.dw-tag-select-search:focus-within {
+  border-color: var(--w-accent);
+  box-shadow: 0 0 0 2px var(--w-accent-ring);
+  background: var(--w-input-focus);
+}
+.dw-tag-select-menu .dw-tag-select-search > input.dw-tag-select-search-input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--w-text);
+  font-size: 12px;
+  line-height: 1;
+  outline: none;
+  box-shadow: none;
+}
+.dw-tag-select-menu .dw-tag-select-search > input.dw-tag-select-search-input::placeholder {
+  color: var(--w-text-3);
+}
+.dw-tag-select-search-clear {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--w-radius-sm);
+  background: transparent;
+  color: var(--w-text-2);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.dw-tag-select-search-clear:hover:not(:disabled) {
+  background: var(--w-hover);
+  color: var(--w-text);
+}
+.dw-tag-select-list {
+  max-height: 196px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dw-tag-select-parent-prefix {
+  color: var(--w-text-3);
+  font-weight: 400;
+}
+.dw-tag-select-empty {
+  padding: 10px 8px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--w-text-3);
+}
+.dw-tag-select-tip {
+  padding: 5px 6px 2px;
+  border-top: 1px solid var(--w-border);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--w-text-3);
+}
+.dw-tag-select-tip strong {
+  color: var(--w-accent-ink);
+  font-weight: 500;
+}
+.dw-tag-select-create {
+  padding-top: 6px;
+  border-top: 1px solid var(--w-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dw-tag-select-inherit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px;
+  font-size: 11px;
+  color: var(--w-text-2);
+}
+.dw-tag-select-colors {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 2px;
+}
+.dw-tag-select-color-label {
+  font-size: 11px;
+  color: var(--w-text-2);
+  margin-right: 2px;
+}
+.dw-tag-select-swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: var(--w-radius-pill);
+  border: 1.5px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: transform var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease), box-shadow var(--w-dur-fast) var(--w-ease);
+}
+.dw-tag-select-swatch > span {
+  width: 13px;
+  height: 13px;
+  border-radius: var(--w-radius-pill);
+  display: block;
+}
+.dw-tag-select-swatch:hover:not(:disabled) {
+  transform: scale(1.08);
+  background: var(--w-hover);
+}
+.dw-tag-select-swatch.is-selected {
+  border-color: var(--w-text);
+  box-shadow: 0 0 0 2px var(--w-accent-ring);
+}
+.dw-tag-select-create-btn {
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: min(6px, var(--w-radius-sm));
+  border: 1px solid var(--w-accent-border);
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+  font-size: 12px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease);
+}
+.dw-tag-select-create-btn:hover:not(:disabled),
+.dw-tag-select-create-btn.is-highlighted:not(:disabled) {
+  background: var(--w-accent-soft-hover);
+  border-color: var(--w-accent);
+}
+.dw-tag-select-create-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.dw-tag-select-create-plus {
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.dw-tag-select-create-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ---- Time Field (Text Input + TimeWheelTrigger) ---- */
@@ -945,7 +1142,7 @@
 }
 .dw-qc-tag-btn.is-primary {
   font-weight: 600;
-  color: var(--w-accent-on);
+  color: var(--w-btn-primary-on);
   gap: 5px;
   box-shadow: none;
 }

@@ -11,12 +11,18 @@ export interface OverlapPlacement {
   totalCols: number;
 }
 
-/**
- * Connected-component overlap column layout:
- * Uses each block's visual span (`Math.max(MIN_TIMELINE_BLOCK_HEIGHT, duration)` at 1px/min)
- * so short back-to-back blocks (e.g. 11:45–12:00 before 12:00–13:00) split into side-by-side
- * columns instead of painting over the following block's header.
- */
+// Use spare space below a short card only until the next real start.
+// Two tasks touching at an endpoint never compete for a lane.
+export function timelineBlockHeight(items: TimelineItemSpan[], start: number, duration: number): number {
+  if (duration >= MIN_TIMELINE_BLOCK_HEIGHT) return duration;
+  let height = Math.min(MIN_TIMELINE_BLOCK_HEIGHT, 1440 - start);
+  for (const other of items) {
+    const distance = other.startMin - start;
+    if (distance >= duration && distance < height) height = distance;
+  }
+  return height;
+}
+
 export function layoutOverlappingItems(items: TimelineItemSpan[]): Map<string, OverlapPlacement> {
   const sorted = [...items].sort(
     (a, b) => a.startMin - b.startMin || b.duration - a.duration || a.id.localeCompare(b.id),
@@ -24,10 +30,6 @@ export function layoutOverlappingItems(items: TimelineItemSpan[]): Map<string, O
   const placed = new Map<string, OverlapPlacement>();
   let cluster: TimelineItemSpan[] = [];
   let clusterEnd = -1;
-
-  function visualEnd(item: TimelineItemSpan): number {
-    return item.startMin + Math.max(MIN_TIMELINE_BLOCK_HEIGHT, item.duration);
-  }
 
   function flush() {
     if (!cluster.length) return;
@@ -38,7 +40,7 @@ export function layoutOverlappingItems(items: TimelineItemSpan[]): Map<string, O
         col = colEnds.length;
         colEnds.push(0);
       }
-      colEnds[col] = visualEnd(item);
+      colEnds[col] = item.startMin + item.duration;
       placed.set(item.id, { col, totalCols: 0 });
     }
     const totalCols = colEnds.length;
@@ -50,7 +52,7 @@ export function layoutOverlappingItems(items: TimelineItemSpan[]): Map<string, O
   }
 
   for (const item of sorted) {
-    const itemEnd = visualEnd(item);
+    const itemEnd = item.startMin + item.duration;
     if (cluster.length > 0 && item.startMin >= clusterEnd) {
       flush();
     }
@@ -59,6 +61,22 @@ export function layoutOverlappingItems(items: TimelineItemSpan[]): Map<string, O
   }
   flush();
   return placed;
+}
+
+// The current-time line must also clear any spare space used by short cards.
+export function timelineNowGaps(items: TimelineItemSpan[], layout: Map<string, OverlapPlacement>, now: number) {
+  const occupied = items
+    .filter((item) => now >= item.startMin && now < item.startMin + timelineBlockHeight(items, item.startMin, item.duration))
+    .map((item) => layout.get(item.id)!)
+    .sort((a, b) => a.col - b.col);
+  const gaps = [];
+  let start = 0;
+  for (const { col, totalCols } of occupied) {
+    gaps.push({ start, end: col / totalCols });
+    start = (col + 1) / totalCols;
+  }
+  gaps.push({ start, end: 1 });
+  return gaps;
 }
 
 export function snapMinutes(mins: number, step: number): number {

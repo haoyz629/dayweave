@@ -23,6 +23,8 @@ import {
   computeTimelineDragGeometry,
   findAvailableSlot,
   layoutOverlappingItems,
+  timelineBlockHeight,
+  timelineNowGaps,
 } from "./timelineLayout.ts";
 import { layoutWeekMultiDayBars } from "./monthSpanLayout.ts";
 import { filterPoolTasks } from "./poolFilter.ts";
@@ -211,6 +213,20 @@ test("newTaskShortcut validates, normalizes, blocks reserved/floating conflicts,
   assert.equal(parseSettingsMap({ "ui.shortcut.new_task": "Ctrl+Z" }).newTaskShortcut, "Ctrl+N");
 });
 
+test("the current-time line leaves gaps for overlapping cards and their minimum visible heights", () => {
+  const spans = [
+    { id: "a", startMin: 570, duration: 75 },
+    { id: "b", startMin: 600, duration: 15 },
+  ];
+  const layout = layoutOverlappingItems(spans);
+  const gaps = (minute) => timelineNowGaps(spans, layout, minute);
+  assert.deepEqual(gaps(569), [{ start: 0, end: 1 }]);
+  assert.deepEqual(gaps(612), [{ start: 0, end: 0 }, { start: 0.5, end: 0.5 }, { start: 1, end: 1 }]);
+  assert.deepEqual(gaps(625), gaps(612));
+  assert.deepEqual(gaps(626), [{ start: 0, end: 0 }, { start: 0.5, end: 1 }]);
+  assert.deepEqual(gaps(645), gaps(569));
+});
+
 test("layoutOverlappingItems groups connected clusters into equal columns", () => {
   const placed = layoutOverlappingItems([
     { id: "a", startMin: 600, duration: 90 }, // 10:00 - 11:30
@@ -223,13 +239,17 @@ test("layoutOverlappingItems groups connected clusters into equal columns", () =
 });
 
 test("layoutOverlappingItems prevents visual overlap for short back-to-back blocks", () => {
-  // 11:45-12:00 (15m, visual 26px -> 12:11) touches 12:00-13:00 visually
-  const backToBackShort = layoutOverlappingItems([
-    { id: "change", startMin: 11 * 60 + 45, duration: 15 },
-    { id: "gym", startMin: 12 * 60, duration: 60 },
-  ]);
-  assert.deepEqual(backToBackShort.get("change"), { col: 0, totalCols: 2 });
-  assert.deepEqual(backToBackShort.get("gym"), { col: 1, totalCols: 2 });
+  const spans = [
+    { id: "change", startMin: 705, duration: 15 },
+    { id: "gym", startMin: 720, duration: 60 },
+  ];
+  const placed = layoutOverlappingItems(spans);
+  assert.deepEqual(placed.get("change"), { col: 0, totalCols: 1 });
+  assert.deepEqual(placed.get("gym"), { col: 0, totalCols: 1 });
+  assert.equal(timelineBlockHeight(spans, 705, 15), 15);
+  assert.equal(timelineBlockHeight(spans, 700, 15), 20);
+  assert.equal(timelineBlockHeight(spans, 660, 15), 26);
+  assert.deepEqual(timelineNowGaps(spans, placed, 720), [{ start: 0, end: 0 }, { start: 1, end: 1 }]);
 
   // 11:30-12:00 (30m) before 12:00-13:00 does NOT overlap visually -> both stay full width
   const backToBack30m = layoutOverlappingItems([
@@ -247,15 +267,15 @@ test("layoutOverlappingItems prevents visual overlap for short back-to-back bloc
   assert.deepEqual(gappedShort.get("short"), { col: 0, totalCols: 1 });
   assert.deepEqual(gappedShort.get("later"), { col: 0, totalCols: 1 });
 
-  // Three consecutive 15m blocks alternate across 2 columns instead of expanding to 3
+  // All three successive short tasks share one lane.
   const tripleShort = layoutOverlappingItems([
     { id: "s1", startMin: 11 * 60 + 45, duration: 15 },
     { id: "s2", startMin: 12 * 60, duration: 15 },
     { id: "s3", startMin: 12 * 60 + 15, duration: 15 },
   ]);
-  assert.deepEqual(tripleShort.get("s1"), { col: 0, totalCols: 2 });
-  assert.deepEqual(tripleShort.get("s2"), { col: 1, totalCols: 2 });
-  assert.deepEqual(tripleShort.get("s3"), { col: 0, totalCols: 2 });
+  assert.deepEqual(tripleShort.get("s1"), { col: 0, totalCols: 1 });
+  assert.deepEqual(tripleShort.get("s2"), { col: 0, totalCols: 1 });
+  assert.deepEqual(tripleShort.get("s3"), { col: 0, totalCols: 1 });
 });
 
 test("findAvailableSlot avoids occupied ranges and respects snapStep", () => {

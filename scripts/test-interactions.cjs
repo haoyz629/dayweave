@@ -2021,9 +2021,15 @@ async function run() {
       log('TIMELINE_NOTE_PREVIEW',{bounded:true,subtaskToggle:true,copyFullNote:true,timelineFocusCounts:3,narrowFallback:true});
       await rpc('Page.navigate',{url:`http://127.0.0.1:${port}/?focus-review`});
       await wait('location.search==="?focus-review" && document.querySelector(".dw-event-left .dw-focus-count")?.textContent==="2"');
-      const center = await js(() => {
-        const rect = document.querySelector('.dw-event-left .dw-focus-count').getBoundingClientRect();
-        return {x:rect.x+rect.width/2, y:rect.y+rect.height/2};
+      const center = await js(async () => {
+        // The initial timeline scroll dismisses pending tooltips. Let it settle before hovering.
+        await document.fonts.ready;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const target = document.querySelector('.dw-event-left .dw-focus-count');
+        const rect = target.getBoundingClientRect();
+        const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+        if (!target.contains(document.elementFromPoint(x, y))) throw Error('focus count is not hittable');
+        return {x, y};
       });
       await rpc('Input.dispatchMouseEvent',{type:'mouseMoved',...center});
       await wait('document.querySelector(".dw-tooltip-sub")?.textContent.includes("今日专注 1 次，25 分钟")');
@@ -2565,6 +2571,190 @@ async function run() {
       assert.equal(await evaluate('audit.snap.tasks.at(-1).title'), '整理需求');
       log('QUICK_NEW_TAG_CONFIRM',{createPair:true,directSubmitPair:true,taskFailRetry:true,pairRetry:true,cancelEscape:true,createWithColor:true,keepPlainText:true,tagOnly:true,tagOnlySubmit:true,subTagInherit:true,arrowFooterSelect:true,colorArrows:true,resumeTyping:true});
 
+      // 1) Quick capture #parent#child creation (both new + existing parent & new child)
+      const hashPairBeforePairs = await writes('create_tag_pair');
+      const hashPairBeforeTags = await writes('create_tag');
+      const hashPairBeforeTasks = await writes('create_task');
+      await js(() => document.querySelector('.dw-quick-input').focus());
+      await type('对账 #账务一级#账务二级');
+      await wait('document.querySelector(".dw-qc-ac-item.is-create-tag")?.textContent?.includes("同时新建两级标签「账务一级 / 账务二级」")');
+      await wait('document.querySelector(".dw-quick-preview .dw-qc-chip.is-pending-tag")?.textContent?.includes("账务二级")');
+      await press('Enter');
+      await wait('document.querySelector(".dw-top-capture .dw-qc-tag-confirm-name")?.textContent === "#账务一级 / 账务二级"');
+      await pointerOn('.dw-top-capture .dw-qc-tag-swatch[aria-label="琥珀"]');
+      await pointerOn('.dw-top-capture .dw-qc-tag-btn.is-primary');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_tag_pair").length === ${hashPairBeforePairs + 1} && document.activeElement.matches(".dw-quick-input") && document.activeElement.value === "对账 #账务二级 "`);
+      await press('Enter');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_task").length === ${hashPairBeforeTasks + 1} && !document.querySelector(".dw-top-capture .composer.opened")`);
+      const hashParent = await evaluate('audit.snap.tags.find(t=>t.name==="账务一级")');
+      const hashChild = await evaluate('audit.snap.tags.find(t=>t.name==="账务二级")');
+      assert.ok(hashParent && hashParent.color === 'amber' && hashChild && hashChild.parentId === hashParent.id && hashChild.color === 'amber');
+      const hashPairTask = await evaluate('audit.snap.tasks.at(-1)');
+      assert.equal(hashPairTask.title, '对账');
+      assert.equal(hashPairTask.tagId, hashChild.id);
+
+      await js(() => document.querySelector('.dw-quick-input').focus());
+      await type('核票 #账务一级#账务子二');
+      await wait('document.querySelector(".dw-qc-ac-item.is-create-tag")?.textContent?.includes("新建二级标签「账务一级 / 账务子二」")');
+      await press('Escape');
+      await wait('!document.querySelector(".dw-top-capture .dw-qc-ac-pop")');
+      await press('Enter');
+      await wait('document.querySelector(".dw-top-capture .dw-qc-tag-confirm-inherit")?.textContent?.includes("沿用一级标签的颜色")');
+      await wait('document.activeElement.matches(".dw-top-capture .dw-qc-tag-btn.is-primary")');
+      await press('Enter');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_tag").length === ${hashPairBeforeTags + 1} && audit.calls.filter(x=>x.cmd==="create_task").length === ${hashPairBeforeTasks + 2} && !document.querySelector(".dw-top-capture .composer.opened")`);
+      const hashSub2 = await evaluate('audit.snap.tags.find(t=>t.name==="账务子二")');
+      assert.ok(hashSub2 && hashSub2.parentId === hashParent.id && hashSub2.color === 'amber');
+      assert.equal(await evaluate('audit.snap.tasks.at(-1).title'), '核票');
+      assert.equal(await evaluate('audit.snap.tasks.at(-1).tagId'), hashSub2.id);
+
+      // 2) Timeline double-click & drag-select: live tag & priority syntax (no date/time hijacking) + tag-box creation (Day + Week)
+      await click('button[aria-label="日程"]');
+      await byText('.dw-view-switch button', '日');
+      await wait('document.querySelector(".dw-timeline-grid")');
+      const slotClickPt = await js(() => {
+        const grid = document.querySelector('.dw-timeline-grid');
+        grid.closest('.dw-timeline-scroll').scrollTop = 780;
+        const r = grid.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width * 0.5), y: Math.round(r.top + 840) }; // 14:00
+      });
+      await rpc('Input.dispatchMouseEvent', { type: 'mousePressed', ...slotClickPt, button: 'left', buttons: 1, clickCount: 1 });
+      await rpc('Input.dispatchMouseEvent', { type: 'mouseReleased', ...slotClickPt, button: 'left', clickCount: 1 });
+      await rpc('Input.dispatchMouseEvent', { type: 'mousePressed', ...slotClickPt, button: 'left', buttons: 1, clickCount: 2 });
+      await rpc('Input.dispatchMouseEvent', { type: 'mouseReleased', ...slotClickPt, button: 'left', clickCount: 2 });
+      await wait('document.activeElement?.closest(".dw-inline-create")');
+      await type('明天 15:00 接口联调 高优 #账务一级#账务二级');
+      await wait('document.querySelector(\'.dw-inline-create [aria-label="任务标签"]\')?.textContent?.includes("账务二级")');
+      await wait('document.querySelector(\'.dw-inline-create [aria-label="优先级"]\')?.textContent?.includes("P1")');
+      await wait('document.querySelector(".dw-grid-ghost-title")?.textContent === "明天 15:00 接口联调" && document.querySelector(".dw-grid-ghost.ev-amber .dw-prio-badge.is-p1")');
+      // Open tag box inside timeline popover, check no nested input border, and create #parent#child tag directly
+      await click('.dw-inline-create [aria-label="任务标签"]');
+      await wait('document.activeElement?.matches(".dw-tag-select-search-input")');
+      const tagInputStyle = await js(() => {
+        const s = getComputedStyle(document.querySelector('.dw-tag-select-search-input'));
+        return { borderTopWidth: s.borderTopWidth, bg: s.backgroundColor };
+      });
+      assert.equal(tagInputStyle.borderTopWidth, '0px');
+      assert.equal(tagInputStyle.bg, 'rgba(0, 0, 0, 0)');
+      await type('轴内父#轴内子');
+      await wait('document.querySelector(".dw-tag-select-create-btn")?.textContent?.includes("同时新建两级标签「轴内父 / 轴内子」")');
+      await pointerOn('.dw-tag-select-swatch[aria-label="翠绿"]');
+      await click('.dw-tag-select-create-btn');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_tag_pair").length === ${hashPairBeforePairs + 2} && !document.querySelector(".dw-tag-select-menu")`);
+      await wait('document.querySelector(\'.dw-inline-create [aria-label="任务标签"]\')?.textContent?.includes("轴内子") && document.querySelector(".dw-grid-ghost.ev-emerald")');
+      assert.equal(await evaluate('document.querySelector(".dw-inline-create input").value'), '明天 15:00 接口联调 高优');
+      await press('Enter');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_task").length === ${hashPairBeforeTasks + 3} && !document.querySelector(".dw-inline-create")`);
+      const inlineCreatedTag = await evaluate('audit.snap.tags.find(t=>t.name==="轴内子")');
+      const inlineClickTask = await evaluate('audit.snap.tasks.at(-1)');
+      assert.equal(inlineClickTask.title, '明天 15:00 接口联调');
+      assert.equal(inlineClickTask.priority, 'P1');
+      assert.equal(inlineClickTask.tagId, inlineCreatedTag.id);
+      assert.equal(inlineClickTask.startMin, 840);
+      assert.equal(inlineClickTask.date, '2026-10-01');
+
+      // Drag-select on DayTimeline: verify # autocomplete omits #全天 and creates tag pair on submit
+      const dragFrom = await js(() => {
+        const grid = document.querySelector('.dw-timeline-grid');
+        grid.closest('.dw-timeline-scroll').scrollTop = 900;
+        const r = grid.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width * 0.5), y: Math.round(r.top + 962) }; // 16:00
+      });
+      await rpc('Input.dispatchMouseEvent', { type: 'mousePressed', ...dragFrom, button: 'left', buttons: 1, clickCount: 1 });
+      await rpc('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragFrom.x, y: dragFrom.y + 45, buttons: 1 });
+      await rpc('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dragFrom.x, y: dragFrom.y + 45, button: 'left', clickCount: 1 });
+      await wait('document.activeElement?.closest(".dw-inline-create")');
+      await type('框选复盘 #');
+      await wait('document.querySelector(".dw-inline-create .dw-qc-ac-pop")');
+      assert.equal(await evaluate('[...document.querySelectorAll(".dw-inline-create .dw-qc-ac-item")].some(el=>el.textContent.includes("全天"))'), false, 'timeline autocomplete must omit #全天');
+      await type('框选父#框选子 中优');
+      await press('Enter');
+      await wait('document.querySelector(".dw-inline-create .dw-qc-tag-confirm-name")?.textContent === "#框选父 / 框选子" && document.activeElement?.matches(".dw-inline-create .dw-qc-tag-btn.is-primary")');
+      await press('Enter');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_tag_pair").length === ${hashPairBeforePairs + 3} && audit.calls.filter(x=>x.cmd==="create_task").length === ${hashPairBeforeTasks + 4} && !document.querySelector(".dw-inline-create")`);
+      const dragSelectTask = await evaluate('audit.snap.tasks.at(-1)');
+      assert.equal(dragSelectTask.title, '框选复盘');
+      assert.equal(dragSelectTask.priority, 'P2');
+      assert.equal(dragSelectTask.tagId, await evaluate('audit.snap.tags.find(t=>t.name==="框选子").id'));
+      assert.equal(dragSelectTask.startMin, 960);
+
+      // WeekView inline create: live tag & priority syntax + ghost update
+      await byText('.dw-view-switch button', '周');
+      await wait('document.querySelector("[data-week-col=\\"2026-10-01\\"]")');
+      const wkSlotPt = await js(() => {
+        const col = document.querySelector('[data-week-col="2026-10-01"]');
+        col.closest('.dw-week-scroll').scrollTop = 660;
+        const r = col.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width * 0.5), y: Math.round(r.top + 720) }; // 12:00
+      });
+      await rpc('Input.dispatchMouseEvent', { type: 'mousePressed', ...wkSlotPt, button: 'left', buttons: 1, clickCount: 1 });
+      await rpc('Input.dispatchMouseEvent', { type: 'mouseReleased', ...wkSlotPt, button: 'left', clickCount: 1 });
+      await rpc('Input.dispatchMouseEvent', { type: 'mousePressed', ...wkSlotPt, button: 'left', buttons: 1, clickCount: 2 });
+      await rpc('Input.dispatchMouseEvent', { type: 'mouseReleased', ...wkSlotPt, button: 'left', clickCount: 2 });
+      await wait('document.activeElement?.closest(".dw-wk-inline-create")');
+      await type('周视图联调 高优 #轴内子');
+      await wait('document.querySelector(\'.dw-wk-inline-create [aria-label="任务标签"]\')?.textContent?.includes("轴内子") && document.querySelector(\'.dw-wk-inline-create [aria-label="优先级"]\')?.textContent?.includes("P1")');
+      await wait('document.querySelector(".dw-wk-ghost.is-inline.ev-emerald .dw-wk-ghost-title")?.textContent === "周视图联调" && document.querySelector(".dw-wk-ghost.is-inline .dw-wk-prio-dot.is-p1")');
+      await press('Enter');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_task").length === ${hashPairBeforeTasks + 5} && !document.querySelector(".dw-wk-inline-create")`);
+      assert.equal(await evaluate('audit.snap.tasks.at(-1).title'), '周视图联调');
+      assert.equal(await evaluate('audit.snap.tasks.at(-1).tagId'), inlineCreatedTag.id);
+      assert.equal(await evaluate('audit.snap.tasks.at(-1).priority'), 'P1');
+
+      // 3) Top detailed CreateModal: full quick syntax live sync + modal-contained Tag Box creation + quick #parent#child confirm
+      await click('.dw-quick-detail-btn');
+      await wait('document.activeElement?.placeholder?.includes("标题")');
+      await type('明天 下午4点 季度评审 半小时 高优 #账务二级');
+      await wait('document.querySelector(\'.dw-modal [aria-label="安排方式"]\')?.textContent?.includes("固定时段")');
+      await wait('document.querySelector(\'.dw-modal [aria-label="任务标签"]\')?.textContent?.includes("账务二级")');
+      await wait('document.querySelector(\'.dw-modal [aria-label="优先级"]\')?.textContent?.includes("P1")');
+      await wait('document.querySelector(\'.dw-modal [aria-label="目标日期"]\')?.textContent?.includes("2026-10-02")');
+      assert.equal(await evaluate('document.querySelector(".dw-modal-quick-title")?.textContent'), '季度评审');
+      assert.equal(await evaluate('document.querySelector(".dw-modal .dw-time-field-input")?.value'), '16:00');
+      assert.equal(await evaluate('document.querySelector(".dw-modal .dw-dur-quick-btn.is-accent")?.textContent?.trim()'), '30m');
+      // Tag Box inside modal: portal containment, layered Escape, and inline 2-level tag creation
+      await click('.dw-modal [aria-label="任务标签"]');
+      await wait('document.querySelector(".dw-modal .dw-tag-select-menu") && document.activeElement?.matches(".dw-tag-select-search-input")');
+      await press('Escape');
+      await wait('!document.querySelector(".dw-tag-select-menu") && !!document.querySelector(".dw-modal") && document.activeElement?.getAttribute("aria-label") === "任务标签"');
+      await click('.dw-modal [aria-label="任务标签"]');
+      await wait('document.activeElement?.matches(".dw-tag-select-search-input")');
+      await type('弹窗父#弹窗子');
+      await wait('document.querySelector(".dw-modal .dw-tag-select-swatch[aria-label=\\"玫红\\"]") && document.querySelector(".dw-modal .dw-tag-select-create-btn")');
+      await pointerOn('.dw-modal .dw-tag-select-swatch[aria-label="玫红"]');
+      await click('.dw-modal .dw-tag-select-create-btn');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_tag_pair").length === ${hashPairBeforePairs + 4} && !document.querySelector(".dw-tag-select-menu")`);
+      await wait('document.querySelector(\'.dw-modal [aria-label="任务标签"]\')?.textContent?.includes("弹窗子")');
+      await click('.dw-modal button[type=submit]');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_task").length === ${hashPairBeforeTasks + 6} && !document.querySelector(".dw-modal")`);
+      const modalTask = await evaluate('audit.snap.tasks.at(-1)');
+      assert.equal(modalTask.title, '季度评审');
+      assert.equal(modalTask.mode, 'timeline');
+      assert.equal(modalTask.date, '2026-10-02');
+      assert.equal(modalTask.startMin, 960);
+      assert.equal(modalTask.duration, 30);
+      assert.equal(modalTask.priority, 'P1');
+      assert.equal(modalTask.tagId, await evaluate('audit.snap.tags.find(t=>t.name==="弹窗子").id'));
+
+      // CreateModal direct quick #parent#child submit with confirmation + layered Escape + single active CTA
+      await click('.dw-quick-detail-btn');
+      await wait('document.activeElement?.placeholder?.includes("标题")');
+      await type('全天 发版检查 #新弹窗父#新弹窗子');
+      await wait('document.querySelector(".dw-modal .dw-qc-ac-item.is-create-tag")?.textContent?.includes("同时新建两级标签")');
+      await wait('document.querySelector(\'.dw-modal [aria-label="任务标签"].is-pending-tag\')?.textContent?.includes("待新建")');
+      await press('Escape');
+      await wait('!document.querySelector(".dw-modal .dw-qc-ac-pop") && !!document.querySelector(".dw-modal")');
+      await press('Enter');
+      await wait('document.querySelector(".dw-modal .dw-qc-tag-confirm-name")?.textContent === "#新弹窗父 / 新弹窗子" && document.activeElement?.matches(".dw-modal .dw-qc-tag-btn.is-primary")');
+      assert.equal(await evaluate('document.querySelector(".dw-modal .dw-modal-footer button[type=submit]")?.disabled'), true, 'modal footer primary CTA must be disabled while tag confirm is active');
+      await press('Enter');
+      await wait(`audit.calls.filter(x=>x.cmd==="create_tag_pair").length === ${hashPairBeforePairs + 5} && audit.calls.filter(x=>x.cmd==="create_task").length === ${hashPairBeforeTasks + 7} && !document.querySelector(".dw-modal")`);
+      const modalQuickPairTask = await evaluate('audit.snap.tasks.at(-1)');
+      assert.equal(modalQuickPairTask.title, '发版检查');
+      assert.equal(modalQuickPairTask.mode, 'flex');
+      assert.equal(modalQuickPairTask.tagId, await evaluate('audit.snap.tags.find(t=>t.name==="新弹窗子").id'));
+      log('QUICK_SYNTAX_AND_TAG_BOX', { quickHashPair: true, quickHashSub: true, dayClickLive: true, dayDragSelect: true, weekInlineLive: true, tagBoxCreate: true, modalQuickSync: true, modalTagBoxCreate: true, modalQuickPair: true });
+
       await rpc('Emulation.setFocusEmulationEnabled',{enabled:true});
       await rpc('Page.navigate',{url:`http://127.0.0.1:${port}/?window=floating&capsule`});
       const capInput = '.dw-fl-cap-quick input';
@@ -2834,18 +3024,22 @@ async function run() {
                 && Math.abs(rect.width - rect.height) <= 1;
             }), `${theme} ${view}: expand/collapse toggle must be icon-only`);
           }
-          assert.ok(await js(() => {
+          const hasNotes = !['week-board', 'month-board'].includes(view);
+          assert.ok(await js((hasNotes) => {
             const header = document.querySelector('.dw-fl-head');
             const headRect = header.getBoundingClientRect();
             const swRect = header.querySelector('.dw-fl-view-switch').getBoundingClientRect();
             const centered = Math.abs((swRect.left + swRect.width / 2) - (headRect.left + headRect.width / 2)) <= 1.5;
             const controls = [...header.querySelectorAll('button')];
             const title = header.querySelector('.dw-fl-title');
-            return centered && controls.length===7 && controls[5].ariaLabel==='浮窗设置' && controls[6].ariaLabel==='收起为精简悬浮条' && title.scrollWidth<=title.clientWidth && controls.every((el,i)=>{
+            return centered && controls.length === (hasNotes ? 8 : 7)
+              && Boolean(header.querySelector('.dw-fl-notes-trigger')) === hasNotes
+              && controls.at(-2).ariaLabel === '浮窗设置' && controls.at(-1).ariaLabel === '收起为精简悬浮条'
+              && title.scrollWidth <= title.clientWidth && controls.every((el,i)=>{
               const rect = el.getBoundingClientRect();
               return rect.right<=innerWidth && el.scrollWidth<=el.clientWidth && (!i || controls[i-1].getBoundingClientRect().right<rect.left);
             });
-          }), `${theme} ${view}: overlapping, off-center, or truncated header`);
+          }, hasNotes), `${theme} ${view}: overlapping, off-center, or truncated header`);
         }
       }
       await rpc('Emulation.setDeviceMetricsOverride',{width:368,height:312,deviceScaleFactor:1,mobile:false});
@@ -3179,7 +3373,7 @@ async function run() {
       assert.equal(headerMetrics.truncated, false, 'floating header date must not be truncated at 364px');
       assert.ok(headerMetrics.gapTitleToSwitch >= 4 && headerMetrics.gapSwitchToTools >= 4, 'floating header columns must not overlap');
       assert.equal(headerMetrics.toolsInsideHead, true, 'floating header tools must stay inside 364px header');
-      assert.deepEqual(headerMetrics.toolOrder, ['打开番茄浮窗','浮窗设置','收起为精简悬浮条']);
+      assert.deepEqual(headerMetrics.toolOrder, ['展开便签侧栏','打开番茄浮窗','浮窗设置','收起为精简悬浮条']);
       assert.equal(headerMetrics.leftLockBadge, false);
       await click('.dw-fl-tools [aria-label="打开番茄浮窗"]');
       assert.equal(await writes('toggle_pomodoro_window'),1);
@@ -3222,7 +3416,7 @@ async function run() {
       assert.equal(await writes('begin_floating_drag'),0,'clicking floating header title must not start drag');
       assert.deepEqual(
         await evaluate(`audit.calls.filter(c=>c.cmd===${JSON.stringify(openMain)}).at(-1).args`),
-        {date:'2026-10-01', taskId:null, calendarView:'day'},
+        {date:'2026-10-01', taskId:null, calendarView:'day', module:null, noteId:null},
       );
       await pointerAction('.dw-fl-title-btn', 2, 1);
       await wait(`audit.calls.filter(c=>c.cmd===${JSON.stringify(openMain)}).length===2`);
@@ -3505,7 +3699,8 @@ async function run() {
       assert.equal(dayHeaderBefore.progressAfterHeading, true);
       assert.equal(dayHeaderBefore.progressBeforeNav, true);
       assert.equal(dayHeaderBefore.hasTodayBtn, false, 'today button must be hidden on today in day view');
-      assert.equal(dayHeaderBefore.progressVal, '暂无安排');
+      assert.equal(dayHeaderBefore.progressVal, '0/1', 'all-day parent counts even with an empty timeline');
+      assert.equal(await evaluate('document.querySelector(".dw-timeline-empty-card").textContent.trim()'), '暂无定时安排，双击空白处添加');
       assert.equal(dayHeaderBefore.hasEmpty, true);
 
       await click('.dw-day-allday-bar .dw-allday-sub-btn');
@@ -3553,7 +3748,7 @@ async function run() {
       await mouse('mouseMoved', dropTarget, 1);
       await wait('document.querySelector(".dw-grid-ghost")?.style.top === "750px"');
       await mouse('mouseReleased', dropTarget, 0);
-      await wait('document.querySelector(".dw-progress-val")?.textContent?.trim() === "0/1"');
+      await wait('document.querySelector(".dw-progress-val")?.textContent?.trim() === "0/2"');
       assert.equal(await writes('set_subtask_schedule'), 1);
       assert.deepEqual(await evaluate('audit.calls.findLast(x=>x.cmd==="set_subtask_schedule").args'), {
         taskId: 'audit-task',
@@ -3562,16 +3757,16 @@ async function run() {
       });
       // Return subtask to flex list and verify single-click quick schedule still works
       await click('.dw-events-layer .dw-event-block button[aria-label^="退回全天/多日任务"]');
-      await wait('document.querySelector(".dw-subtask-arrange") && document.querySelector(".dw-progress-val")?.textContent?.trim() === "暂无安排"');
+      await wait('document.querySelector(".dw-subtask-arrange") && document.querySelector(".dw-progress-val")?.textContent?.trim() === "0/1"');
       await click('.dw-subtask-arrange');
-      await wait('document.querySelector(".dw-progress-val")?.textContent?.trim() === "0/1"');
+      await wait('document.querySelector(".dw-progress-val")?.textContent?.trim() === "0/2"');
       assert.equal(await count('.dw-timeline-empty'), 0, 'scheduled subtask must clear timeline empty card');
       assert.equal(await js(() => {
         const dot = document.querySelector('.dw-minical-cell[data-date="2026-10-01"] .dw-minical-dot');
         return Boolean(dot && !dot.classList.contains('is-flex'));
       }), true, 'scheduled subtask must upgrade mini-calendar dot to timeline');
       await click('.dw-events-layer .dw-event-block input[type=checkbox]');
-      await wait('document.querySelector(".dw-progress-val")?.textContent?.trim() === "1/1"');
+      await wait('document.querySelector(".dw-progress-val")?.textContent?.trim() === "1/2"');
 
       await click('.dw-step-group button[aria-label="后一天"]');
       await wait('[...document.querySelectorAll(".dw-step-group button")].some(b => b.textContent.trim() === "回到今天")');
@@ -3610,8 +3805,9 @@ async function run() {
       await wait('[...document.querySelectorAll(".dw-canvas-header .dw-step-group button")].some(b => b.textContent.trim() === "回到今天")');
       await byText('.dw-canvas-header .dw-step-group button', '回到今天');
       await wait('![...document.querySelectorAll(".dw-canvas-header .dw-step-group button")].some(b => b.textContent.trim() === "回到今天")');
-      assert.equal(await evaluate('document.querySelector(".dw-month-day-progress")?.textContent?.trim()'), '0/1', 'month left panel must not include scheduled subtasks');
-      log('DAY_HEADER_AND_SUBTASK_PROGRESS',{leftProgress:true,scheduledSubtaskCounted:true,emptyCleared:true,todayBtnHiddenOnToday:true,stableAt1280And960:true,monthUnchanged:true});
+      assert.equal(await evaluate('document.querySelector(".dw-month-day-progress")?.textContent?.trim()'), '1/2', 'month progress matches day including scheduled subtasks');
+      assert.equal(await count('.dw-month-day-panel .dw-woven-item'), 1, 'scheduled subtasks remain nested in the month list');
+      log('DAY_HEADER_AND_SUBTASK_PROGRESS',{leftProgress:true,scheduledSubtaskCounted:true,emptyCleared:true,todayBtnHiddenOnToday:true,stableAt1280And960:true,monthProgressMatches:true});
 
       await switchWindow('?postpone=dark');
       const action = 'button[aria-label="推迟一天"]';
@@ -3754,7 +3950,7 @@ async function run() {
       // 5) AllTasksView: switch tab, filter search, scroll -> switch away -> click back directly
       await click('button[aria-label="全部任务管理"]');
       await wait('document.querySelector(".dw-task-row")');
-      await clickContains('.dw-tab-group button', '进行中');
+      await clickContains('.dw-tab-group button', '未完成');
       await js(() => {
         const input = document.querySelector('.dw-search-wrap input');
         input.focus();
@@ -3843,7 +4039,7 @@ async function run() {
       // 9) Direct re-entries across all modules via IconRail must restore each page's previous position & filters
       await click('button[aria-label="全部任务管理"]');
       await wait('document.querySelector(".dw-task-row")');
-      assert.ok(await evaluate('document.querySelector(".dw-tab-group button.is-active")?.textContent.includes("进行中")'), '全部任务 must restore active tab');
+      assert.ok(await evaluate('document.querySelector(".dw-tab-group button.is-active")?.textContent.includes("未完成")'), '全部任务 must restore active tab');
       assert.equal(await evaluate('document.querySelector(".dw-search-wrap input")?.value'), 'Nav', '全部任务 must restore search');
       assertScrollNear(await getScroll('.dw-module-body'), tasksTarget, '全部任务 must restore scrollTop');
 
@@ -3997,6 +4193,22 @@ async function run() {
       });
       assert.equal(weekAlign.headCount, 7);
       assert.ok(weekAlign.maxDrift < 1, `Week columns must align within 1px, got ${weekAlign.maxDrift}`);
+
+      await rpc('Emulation.setDeviceMetricsOverride', {width:960,height:640,deviceScaleFactor:1,mobile:false});
+      await wait('document.querySelector(".dw-week-panel-toggle").offsetWidth > 0');
+      assert.ok(await js(() => {
+        const scroll = document.querySelector('.dw-week-scroll');
+        const heads = [...document.querySelectorAll('.dw-week-day-head')];
+        return scroll.scrollWidth <= scroll.clientWidth + 1 &&
+          heads.every(h => h.getBoundingClientRect().right <= innerWidth + 0.5) &&
+          getComputedStyle(document.querySelector('.dw-left-panel')).visibility === 'hidden';
+      }), 'all seven days must fit the minimum window before opening the task panel');
+      await click('.dw-week-panel-toggle');
+      await wait('document.querySelector(".dw-week-panel-toggle").ariaExpanded === "true"');
+      await press('Escape');
+      await wait('document.querySelector(".dw-week-panel-toggle").ariaExpanded === "false"');
+      await rpc('Emulation.setDeviceMetricsOverride', {width:1280,height:800,deviceScaleFactor:1,mobile:false});
+      await wait('getComputedStyle(document.querySelector(".dw-left-panel")).visibility === "visible"');
 
       assert.deepEqual(await navigationWrites(), beforeWrites);
       log('NAVIGATION_VIEW_MEMORY', {

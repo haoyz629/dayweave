@@ -1082,7 +1082,7 @@ export function NotesView({
   };
 
   return (
-    <main ref={viewRef} className="dw-notes-view" aria-label="便签">
+    <main ref={viewRef} className={`dw-notes-view${noteGroups.length === 0 && !creatingGroupOpen ? " is-ungrouped" : ""}`} aria-label="便签">
       {/* Pane 1: Independent Note Groups (Single-level Notebooks) */}
       <aside className="dw-notes-groups-rail" aria-label="便签分组">
         <div className="dw-notes-groups-head">
@@ -1347,6 +1347,14 @@ export function NotesView({
                 </button>
               )}
             </div>
+            <button
+              type="button"
+              className="dw-btn-ghost dw-btn-sm dw-notes-add-first-group"
+              aria-label="新建分组"
+              onClick={() => setCreatingGroupOpen(true)}
+            >
+              + 分组
+            </button>
           </div>
         </div>
 

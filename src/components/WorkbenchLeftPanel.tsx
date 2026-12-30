@@ -24,6 +24,7 @@ import { buildMiniCalDotMap } from "../utils/miniCalDots";
 import { formatUpcomingSchedule, formatUpcomingWhen, selectUpcomingTasks } from "../utils/floatingUpcoming";
 import type { WorkbenchLeftPanelSnapshot } from "../utils/workspaceViewState";
 import { FluentSelect } from "./FluentSelect";
+import { scheduledChildrenOn } from "./ScheduledSubtaskBlock";
 import { taskTip, tip } from "./TooltipHost";
 import { AllTaskSubtasks } from "./AllTaskSubtasks";
 import { PostponeDayButton, PostponeTomorrowIcon } from "./PostponeDayButton";
@@ -409,7 +410,7 @@ export function WorkbenchLeftPanel({
       .filter((t) => t.mode === "timeline" && t.date === selectedDate)
       .map((t) => ({ kind: "task" as const, id: t.id, startMin: t.startMin, duration: t.duration, done: t.done, task: t }));
     const dayOccs = occurrences
-      .filter((o) => o.mode === "timeline" && o.occurrenceDate === selectedDate)
+      .filter((o) => o.mode === "timeline" && !o.skipped && o.occurrenceDate === selectedDate)
       .map((o) => ({
         kind: "occ" as const,
         id: o.id,
@@ -489,7 +490,11 @@ export function WorkbenchLeftPanel({
   );
 
   const totalDayCount = wovenItems.length + totalFlexCount;
+  // Scheduled children are listed under their parent, but count separately in day progress.
+  const dayChildren = useMemo(() => isMonth ? scheduledChildrenOn(tasks, selectedDate) : [], [isMonth, tasks, selectedDate]);
+  const progressCount = totalDayCount + dayChildren.length;
   const totalDayDoneCount =
+    dayChildren.filter((item) => item.subtask.done).length +
     wovenItems.filter((item) => item.done).length +
     flexTasks.filter((t) => t.done).length +
     flexOccurrences.filter((o) => o.done).length;
@@ -579,7 +584,7 @@ export function WorkbenchLeftPanel({
   }
 
   return (
-    <div className="dw-left-panel">
+    <div id="workbench-left-panel" className="dw-left-panel">
       {/* TOP AREA: Adaptive between Day Mini-Calendar and Month Full-Day Task Preview List */}
       {!isMonth ? (
         <div className="dw-minical-wrap">
@@ -710,8 +715,11 @@ export function WorkbenchLeftPanel({
             <div style={{ minWidth: 0 }}>
               <div className="dw-month-day-title-row">
                 <span className="dw-month-day-date tabular-nums">{formatDateShortCn(selectedDate)}</span>
-                <span className="dw-month-day-progress tabular-nums">
-                  {totalDayCount > 0 ? `${totalDayDoneCount}/${totalDayCount}` : "0 项"}
+                <span
+                  className="dw-month-day-progress tabular-nums"
+                  {...(dayChildren.length ? tip(`当日进度含 ${dayChildren.length} 项独立排期的子任务`, { side: "bottom" }) : {})}
+                >
+                  {progressCount > 0 ? `${totalDayDoneCount}/${progressCount}` : "0 项"}
                 </span>
               </div>
               <div className="dw-month-day-sub">{getDateSubtitle(selectedDate, showLunar)}</div>
@@ -775,6 +783,7 @@ export function WorkbenchLeftPanel({
                       tabIndex={0}
                       onClick={() => onOpenInspector(t.id)}
                       onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
                           onOpenInspector(t.id);
@@ -789,6 +798,7 @@ export function WorkbenchLeftPanel({
                         <input
                           type="checkbox"
                           className="dw-checkbox"
+                          aria-label={`完成：${t.title}`}
                           checked={t.done}
                           onClick={(e) => e.stopPropagation()}
                           onChange={() => onToggleTaskDone(t)}
@@ -861,6 +871,7 @@ export function WorkbenchLeftPanel({
                       tabIndex={0}
                       onClick={() => (onOpenOccurrenceInspector ? onOpenOccurrenceInspector(occ) : onInspectRecurringRule?.(occ.ruleId))}
                       onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
                           if (onOpenOccurrenceInspector) onOpenOccurrenceInspector(occ);
@@ -874,6 +885,7 @@ export function WorkbenchLeftPanel({
                           type="checkbox"
                           className="dw-checkbox"
                           style={{ marginTop: 2 }}
+                          aria-label={`完成：${occ.title}`}
                           checked={occ.done}
                           onClick={(e) => e.stopPropagation()}
                           onChange={() => onToggleOccurrenceDone(occ)}
@@ -988,6 +1000,7 @@ export function WorkbenchLeftPanel({
                         tabIndex={0}
                         onClick={() => onOpenInspector(ev.id)}
                         onKeyDown={(e) => {
+                          if (e.target !== e.currentTarget) return;
                           if (e.key === "Enter" || e.key === " ") {
                             e.preventDefault();
                             onOpenInspector(ev.id);
@@ -1003,6 +1016,7 @@ export function WorkbenchLeftPanel({
                             type="checkbox"
                             className="dw-checkbox"
                             style={{ marginTop: 2 }}
+                            aria-label={`完成：${ev.title}`}
                             checked={ev.done}
                             onClick={(e) => e.stopPropagation()}
                             onChange={() => onToggleTaskDone(ev)}
@@ -1088,6 +1102,7 @@ export function WorkbenchLeftPanel({
                       tabIndex={0}
                       onClick={() => (onOpenOccurrenceInspector ? onOpenOccurrenceInspector(occ) : onInspectRecurringRule?.(occ.ruleId))}
                       onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
                           if (onOpenOccurrenceInspector) onOpenOccurrenceInspector(occ);
@@ -1101,6 +1116,7 @@ export function WorkbenchLeftPanel({
                           type="checkbox"
                           className="dw-checkbox"
                           style={{ marginTop: 2 }}
+                          aria-label={`完成：${occ.title}`}
                           checked={occ.done}
                           onClick={(e) => e.stopPropagation()}
                           onChange={() => onToggleOccurrenceDone(occ)}
@@ -1346,7 +1362,23 @@ export function WorkbenchLeftPanel({
               }}
             >
               {poolItems.length === 0 ? (
-                <div className="dw-pool-empty">当前筛选下暂无待安排任务</div>
+                <div className="dw-pool-empty">
+                  {poolFilter !== "all" || effectivePoolTagFilter !== "all" ? (
+                    <>
+                      当前筛选下暂无待安排任务
+                      <button
+                        type="button"
+                        className="dw-pool-clear"
+                        onClick={() => {
+                          setPoolFilter("all");
+                          setPoolTagFilter("all");
+                        }}
+                      >
+                        清除筛选
+                      </button>
+                    </>
+                  ) : "暂无待安排任务"}
+                </div>
               ) : (
                 poolItems.map((t) => {
                   const showPop = durPopoverId === t.id;
@@ -1523,6 +1555,7 @@ export function WorkbenchLeftPanel({
                                 ? `${formatDateShortCn(t.dateStart)} 全天`
                                 : "全天",
                             priority: t.priority,
+                            tag: tg,
                             tagName: getTagFullPath(tags, tg) || undefined,
                             subtasks: t.subtasks.length > 0 ? `${subDone}/${t.subtasks.length}` : undefined,
                             note: t.note,
@@ -1619,6 +1652,7 @@ export function WorkbenchLeftPanel({
                             title: occ.title,
                             period: isWeek ? `${formatDateShortCn(occ.occurrenceDate)} 全天 · 重复` : "全天 · 重复",
                             priority: occ.priority,
+                            tag: tg,
                             tagName: getTagFullPath(tags, tg) || undefined,
                             subtasks: occSubs.length > 0 ? `${subDone}/${occSubs.length}` : undefined,
                             note: occ.note,
@@ -1746,6 +1780,7 @@ export function WorkbenchLeftPanel({
                       title: t.title,
                       schedule: formatUpcomingSchedule(t, todayDate),
                       priority: t.priority,
+                      tag: tagMap.get(t.tagId),
                       tagName: getTagFullPath(tags, tagMap.get(t.tagId)) || undefined,
                       note: t.note,
                     },

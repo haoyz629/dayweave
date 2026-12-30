@@ -704,8 +704,24 @@ export function InsightsBoardView({
     setSearch("");
   }
 
+  function renderRate(rate: number | null, empty: string, detail: string, tone = "") {
+    return (
+      <>
+        <div className="dw-insights-kpi-val-row">
+          <span className="dw-insights-kpi-val tabular-nums">{rate === null ? "—" : `${rate}%`}</span>
+          <span className="dw-insights-kpi-sub">{rate === null ? empty : detail}</span>
+        </div>
+        {rate !== null && (
+          <div className="dw-insights-kpi-bar">
+            <div className={`dw-insights-kpi-bar-fill ${tone}`} style={{ width: `${rate}%` }} />
+          </div>
+        )}
+      </>
+    );
+  }
+
   function renderDeltaBadge(val: number | null, suffix: string) {
-    if (val === null) return <span className="dw-insights-kpi-delta is-flat">无上期</span>;
+    if (val === null) return null;
     if (val > 0) return <span className="dw-insights-kpi-delta is-up">+{val}{suffix}</span>;
     if (val < 0) return <span className="dw-insights-kpi-delta is-down">{val}{suffix}</span>;
     return <span className="dw-insights-kpi-delta is-flat">持平</span>;
@@ -1044,18 +1060,12 @@ export function InsightsBoardView({
                   <span className="dw-insights-kpi-label">周期完成率</span>
                   {renderDeltaBadge(reviewKpis.rateDelta, "%")}
                 </div>
-                <div className="dw-insights-kpi-val-row">
-                  <span className="dw-insights-kpi-val tabular-nums">{reviewKpis.rate}%</span>
-                  <span className="dw-insights-kpi-sub">
-                    主任务 {reviewKpis.done}/{reviewKpis.total}
-                    {reviewKpis.subtasksTotal > 0
-                      ? ` · 含子任务 ${reviewKpis.subtasksDone}/${reviewKpis.subtasksTotal}`
-                      : ""}
-                  </span>
-                </div>
-                <div className="dw-insights-kpi-bar">
-                  <div className="dw-insights-kpi-bar-fill" style={{ width: `${reviewKpis.rate}%` }} />
-                </div>
+                {renderRate(
+                  reviewKpis.rate,
+                  "本周期没有任务",
+                  `主任务 ${reviewKpis.done}/${reviewKpis.total}` +
+                    (reviewKpis.subtasksTotal ? ` · 含子任务 ${reviewKpis.subtasksDone}/${reviewKpis.subtasksTotal}` : ""),
+                )}
               </article>
 
               <button
@@ -1068,15 +1078,10 @@ export function InsightsBoardView({
                   <span className="dw-insights-kpi-label">P1 重点达成率</span>
                   {renderDeltaBadge(reviewKpis.p1Delta, "%")}
                 </div>
-                <div className="dw-insights-kpi-val-row">
-                  <span className="dw-insights-kpi-val tabular-nums">{reviewKpis.p1Rate}%</span>
-                  <span className="dw-insights-kpi-sub">
-                    已完成 {reviewKpis.p1Done} / {reviewKpis.p1Total} 项重点
-                  </span>
-                </div>
-                <div className="dw-insights-kpi-bar">
-                  <div className="dw-insights-kpi-bar-fill is-emerald" style={{ width: `${reviewKpis.p1Rate}%` }} />
-                </div>
+                {renderRate(
+                  reviewKpis.p1Rate, "本周期没有 P1 任务",
+                  `已完成 ${reviewKpis.p1Done} / ${reviewKpis.p1Total} 项重点`, "is-emerald",
+                )}
               </button>
 
               <button
@@ -1087,17 +1092,14 @@ export function InsightsBoardView({
               >
                 <div className="dw-insights-kpi-top">
                   <span className="dw-insights-kpi-label">重复事项打卡率</span>
-                  <span className="dw-insights-kpi-delta is-up">连续 {reviewKpis.recStreak} 天</span>
+                  {reviewKpis.recRate !== null && (
+                    <span className="dw-insights-kpi-delta is-up">连续 {reviewKpis.recStreak} 天</span>
+                  )}
                 </div>
-                <div className="dw-insights-kpi-val-row">
-                  <span className="dw-insights-kpi-val tabular-nums">{reviewKpis.recRate}%</span>
-                  <span className="dw-insights-kpi-sub">
-                    已达成 {reviewKpis.recDone} / {reviewKpis.recTotal} 次
-                  </span>
-                </div>
-                <div className="dw-insights-kpi-bar">
-                  <div className="dw-insights-kpi-bar-fill is-amber" style={{ width: `${reviewKpis.recRate}%` }} />
-                </div>
+                {renderRate(
+                  reviewKpis.recRate, "本周期没有重复事项",
+                  `已达成 ${reviewKpis.recDone} / ${reviewKpis.recTotal} 次`, "is-amber",
+                )}
               </button>
 
               <button
@@ -1421,9 +1423,15 @@ export function InsightsBoardView({
                 const todayIdx = curveBuckets.findIndex((b) => b.from <= todayDate && b.to >= todayDate);
                 const planPts: [number, number][] = observedIdx.map((i) => [xCenter(i), yOf(curveBuckets[i].planned)]);
                 const donePts: [number, number][] = observedIdx.map((i) => [xCenter(i), yOf(curveBuckets[i].completed)]);
-                const ratePts: [number, number][] = observedIdx.map((i) => [xCenter(i), yOf(curveBuckets[i].rate)]);
                 const donePath = smoothSvgPath(donePts);
-                const ratePath = smoothSvgPath(ratePts);
+                // A day with no planned tasks breaks the line, even between two real zeroes.
+                const rateSegments: [number, number][][] = [];
+                for (const i of observedIdx) {
+                  const rate = curveBuckets[i].rate;
+                  if (rate === null) continue;
+                  if (i === 0 || curveBuckets[i - 1].rate === null) rateSegments.push([]);
+                  rateSegments[rateSegments.length - 1].push([xCenter(i), yOf(rate)]);
+                }
                 const barW = Math.max(6, Math.min(34, stepX * 0.56));
                 const baseDotR = curveBuckets.length > 20 ? 3 : 4;
                 const isBucketFocused = (b: (typeof curveBuckets)[number]) =>
@@ -1582,18 +1590,24 @@ export function InsightsBoardView({
                           strokeDasharray="4 4"
                           opacity="0.6"
                         />
-                        {ratePts.length > 0 && (
-                          <path
-                            d={`${ratePath} L ${ratePts[ratePts.length - 1][0]} ${padT + plotH} L ${ratePts[0][0]} ${padT + plotH} Z`}
-                            fill="url(#dwInsightsRateGrad)"
-                          />
-                        )}
-                        {ratePath && (
-                          <path d={ratePath} fill="none" stroke="var(--w-success)" strokeWidth="2.4" strokeLinecap="round" />
-                        )}
-                        {ratePts.map(([x, y], idx) => {
-                          const bucket = curveBuckets[observedIdx[idx]];
-                          const isFocused = bucket ? isBucketFocused(bucket) : false;
+                        {rateSegments.map((points, idx) => {
+                          const path = smoothSvgPath(points);
+                          return (
+                            <g key={idx}>
+                              <path
+                                d={`${path} L ${points[points.length - 1][0]} ${padT + plotH} L ${points[0][0]} ${padT + plotH} Z`}
+                                fill="url(#dwInsightsRateGrad)"
+                              />
+                              <path d={path} fill="none" stroke="var(--w-success)" strokeWidth="2.4" strokeLinecap="round" />
+                            </g>
+                          );
+                        })}
+                        {observedIdx.map((idx) => {
+                          const bucket = curveBuckets[idx];
+                          if (bucket.rate === null) return null;
+                          const x = xCenter(idx);
+                          const y = yOf(bucket.rate);
+                          const isFocused = isBucketFocused(bucket);
                           return (
                             <g key={idx}>
                               {isFocused && (
@@ -1680,7 +1694,7 @@ export function InsightsBoardView({
                             setHoveredCurveKey(b.key);
                             updateTipPos(e, {
                               title: b.fullLabel,
-                              badge: `${b.rate}%`,
+                              badge: b.rate === null ? "—" : `${b.rate}%`,
                               rows: [
                                 { label: "计划主任务", value: `${b.planned} 项` },
                                 { label: "实际已完成", value: `${b.completed} 项` },
@@ -1932,7 +1946,7 @@ export function InsightsBoardView({
                                     },
                                     {
                                       label: "时段完成率",
-                                      value: `${cell.count ? Math.round((cell.done / cell.count) * 100) : 0}%`,
+                                      value: cell.count ? `${Math.round((cell.done / cell.count) * 100)}%` : "—",
                                     },
                                   ],
                                   hint: "点击筛选该时段任务明细",
@@ -2242,7 +2256,12 @@ export function InsightsBoardView({
             <div className="dw-insights-list-groups" data-density={listDensity}>
               {listData.groups.length === 0 ? (
                 <div className="dw-insights-empty">
-                  当前时间范围或筛选条件下暂无匹配任务，可调整上方筛选条件或点击图表其他日期。
+                  {hasActiveFilters ? (
+                    <>
+                      没有符合条件的任务
+                      <button type="button" className="dw-btn-ghost dw-btn-sm" onClick={handleResetFilters}>清空筛选</button>
+                    </>
+                  ) : isUpcoming ? "这段时间还没有安排，试试将待安排任务排入日程。" : "本周期还没有记录，可切换周期查看其他日期。"}
                 </div>
               ) : (
                 <>

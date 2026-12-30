@@ -896,7 +896,13 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  animation: dw-pop-in 160ms var(--w-ease);
+  animation: dw-modal-fade-in 150ms var(--w-ease);
+}
+
+@keyframes dw-modal-fade-in {
+  from {
+    opacity: 0;
+  }
 }
 
 dialog.dw-modal {
@@ -1123,14 +1129,135 @@ dialog.dw-modal::backdrop {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   font-size: 13px;
 }
 .dw-modal-form > input,
 .dw-modal-form > textarea,
 .dw-modal-form > fieldset > input,
-.dw-modal-form > fieldset > textarea {
+.dw-modal-form > fieldset > textarea,
+.dw-modal-form > fieldset > .dw-modal-title-wrap {
   flex-shrink: 0;
+}
+.dw-modal-title-wrap {
+  position: relative;
+}
+.dw-modal-title-shell {
+  border-radius: var(--w-radius-md);
+  border: 1px solid var(--w-border-strong);
+  background: var(--w-input);
+  overflow: hidden;
+  transition: border-color var(--w-dur-fast) var(--w-ease), box-shadow var(--w-dur-fast) var(--w-ease), background-color var(--w-dur-fast) var(--w-ease);
+}
+.dw-modal-title-shell:focus-within {
+  background: var(--w-input-focus);
+  border-color: var(--w-accent);
+  box-shadow: 0 0 0 3px var(--w-accent-ring);
+}
+.dw-modal-title-shell.is-confirming {
+  border-color: var(--w-accent-border);
+  box-shadow: 0 0 0 2px var(--w-accent-ring);
+}
+.dw-modal-title-shell > input.dw-modal-title-input {
+  display: block;
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--w-text);
+  font-size: 14px;
+  font-weight: 550;
+  outline: none;
+  box-shadow: none;
+}
+.dw-modal-title-shell > input.dw-modal-title-input::placeholder {
+  color: var(--w-text-3);
+  font-weight: 400;
+}
+.dw-modal-title-wrap > .dw-qc-ac-pop.is-bottom {
+  top: calc(100% + 5px);
+}
+.dw-modal-title-shell > .dw-qc-tag-confirm.is-inline {
+  border: 0;
+  border-top: 1px solid var(--w-border);
+  border-radius: 0;
+  background: var(--w-panel);
+  padding: 10px 12px;
+}
+.dw-modal-quick-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--w-border);
+  background: var(--w-panel);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.dw-modal-quick-label {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--w-text-3);
+}
+.dw-modal-quick-title {
+  font-weight: 600;
+  color: var(--w-text);
+  min-width: 0;
+  flex: 1 1 80px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dw-modal-quick-title.is-placeholder {
+  font-weight: 400;
+  color: var(--w-text-3);
+}
+.dw-modal-quick-synced {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--w-text-3);
+}
+.dw-modal-meta-grid {
+  display: grid;
+  grid-template-columns: 124px minmax(0, 1fr) 114px;
+  gap: 10px;
+}
+.dw-modal-meta-grid > * {
+  min-width: 0;
+}
+.dw-modal-time-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.28fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+.dw-modal-time-grid > * {
+  min-width: 0;
+}
+.dw-modal-inline-field {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+}
+.dw-modal-inline-field-ctrl {
+  width: 156px;
+  flex-shrink: 0;
+}
+@media (max-width: 460px) {
+  .dw-modal-meta-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dw-modal-meta-grid > :last-child {
+    grid-column: 1 / -1;
+  }
+  .dw-modal-time-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dw-modal-time-grid > :first-child {
+    grid-column: 1 / -1;
+  }
 }
 
 .dw-modal-footer {
@@ -1140,6 +1267,10 @@ dialog.dw-modal::backdrop {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  transition: opacity var(--w-dur-fast) var(--w-ease);
+}
+.dw-modal-footer.is-subdued {
+  opacity: 0.42;
 }
 
 /* Unified Frosted Card Undo Toast */

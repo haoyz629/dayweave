@@ -196,7 +196,7 @@ export function fmtMinutes(totalMins: number): string {
 export function fmtDuration(mins: number): string {
   if (mins < 60) return `${mins}m`;
   const h = mins / 60;
-  return Number.isInteger(h) ? `${h}h` : `${h.toFixed(1)}h`;
+  return Number.isInteger(h) ? `${h}h` : `${mins} 分钟`;
 }
 
 export function parseTimeToMinutes(value: string): number {

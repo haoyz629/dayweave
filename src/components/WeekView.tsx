@@ -1,5 +1,4 @@
 import {
-  FormEvent,
   type MutableRefObject,
   useCallback,
   useEffect,
@@ -14,7 +13,7 @@ import {
   resolveTaskColor,
   resolveTimedDuration,
 } from "../types/dayweave";
-import { buildHierarchicalTagSelectOptions, getTagFullPath, getTopLevelTags } from "../utils/tags";
+import { getTagFullPath, getTopLevelTags } from "../utils/tags";
 import type {
   AppSettings,
   Priority,
@@ -37,12 +36,13 @@ import {
   shiftDate,
   weekdayIndexSun0,
 } from "../utils/dateUtils";
-import { extractTagFromText } from "../utils/quickCapture";
+import { parseTimelineQuickSyntax } from "../utils/quickCapture";
 import { formatTaskNotePreview } from "../utils/markdownNote";
 import {
   computeEdgeAutoScrollDelta,
   computeTimelineDragGeometry,
   MIN_TIMELINE_BLOCK_HEIGHT,
+  timelineBlockHeight,
   snapMinutes,
 } from "../utils/timelineLayout";
 import { layoutWeekDayColumn, type WeekOverflowGroup } from "../utils/weekOverlapLayout";
@@ -50,8 +50,9 @@ import { layoutWeekAllDayBars } from "../utils/weekAllDayLayout";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
 import { AllDaySubtaskPopover, type AllDaySubPopoverAnchor } from "./AllDaySubtaskPopover";
 import type { PendingOccReschedule } from "./DayTimeline";
-import { FluentSelect } from "./FluentSelect";
 import { scheduledChildrenOn } from "./ScheduledSubtaskBlock";
+import { TimelineInlineCreate } from "./TimelineInlineCreate";
+import type { CreateTagHandler } from "./TaskTagSelect";
 import { taskTip, tip } from "./TooltipHost";
 
 const TOTAL_MINS = 24 * 60;
@@ -119,6 +120,7 @@ interface WeekViewProps {
     startMin: number,
     duration: number,
   ) => Promise<boolean>;
+  onCreateTag?: CreateTagHandler;
   onLocateTodayToast: (msg: string, isError?: boolean) => void;
 }
 
@@ -224,6 +226,7 @@ export function WeekView({
   onMoveOrResizeTask,
   onRequestRescheduleOccurrence,
   onInlineCreateTask,
+  onCreateTag,
   onLocateTodayToast,
 }: WeekViewProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -266,24 +269,6 @@ export function WeekView({
   const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags]);
   const getTag = (tagId: string) => tagMap.get(tagId) ?? null;
   const getColorClass = (tagId: string) => resolveTaskColor(getTag(tagId));
-
-  const inlineTagOptions = useMemo(
-    () =>
-      buildHierarchicalTagSelectOptions(tags, {
-        includeUntagged: true,
-        untaggedLabel: "无标签（默认）",
-        untaggedFirst: true,
-      }),
-    [tags],
-  );
-  const inlinePriorityOptions = useMemo(
-    () => [
-      { value: "" as Priority, label: "普通", dotColor: "var(--w-prio-dot-normal)" },
-      { value: "P1" as Priority, label: "P1 紧急", dotColor: "var(--w-prio-dot-p1)" },
-      { value: "P2" as Priority, label: "P2 重要", dotColor: "var(--w-prio-dot-p2)" },
-    ],
-    [],
-  );
 
   // Flex tasks & all-day occurrences overlapping this week
   const weekFlexTasks = useMemo(
@@ -961,41 +946,6 @@ export function WeekView({
     setInlinePriority("");
   }
 
-  async function handleInlineSubmit(e: FormEvent) {
-    e.preventDefault();
-    if (!inlineRange) return;
-    const raw = inlineTitle.trim();
-    if (!raw) {
-      onLocateTodayToast("请先输入日程标题", true);
-      return;
-    }
-    const { tagId, cleaned } = extractTagFromText(raw, tags);
-    const titleWithoutPrio = cleaned
-      .replace(/#P[123](?=\s|$)/gi, " ")
-      .replace(/\s{2,}/g, " ")
-      .trim();
-    const resolvedTag = tagId || (tags.some((tg) => tg.id === inlineTagId) ? inlineTagId : "");
-    const resolvedPrio: Priority = /#P1(?=\s|$)/i.test(raw)
-      ? "P1"
-      : /#P2(?=\s|$)/i.test(raw)
-        ? "P2"
-        : inlinePriority;
-    const ok = await save(() =>
-      onInlineCreateTask(
-        titleWithoutPrio || raw,
-        resolvedTag,
-        resolvedPrio,
-        inlineRange.date,
-        inlineRange.startMin,
-        inlineRange.duration,
-      ),
-    );
-    if (!ok) return;
-    closeInlineCreate();
-    setInlineTitle("");
-    setInlinePriority("");
-  }
-
   function adjustInlineDuration(delta: number) {
     setInlineRange((prev) => {
       if (!prev) return null;
@@ -1015,19 +965,18 @@ export function WeekView({
   const showOverflowRow = !allDayExpanded && allDayLayout.hasOverflow;
   const displayAllDayRows = Math.max(1, allDayLayout.visibleLanes + (showOverflowRow ? 1 : 0));
 
+  const inlineParsed = useMemo(() => parseTimelineQuickSyntax(inlineTitle, tags), [inlineTitle, tags]);
+
   const inlineParsedPreview = useMemo(() => {
-    if (!inlineRange) return { tagId: "", prio: "" as Priority };
-    const { tagId } = extractTagFromText(inlineTitle, tags);
-    const prio: Priority = /#P1(?=\s|$)/i.test(inlineTitle)
-      ? "P1"
-      : /#P2(?=\s|$)/i.test(inlineTitle)
-        ? "P2"
-        : inlinePriority;
+    if (!inlineRange) return { tagId: "", prio: "" as Priority, label: "" };
+    const prio: Priority = inlineParsed.hasExplicitPriority ? inlineParsed.priority : inlinePriority;
+    const label = inlineParsed.pendingNewTag ? inlineParsed.titleWithoutPendingTag : inlineParsed.title;
     return {
-      tagId: tagId || (tags.some((tg) => tg.id === inlineTagId) ? inlineTagId : ""),
+      tagId: inlineParsed.tagId || (tags.some((tg) => tg.id === inlineTagId) ? inlineTagId : ""),
       prio,
+      label,
     };
-  }, [inlineRange, inlineTitle, tags, inlineTagId, inlinePriority]);
+  }, [inlineRange, inlineParsed, tags, inlineTagId, inlinePriority]);
 
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
@@ -1250,6 +1199,7 @@ export function WeekView({
                               title: t.title,
                               period: seg.totalDays > 1 ? `跨 ${seg.totalDays} 天（${formatDateShortCn(t.dateStart)}–${formatDateShortCn(t.dateEnd || t.dateStart)}）` : "全天",
                               priority: t.priority,
+                              tag: tg,
                               tagName: getTagFullPath(tags, tg) || undefined,
                               subtasks: t.subtasks.length > 0 ? `${subDone}/${t.subtasks.length}` : undefined,
                               note: t.note,
@@ -1336,6 +1286,7 @@ export function WeekView({
                             title: occ.title,
                             period: "全天 · 重复",
                             priority: occ.priority,
+                            tag: tg,
                             tagName: getTagFullPath(tags, tg) || undefined,
                             subtasks: occSubs.length > 0 ? `${subDone}/${occSubs.length}` : undefined,
                             note: occ.note,
@@ -1508,15 +1459,11 @@ export function WeekView({
                     };
                   }
                   if (inlineRange && inlineRange.date === date) {
-                    const cleanedText = extractTagFromText(inlineTitle, tags).cleaned
-                      .replace(/#P[123](?=\s|$)/gi, " ")
-                      .replace(/\s{2,}/g, " ")
-                      .trim();
                     return {
                       kind: "inline" as const,
                       top: inlineRange.startMin,
                       height: inlineRange.duration,
-                      label: cleanedText || inlineTitle.trim() || "新建安排",
+                      label: inlineParsedPreview.label || inlineTitle.trim() || "新建安排",
                       timeRange: `${fmtMinutes(inlineRange.startMin)}–${fmtMinutes(inlineRange.startMin + inlineRange.duration)}`,
                       durLabel: fmtDuration(inlineRange.duration),
                       colorClass: inlineParsedPreview.tagId ? `ev-${getColorClass(inlineParsedPreview.tagId)}` : "",
@@ -1743,7 +1690,7 @@ export function WeekView({
                         }`}
                         style={{
                           top: `${activeColGhost.top}px`,
-                          height: `${Math.max(MIN_TIMELINE_BLOCK_HEIGHT, activeColGhost.height)}px`,
+                          height: `${timelineBlockHeight(colSpans, activeColGhost.top, activeColGhost.height)}px`,
                           ...placementStyle(ghostPos),
                         }}
                       >
@@ -1775,7 +1722,7 @@ export function WeekView({
                       const isCrossDayDragging = Boolean(isDragging && dragState && dragState.curDate !== dragState.origDate);
                       const startMin = isDragging && dragState ? dragState.curStart : ev.startMin;
                       const duration = isDragging && dragState ? dragState.curDur : ev.duration;
-                      const height = Math.max(MIN_TIMELINE_BLOCK_HEIGHT, duration);
+                      const height = timelineBlockHeight(colSpans, startMin, duration);
                       const isShort = height <= 36;
                       const isTall = height >= 64;
                       const showMeta = height >= 44;
@@ -1804,7 +1751,7 @@ export function WeekView({
                             height: `${height}px`,
                             ...placementStyle(pos),
                           }}
-                          className={`dw-wk-event ev-${getColorClass(ev.tagId)} is-density-${pos.density}${
+                          className={`dw-wk-event${height < MIN_TIMELINE_BLOCK_HEIGHT ? " is-tight-row" : ""} ev-${getColorClass(ev.tagId)} is-density-${pos.density}${
                             ev.done ? " is-done" : ""
                           }${isShort ? " is-short" : ""}${isTall ? " is-tall" : ""}${
                             isDragging ? " is-dragging" : ""
@@ -1817,6 +1764,7 @@ export function WeekView({
                                   title: ev.title,
                                   schedule: `${formatDateShortCn(date)} ${timeRangeStr}（${fmtDuration(duration)}）`,
                                   priority: ev.priority,
+                                  tag: tg,
                                   tagName: getTagFullPath(tags, tg) || undefined,
                                   subtasks: ev.subtasks.length > 0 ? `${subDone}/${ev.subtasks.length}` : undefined,
                                   note: ev.note,
@@ -1893,7 +1841,7 @@ export function WeekView({
                       const invalidReason = isDragging ? (dragState?.invalidReason ?? null) : null;
                       const startMin = isDragging && dragState ? dragState.curStart : child.schedule.startMin;
                       const duration = isDragging && dragState ? dragState.curDur : child.schedule.duration;
-                      const height = Math.max(MIN_TIMELINE_BLOCK_HEIGHT, duration);
+                      const height = timelineBlockHeight(colSpans, startMin, duration);
                       const isShort = height <= 36;
                       const isTall = height >= 64;
                       const showMeta = height >= 44;
@@ -1936,7 +1884,7 @@ export function WeekView({
                             height: `${height}px`,
                             ...placementStyle(pos),
                           }}
-                          className={`dw-wk-event is-subtask ev-${getColorClass(child.task.tagId)} is-density-${pos.density}${
+                          className={`dw-wk-event${height < MIN_TIMELINE_BLOCK_HEIGHT ? " is-tight-row" : ""} is-subtask ev-${getColorClass(child.task.tagId)} is-density-${pos.density}${
                             child.subtask.done ? " is-done" : ""
                           }${isShort ? " is-short" : ""}${isTall ? " is-tall" : ""}${
                             isDragging ? " is-dragging" : ""
@@ -1946,6 +1894,7 @@ export function WeekView({
                                 {
                                   title: child.subtask.text,
                                   schedule: `${formatDateShortCn(date)} ${timeRangeStr}（${fmtDuration(duration)}）`,
+                                  tag: tg,
                                   tagName: getTagFullPath(tags, tg) || undefined,
                                   note: `所属全天任务：${child.task.title}`,
                                   done: child.subtask.done,
@@ -2047,7 +1996,7 @@ export function WeekView({
                         : isPending
                           ? pendingOccReschedule.nextDuration
                           : origDur;
-                      const height = Math.max(MIN_TIMELINE_BLOCK_HEIGHT, duration);
+                      const height = timelineBlockHeight(colSpans, startMin, duration);
                       const isShort = height <= 36;
                       const isTall = height >= 64;
                       const showMeta = height >= 44;
@@ -2077,7 +2026,7 @@ export function WeekView({
                             height: `${height}px`,
                             ...placementStyle(pos),
                           }}
-                          className={`dw-wk-event ev-${getColorClass(occ.tagId)} is-density-${pos.density}${
+                          className={`dw-wk-event${height < MIN_TIMELINE_BLOCK_HEIGHT ? " is-tight-row" : ""} ev-${getColorClass(occ.tagId)} is-density-${pos.density}${
                             occ.done ? " is-done" : ""
                           }${selectedOccurrenceId === occ.id ? " is-selected" : ""}${isShort ? " is-short" : ""}${isTall ? " is-tall" : ""}${
                             isDragging ? " is-dragging" : ""
@@ -2090,6 +2039,7 @@ export function WeekView({
                                   title: occ.title,
                                   schedule: `${formatDateShortCn(date)} ${timeRangeStr}（${fmtDuration(duration)} · 重复）`,
                                   priority: occ.priority,
+                                  tag: tg,
                                   tagName: getTagFullPath(tags, tg) || undefined,
                                   subtasks: occSubs.length > 0 ? `${subDone}/${occSubs.length}` : undefined,
                                   note: occ.note,
@@ -2156,7 +2106,7 @@ export function WeekView({
 
                     {/* Stacked Overflow Cards (+N) for 3+ concurrent blocks in the same time slot */}
                     {colLayout.overflowGroups.map((group: WeekOverflowGroup) => {
-                      const height = Math.max(MIN_TIMELINE_BLOCK_HEIGHT, group.endMin - group.startMin);
+                      const height = timelineBlockHeight(colSpans, group.startMin, group.endMin - group.startMin);
                       const hiddenDetails = group.hiddenIds
                         .map(describeSpanId)
                         .filter((d): d is NonNullable<typeof d> => d !== null);
@@ -2171,7 +2121,7 @@ export function WeekView({
                         <button
                           key={group.id}
                           type="button"
-                          className={`dw-wk-overflow-card${isOpen ? " is-open" : ""}${height <= 36 ? " is-short" : ""}`}
+                          className={`dw-wk-overflow-card${height < MIN_TIMELINE_BLOCK_HEIGHT ? " is-tight-row" : ""}${isOpen ? " is-open" : ""}${height <= 36 ? " is-short" : ""}`}
                           style={{
                             top: `${group.startMin}px`,
                             height: `${height}px`,
@@ -2407,109 +2357,43 @@ export function WeekView({
       {/* Anchored Inline Quick-Create Popover */}
       {inlineRange &&
         createPortal(
-          <div
+          <TimelineInlineCreate
             className="dw-inline-create dw-wk-inline-create"
             style={{
               position: "fixed",
               left: `${Math.round(Math.max(12, Math.min(window.innerWidth - 368, inlineRange.anchorX - 180)))}px`,
-              top: `${Math.round(Math.max(64, Math.min(window.innerHeight - 172, inlineRange.anchorY + 10)))}px`,
+              top: `${Math.round(Math.max(64, Math.min(window.innerHeight - 196, inlineRange.anchorY + 10)))}px`,
               width: "min(356px, calc(100vw - 24px))",
             }}
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            <div className="dw-inline-create-top">
-              <div className="dw-inline-create-meta">
-                <span className="dw-inline-create-date">安排到 {formatDateShortCn(inlineRange.date)}</span>
-                <span className="dw-inline-create-pill font-mono tabular-nums">
-                  {fmtMinutes(inlineRange.startMin)}–{fmtMinutes(inlineRange.startMin + inlineRange.duration)} ·{" "}
-                  {fmtDuration(inlineRange.duration)}
-                </span>
-                <div className="dw-inline-dur-step" role="group" aria-label="微调时长">
-                  <button
-                    type="button"
-                    className="dw-inline-dur-btn"
-                    disabled={saving || inlineRange.duration <= 15}
-                    onClick={() => adjustInlineDuration(-15)}
-                    aria-label="减少 15 分钟"
-                    {...tip("-15 分钟", { side: "top" })}
-                  >
-                    −
-                  </button>
-                  <button
-                    type="button"
-                    className="dw-inline-dur-btn"
-                    disabled={saving || inlineRange.startMin + inlineRange.duration >= TOTAL_MINS}
-                    onClick={() => adjustInlineDuration(15)}
-                    aria-label="增加 15 分钟"
-                    {...tip("+15 分钟", { side: "top" })}
-                  >
-                    +
-                  </button>
-                </div>
-              </div>
-              <button
-                type="button"
-                className="dw-drawer-close"
-                disabled={saving}
-                onClick={closeInlineCreate}
-                aria-label="关闭快速创建"
-                {...tip("关闭", { shortcut: "Esc", side: "left" })}
-              >
-                <RemoveIcon />
-              </button>
-            </div>
-            <form onSubmit={handleInlineSubmit} className="dw-inline-create-form">
-              <input
-                ref={inlineInputRef}
-                type="text"
-                readOnly={saving}
-                value={inlineTitle}
-                onChange={(e) => setInlineTitle(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape" && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (!pending.current) closeInlineCreate();
-                  }
-                }}
-                placeholder="输入安排标题，回车创建"
-                className="dw-input"
-                style={{ flex: 1, height: 32, padding: "0 10px" }}
-              />
-              <button type="submit" className="dw-btn-primary" disabled={saving}>
-                {saving ? "保存中…" : "创建"}
-              </button>
-            </form>
-            <div className="dw-inline-attrs">
-              <div className="dw-inline-attr-field">
-                <FluentSelect
-                  compact
-                  ariaLabel="任务标签"
-                  placeholder="无标签（默认）"
-                  value={inlineParsedPreview.tagId}
-                  disabled={saving}
-                  options={inlineTagOptions}
-                  onChange={(nextTag) => {
-                    setInlineTagId(nextTag);
-                    inlineInputRef.current?.focus({ preventScroll: true });
-                  }}
-                />
-              </div>
-              <div className="dw-inline-attr-prio">
-                <FluentSelect<Priority>
-                  compact
-                  ariaLabel="优先级"
-                  value={inlineParsedPreview.prio}
-                  disabled={saving}
-                  options={inlinePriorityOptions}
-                  onChange={(nextPrio) => {
-                    setInlinePriority(nextPrio);
-                    inlineInputRef.current?.focus({ preventScroll: true });
-                  }}
-                />
-              </div>
-            </div>
-          </div>,
+            date={inlineRange.date}
+            startMin={inlineRange.startMin}
+            duration={inlineRange.duration}
+            title={inlineTitle}
+            tagId={inlineTagId}
+            priority={inlinePriority}
+            tags={tags}
+            saving={saving}
+            pending={pending}
+            save={save}
+            inputRef={inlineInputRef}
+            onTitleChange={setInlineTitle}
+            onTagIdChange={setInlineTagId}
+            onPriorityChange={setInlinePriority}
+            onAdjustDuration={adjustInlineDuration}
+            onCreateTag={onCreateTag}
+            onEmptyTitle={() => onLocateTodayToast("请先输入日程标题", true)}
+            onSubmitTask={(cleanTitle, resolvedTag, resolvedPrio) =>
+              onInlineCreateTask(
+                cleanTitle,
+                resolvedTag,
+                resolvedPrio,
+                inlineRange.date,
+                inlineRange.startMin,
+                inlineRange.duration,
+              )
+            }
+            onClose={closeInlineCreate}
+          />,
           document.body,
         )}
 

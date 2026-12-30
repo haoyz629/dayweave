@@ -96,17 +96,17 @@ export interface BoardFilterState {
 export interface ReviewKpis {
   total: number;
   done: number;
-  rate: number;
+  rate: number | null;
   rateDelta: number | null;
   subtasksTotal: number;
   subtasksDone: number;
   p1Total: number;
   p1Done: number;
-  p1Rate: number;
+  p1Rate: number | null;
   p1Delta: number | null;
   recTotal: number;
   recDone: number;
-  recRate: number;
+  recRate: number | null;
   recStreak: number;
   undone: number;
   overdue: number;
@@ -171,7 +171,7 @@ export interface CurveBucket {
   kind: "date" | "bucket";
   planned: number;
   completed: number;
-  rate: number;
+  rate: number | null;
   byTag: Record<string, number>;
 }
 
@@ -668,7 +668,7 @@ export function computeReviewKpis(
 ): ReviewKpis {
   const total = items.length;
   const done = items.filter((i) => i.done).length;
-  const rate = total ? Math.round((done / total) * 100) : 0;
+  const rate = total ? Math.round((done / total) * 100) : null;
   const prevRate = prevItems.length
     ? Math.round((prevItems.filter((i) => i.done).length / prevItems.length) * 100)
     : null;
@@ -678,13 +678,13 @@ export function computeReviewKpis(
 
   const p1Items = items.filter((i) => i.priority === "P1");
   const p1Done = p1Items.filter((i) => i.done).length;
-  const p1Rate = p1Items.length ? Math.round((p1Done / p1Items.length) * 100) : 0;
+  const p1Rate = p1Items.length ? Math.round((p1Done / p1Items.length) * 100) : null;
   const prevP1 = prevItems.filter((i) => i.priority === "P1");
   const prevP1Rate = prevP1.length ? Math.round((prevP1.filter((i) => i.done).length / prevP1.length) * 100) : null;
 
   const recItems = items.filter((i) => i.type === "recurring" && i.date <= todayDate);
   const recDone = recItems.filter((i) => i.done).length;
-  const recRate = recItems.length ? Math.round((recDone / recItems.length) * 100) : 0;
+  const recRate = recItems.length ? Math.round((recDone / recItems.length) * 100) : null;
 
   // Compute recurring streak ending at/before todayDate across recentOccurrences
   const recByDate = new Map<string, RecurringOccurrence[]>();
@@ -714,13 +714,13 @@ export function computeReviewKpis(
     total,
     done,
     rate,
-    rateDelta: prevRate === null ? null : rate - prevRate,
+    rateDelta: rate === null || prevRate === null ? null : rate - prevRate,
     subtasksTotal,
     subtasksDone,
     p1Total: p1Items.length,
     p1Done,
     p1Rate,
-    p1Delta: prevP1Rate === null ? null : p1Rate - prevP1Rate,
+    p1Delta: p1Rate === null || prevP1Rate === null ? null : p1Rate - prevP1Rate,
     recTotal: recItems.length,
     recDone,
     recRate,
@@ -1014,7 +1014,7 @@ export function buildCurveBuckets(
         kind: "bucket",
         planned: 0,
         completed: 0,
-        rate: 0,
+        rate: null,
         byTag: {},
       });
     }
@@ -1034,7 +1034,7 @@ export function buildCurveBuckets(
         kind: "bucket",
         planned: 0,
         completed: 0,
-        rate: 0,
+        rate: null,
         byTag: {},
       });
       cur = shiftDate(cur, 7);
@@ -1053,7 +1053,7 @@ export function buildCurveBuckets(
         kind: "date",
         planned: 0,
         completed: 0,
-        rate: 0,
+        rate: null,
         byTag: {},
       });
       cur = shiftDate(cur, 1);
@@ -1064,7 +1064,7 @@ export function buildCurveBuckets(
     if (b.from > bounds.effectiveTo) {
       b.planned = 0;
       b.completed = 0;
-      b.rate = 0;
+      b.rate = null;
       for (const id of tagIds) b.byTag[id] = 0;
       continue;
     }
@@ -1072,7 +1072,7 @@ export function buildCurveBuckets(
     const sub = items.filter((i) => itemOverlapsRange(i, b.from, clippedTo));
     b.planned = sub.length;
     b.completed = sub.filter((i) => i.done).length;
-    b.rate = b.planned ? Math.round((b.completed / b.planned) * 100) : 0;
+    b.rate = b.planned ? Math.round((b.completed / b.planned) * 100) : null;
     for (const id of tagIds) b.byTag[id] = 0;
     for (const it of sub) {
       const key = resolveRootTagId(tags, it.tagId);

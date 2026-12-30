@@ -2586,7 +2586,6 @@ export function FloatingApp() {
           : multiDayProgress && entry.task
             ? `${formatDateShortCn(entry.task.dateStart)}–${formatDateShortCn(entry.task.dateEnd)} · ${multiDayProgress}`
             : "全天";
-    const entryTagName = tags.find((tg) => tg.id === entry.tagId)?.name;
     const entryNote = entry.kind === "task" ? entry.task?.note : entry.kind === "occurrence" ? entry.occ?.note : undefined;
     const entrySubSummary = subs.length > 0 ? `${subs.filter((s) => s.done).length}/${subs.length}` : undefined;
     const entryTipAttrs = taskTip(
@@ -2596,7 +2595,7 @@ export function FloatingApp() {
         schedule: entry.mode === "timeline" ? (entry.subtask?.schedule ? `${entry.subtask.schedule.date} ${baseTipSub}` : baseTipSub) : undefined,
         period: entry.mode === "flex" ? baseTipSub : undefined,
         priority: entry.priority,
-        tagName: entryTagName,
+        tag: tagMap.get(entry.tagId),
         subtasks: entrySubSummary,
         note: entryNote,
         done: entry.done,
@@ -3405,7 +3404,7 @@ export function FloatingApp() {
                       title: t.title,
                       schedule: formatUpcomingSchedule(t, clock.date),
                       priority: t.priority,
-                      tagName: tags.find((tg) => tg.id === t.tagId)?.name,
+                      tag: tagMap.get(t.tagId),
                       note: t.note,
                     },
                     "top",
@@ -4335,7 +4334,7 @@ export function FloatingApp() {
                               title: seg.task.title,
                               period: `${formatDateShortCn(seg.task.dateStart)}–${formatDateShortCn(seg.task.dateEnd)}（共 ${seg.totalDays} 天）`,
                               priority: seg.task.priority,
-                              tagName: tags.find((tg) => tg.id === seg.task.tagId)?.name,
+                              tag: tagMap.get(seg.task.tagId),
                               subtasks:
                                 seg.task.subtasks.length > 0
                                   ? `${seg.task.subtasks.filter((s) => s.done).length}/${seg.task.subtasks.length}`
@@ -4589,7 +4588,7 @@ export function FloatingApp() {
                                           ? `${fmtMinutes(ev.startMin)}–${fmtMinutes(ev.startMin + ev.duration)}（${fmtRemain(ev.duration)}）`
                                           : "全天",
                                       priority: ev.priority,
-                                      tagName: tags.find((tg) => tg.id === ev.tagId)?.name,
+                                      tag: tagMap.get(ev.tagId),
                                       note: ev.kind === "task" ? ev.task?.note : ev.kind === "occurrence" ? ev.occ?.note : undefined,
                                       done: ev.done,
                                       completedText: ev.kind === "subtask" && ev.subtask?.done ? subtaskCompletionLabel(ev.subtask, dateStr) : null,
@@ -5044,7 +5043,7 @@ export function FloatingApp() {
                                         ? `${fmtMinutes(ev.startMin)}–${fmtMinutes(ev.startMin + ev.duration)}（${fmtRemain(ev.duration)}）`
                                         : "全天",
                                     priority: ev.priority,
-                                    tagName: tags.find((tg) => tg.id === ev.tagId)?.name,
+                                    tag: tagMap.get(ev.tagId),
                                     note: ev.kind === "task" ? ev.task?.note : ev.kind === "occurrence" ? ev.occ?.note : undefined,
                                     done: ev.done,
                                     completedText: ev.kind === "subtask" && ev.subtask?.done ? subtaskCompletionLabel(ev.subtask) : null,
@@ -5097,7 +5096,7 @@ export function FloatingApp() {
                                   title: seg.task.title,
                                   period: `${formatDateShortCn(seg.task.dateStart)}–${formatDateShortCn(seg.task.dateEnd)}（共 ${seg.totalDays} 天）`,
                                   priority: seg.task.priority,
-                                  tagName: tags.find((tg) => tg.id === seg.task.tagId)?.name,
+                                  tag: tagMap.get(seg.task.tagId),
                                   subtasks:
                                     seg.task.subtasks.length > 0
                                       ? `${seg.task.subtasks.filter((s) => s.done).length}/${seg.task.subtasks.length}`

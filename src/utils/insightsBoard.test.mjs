@@ -180,6 +180,9 @@ test("untagged tasks aggregate cleanly into slate breakdown and support filterin
   assert.equal(buckets.length, 7);
   assert.equal(buckets[0].byTag[""], 1);
   assert.equal(buckets[0].byTag.work, 1);
+  assert.equal(buckets[1].rate, null);
+  assert.ok(buildCurveBuckets([], "week", getReviewBounds("2026-12-07", "week", 0), TAGS)
+    .every((bucket) => bucket.rate === null));
 });
 
 test("upcoming horizon switches between daily cards (7/14d) and weekly cards (30/90d)", () => {
@@ -645,4 +648,19 @@ test("buildInsightsTitlesText includes compact dates and time ranges without tag
   );
   const crossRes = buildInsightsTitlesText({ mainItems: crossYearItems, subBlocks: [] });
   assert.equal(crossRes.text, "2026-12-31 16:00-17:00 年终盘点\n2027-01-02 新年规划");
+});
+
+test("review rates distinguish no sample, zero completions and partial completion", () => {
+  const today = "2026-12-07";
+  const occurrence = { type: "recurring", priority: "P1", date: today, done: false, subtasksTotal: 0, subtasksDone: 0 };
+  const review = (items) => computeReviewKpis(items, [occurrence], [], 0, today);
+  const empty = review([]);
+  assert.equal(empty.rateDelta, null);
+  assert.equal(empty.p1Delta, null);
+  for (const key of ["rate", "p1Rate", "recRate"]) {
+    assert.equal(empty[key], null);
+    assert.equal(review([occurrence, occurrence])[key], 0);
+    assert.equal(review([occurrence, { ...occurrence, done: true }])[key], 50);
+  }
+  assert.equal(review([{ ...occurrence, date: "2026-12-08" }]).recRate, null);
 });

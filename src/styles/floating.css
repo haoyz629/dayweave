@@ -4085,7 +4085,7 @@ html[data-dock-anim="expanding"] .dw-fl-surface {
   gap: 2px;
 }
 .dw-fl-head .dw-fl-view-switch .dw-fl-view-btn {
-  padding: 0 8px;
+  padding: 0 7px;
 }
 .dw-fl-notes-trigger svg {
   width: 15px;
@@ -4354,8 +4354,8 @@ html[data-dock-anim="expanding"] .dw-fl-surface {
   padding: 0 10px;
   border: none;
   border-radius: var(--fl-ctrl-radius);
-  background: var(--w-accent);
-  color: var(--w-accent-on);
+  background: var(--w-btn-primary-bg);
+  color: var(--w-btn-primary-on);
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -4367,7 +4367,7 @@ html[data-dock-anim="expanding"] .dw-fl-surface {
   transition: background-color 140ms var(--w-ease);
 }
 .dw-fln-new-btn:hover {
-  background: var(--w-accent-hover);
+  background: var(--w-btn-primary-hover);
 }
 
 /* Group Filter Pills */

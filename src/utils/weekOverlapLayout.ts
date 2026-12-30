@@ -1,4 +1,4 @@
-import { MIN_TIMELINE_BLOCK_HEIGHT, type TimelineItemSpan } from "./timelineLayout.ts";
+import type { TimelineItemSpan } from "./timelineLayout.ts";
 
 export type WeekBlockDensity = "full" | "split" | "primary" | "compact";
 
@@ -19,7 +19,7 @@ export interface WeekOverflowGroup {
   widthPct: number;
   /** IDs collapsed inside this stacked card (never shown directly on grid). */
   hiddenIds: string[];
-  /** All item IDs in the day that visually overlap this overflow time range (for popover display). */
+  /** All item IDs in the day that overlap this overflow time range (for popover display). */
   clusterIds: string[];
 }
 
@@ -36,11 +36,11 @@ export interface WeekDayLayoutOptions {
   pinnedVisibleIds?: ReadonlySet<string>;
 }
 
-function visualEnd(item: TimelineItemSpan): number {
-  return item.startMin + Math.max(MIN_TIMELINE_BLOCK_HEIGHT, item.duration);
+function endMinute(item: TimelineItemSpan): number {
+  return item.startMin + item.duration;
 }
 
-function visuallyOverlaps(aStart: number, aEnd: number, bStart: number, bEnd: number): boolean {
+function overlaps(aStart: number, aEnd: number, bStart: number, bEnd: number): boolean {
   return aStart < bEnd && bStart < aEnd;
 }
 
@@ -66,7 +66,7 @@ export function layoutWeekDayColumn(
   const pinned = options.pinnedVisibleIds;
   const isPinned = (id: string) => Boolean(pinned && pinned.has(id));
 
-  // Step 1: Partition into connected overlap clusters (by visual span)
+  // Step 1: Partition into connected overlap clusters (by scheduled time)
   const byTime = [...items].sort(
     (a, b) => a.startMin - b.startMin || b.duration - a.duration || a.id.localeCompare(b.id),
   );
@@ -76,7 +76,7 @@ export function layoutWeekDayColumn(
   let curClusterEnd = -1;
 
   for (const item of byTime) {
-    const end = visualEnd(item);
+    const end = endMinute(item);
     if (curCluster.length > 0 && item.startMin >= curClusterEnd) {
       clusters.push(curCluster);
       curCluster = [];
@@ -106,10 +106,10 @@ export function layoutWeekDayColumn(
     const laneIntervals: Array<Array<{ start: number; end: number }>> = [];
     for (const item of laneOrder) {
       const s = item.startMin;
-      const e = visualEnd(item);
+      const e = endMinute(item);
       let assigned = -1;
       for (let i = 0; i < laneIntervals.length; i++) {
-        const conflict = laneIntervals[i].some((iv) => visuallyOverlaps(iv.start, iv.end, s, e));
+        const conflict = laneIntervals[i].some((iv) => overlaps(iv.start, iv.end, s, e));
         if (!conflict) {
           assigned = i;
           break;
@@ -181,7 +181,7 @@ export function layoutWeekDayColumn(
       }
     }
 
-    // Group overflowCandidates into connected visual-overlap sub-groups
+    // Group overflowCandidates into connected overlap sub-groups
     const sortedOverflow = [...overflowCandidates].sort(
       (a, b) => a.startMin - b.startMin || b.duration - a.duration || a.id.localeCompare(b.id),
     );
@@ -190,7 +190,7 @@ export function layoutWeekDayColumn(
     let curSubEnd = -1;
 
     for (const item of sortedOverflow) {
-      const end = visualEnd(item);
+      const end = endMinute(item);
       if (curSub.length > 0 && item.startMin >= curSubEnd) {
         subGroups.push(curSub);
         curSub = [];
@@ -205,18 +205,17 @@ export function layoutWeekDayColumn(
     const rightOccupiedIntervals: Array<{ start: number; end: number }> = [];
     for (const item of cluster) {
       if (visible.has(item.id)) {
-        rightOccupiedIntervals.push({ start: item.startMin, end: visualEnd(item) });
+        rightOccupiedIntervals.push({ start: item.startMin, end: endMinute(item) });
       }
     }
 
     for (const group of subGroups) {
       const groupStart = Math.min(...group.map((it) => it.startMin));
-      const groupEnd = Math.max(...group.map((it) => it.startMin + Math.max(15, it.duration)));
-      const groupVisualEnd = Math.max(...group.map((it) => visualEnd(it)));
+      const groupEnd = Math.max(...group.map((it) => endMinute(it)));
 
       // Check if a pinned item already occupies the right track during this sub-group
       const conflictsWithRightPinned = rightOccupiedIntervals.some((iv) =>
-        visuallyOverlaps(iv.start, iv.end, groupStart, groupVisualEnd),
+        overlaps(iv.start, iv.end, groupStart, groupEnd),
       );
 
       if (group.length === 1 && !conflictsWithRightPinned) {
@@ -230,11 +229,11 @@ export function layoutWeekDayColumn(
           col: 1,
           totalCols: 2,
         });
-        rightOccupiedIntervals.push({ start: sole.startMin, end: visualEnd(sole) });
+        rightOccupiedIntervals.push({ start: sole.startMin, end: endMinute(sole) });
       } else {
         const hiddenIds = group.map((it) => it.id);
         const clusterIds = cluster
-          .filter((it) => visuallyOverlaps(it.startMin, visualEnd(it), groupStart, groupVisualEnd))
+          .filter((it) => overlaps(it.startMin, endMinute(it), groupStart, groupEnd))
           .sort((a, b) => a.startMin - b.startMin || b.duration - a.duration || a.id.localeCompare(b.id))
           .map((it) => it.id);
 
@@ -247,14 +246,14 @@ export function layoutWeekDayColumn(
           hiddenIds,
           clusterIds,
         });
-        rightOccupiedIntervals.push({ start: groupStart, end: groupVisualEnd });
+        rightOccupiedIntervals.push({ start: groupStart, end: groupEnd });
       }
     }
 
     // Place primary (lane 0) items: 60% width if anything occupies the right track during its span, else 100%
     for (const item of primaryItems) {
       const hasRightNeighbor = rightOccupiedIntervals.some((iv) =>
-        visuallyOverlaps(iv.start, iv.end, item.startMin, visualEnd(item)),
+        overlaps(iv.start, iv.end, item.startMin, endMinute(item)),
       );
       visible.set(item.id, {
         id: item.id,

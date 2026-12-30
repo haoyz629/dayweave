@@ -38,6 +38,7 @@ export interface ParsedQuickCapture {
   startMin: number;
   duration: number;
   priority: Priority;
+  hasExplicitPriority: boolean;
   tagId: string;
   datePrefix: string | null;
   targetDate: string | null;
@@ -48,6 +49,28 @@ export interface ParsedQuickCapture {
   titleWithoutPendingTag: string;
   hasTitleWithoutPendingTag: boolean;
 }
+
+export interface ParsedTimelineQuickSyntax {
+  title: string;
+  hasTitle: boolean;
+  tagId: string;
+  hasExplicitPriority: boolean;
+  priority: Priority;
+  pendingNewTag: PendingQuickTagCandidate | null;
+  titleWithoutPendingTag: string;
+  hasTitleWithoutPendingTag: boolean;
+}
+
+export interface NewTagSpec {
+  name: string;
+  parentId: string;
+  parentName: string;
+  inheritedColor: TagColor | null;
+}
+
+export type NewTagInspectionResult =
+  | { ok: true; spec: NewTagSpec }
+  | { ok: false; reason: string };
 
 export interface ParsedQuickNoteCapture {
   content: string;
@@ -68,6 +91,7 @@ export interface QuickAutocompleteItem {
   label: string;
   hint?: string;
   token: string;
+  exactTokens?: string[];
   badge?: string;
   badgeTone?: "p1" | "p2" | "accent" | "neutral";
   dotColor?: string;
@@ -660,7 +684,7 @@ export function toggleQuickDirective(
     return withoutTimeAndDur ? `${withoutTimeAndDur} ${cleanToken} ` : `${cleanToken} `;
   }
 
-  // tag: mutually exclusive single tag (matches #子标签 or #父标签/子标签)
+  // tag: mutually exclusive single tag (matches #子标签, #父标签/子标签, or #一级标签#二级标签)
   const existing = extractTagFromText(base, tags);
   const existingTag = existing.tagId ? tags.find((tg) => tg.id === existing.tagId) : null;
   const stripped = existing.cleaned;
@@ -671,7 +695,9 @@ export function toggleQuickDirective(
     (existingTag.name === targetName ||
       (existingParent &&
         (`${existingParent.name}/${existingTag.name}` === targetName ||
-          `${existingParent.name}／${existingTag.name}` === targetName)))
+          `${existingParent.name}／${existingTag.name}` === targetName ||
+          `${existingParent.name}#${existingTag.name}` === targetName ||
+          `${existingParent.name}＃${existingTag.name}` === targetName)))
   ) {
     return stripped;
   }
@@ -679,6 +705,7 @@ export function toggleQuickDirective(
 }
 
 const HASH_BOUNDARY_RE_PREFIX = "(^|\\s|[\\u4e00-\\u9fff\\u3000-\\u303f\\uff00-\\uffef])";
+const HASH_BOUNDARY_CHAR_RE = /[\s\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/;
 const TAG_MEANINGFUL_CHAR_RE = /[\p{L}\p{N}\p{Extended_Pictographic}]/u;
 
 function isBuiltinHashDirective(rawBody: string): boolean {
@@ -704,52 +731,94 @@ function isValidNewTagName(name: string): boolean {
   return TAG_MEANINGFUL_CHAR_RE.test(clean);
 }
 
-function resolveNewTagSpec(
+export function inspectNewTagInput(
   rawBody: string,
   tags: Tag[],
-): {
-  name: string;
-  parentId: string;
-  parentName: string;
-  inheritedColor: TagColor | null;
-} | null {
-  const trimmed = rawBody.trim();
-  if (!trimmed || isBuiltinHashDirective(trimmed)) return null;
+  options?: { allowBuiltinNames?: boolean },
+): NewTagInspectionResult {
+  const trimmed = rawBody.trim().replace(/^[#＃]+/, "").trim();
+  const rejectBuiltin = !options?.allowBuiltinNames;
+  if (!trimmed) return { ok: false, reason: "请输入标签名称" };
+  if (rejectBuiltin && isBuiltinHashDirective(trimmed)) {
+    return { ok: false, reason: "该名称与快捷指令冲突" };
+  }
 
-  if (/[\/／]/.test(trimmed)) {
-    const parts = trimmed.split(/[\/／]/);
-    if (parts.length !== 2) return null;
+  if (/[\/／#＃]/.test(trimmed)) {
+    const parts = trimmed.split(/[\/／#＃]/);
+    if (parts.length !== 2) {
+      return { ok: false, reason: "仅支持一级和二级标签" };
+    }
     const parentRaw = parts[0].trim();
     const childRaw = parts[1].trim();
-    if (!parentRaw || !childRaw) return null;
+    if (!parentRaw) return { ok: false, reason: "请输入一级标签名称" };
+    if (!childRaw) return { ok: false, reason: "继续输入二级标签名称即可新建" };
     const parent = tags.find((t) => t.name.trim().toLowerCase() === parentRaw.toLowerCase());
-    if (parent && getTagParentId(parent)) return null;
-    if (!parent && (!isValidNewTagName(parentRaw) || isBuiltinHashDirective(parentRaw))) return null;
-    if (!isValidNewTagName(childRaw) || isBuiltinHashDirective(childRaw)) return null;
-    if (parentRaw.toLowerCase() === childRaw.toLowerCase() || hasTagNameCaseInsensitive(tags, childRaw)) return null;
+    if (parent && getTagParentId(parent)) {
+      return { ok: false, reason: "二级标签下不能再新建子标签" };
+    }
+    if (!parent) {
+      if ([...parentRaw].length > 24 || !isValidNewTagName(parentRaw)) {
+        return { ok: false, reason: "一级标签名需为 1–24 个有效字符" };
+      }
+      if (rejectBuiltin && isBuiltinHashDirective(parentRaw)) {
+        return { ok: false, reason: "一级标签名与快捷指令冲突" };
+      }
+    }
+    if ([...childRaw].length > 24 || !isValidNewTagName(childRaw)) {
+      return { ok: false, reason: "二级标签名需为 1–24 个有效字符" };
+    }
+    if (rejectBuiltin && isBuiltinHashDirective(childRaw)) {
+      return { ok: false, reason: "二级标签名与快捷指令冲突" };
+    }
+    if (parentRaw.toLowerCase() === childRaw.toLowerCase()) {
+      return { ok: false, reason: "一级和二级标签不能同名" };
+    }
+    if (hasTagNameCaseInsensitive(tags, childRaw)) {
+      return { ok: false, reason: `标签「${childRaw}」已存在` };
+    }
     return {
-      name: childRaw,
-      parentId: parent?.id ?? "",
-      parentName: parent?.name ?? parentRaw,
-      inheritedColor: parent?.color ?? null,
+      ok: true,
+      spec: {
+        name: childRaw,
+        parentId: parent?.id ?? "",
+        parentName: parent?.name ?? parentRaw,
+        inheritedColor: parent?.color ?? null,
+      },
     };
   }
 
-  if (!isValidNewTagName(trimmed)) return null;
-  if (hasTagNameCaseInsensitive(tags, trimmed)) return null;
+  if ([...trimmed].length > 24 || !isValidNewTagName(trimmed)) {
+    return { ok: false, reason: "标签名需为 1–24 个有效字符" };
+  }
+  if (hasTagNameCaseInsensitive(tags, trimmed)) {
+    return { ok: false, reason: `标签「${trimmed}」已存在` };
+  }
   return {
-    name: trimmed,
-    parentId: "",
-    parentName: "",
-    inheritedColor: null,
+    ok: true,
+    spec: {
+      name: trimmed,
+      parentId: "",
+      parentName: "",
+      inheritedColor: null,
+    },
   };
+}
+
+export function resolveNewTagSpec(
+  rawBody: string,
+  tags: Tag[],
+): NewTagSpec | null {
+  const trimmed = rawBody.trim();
+  if (!trimmed || /^[#＃]/.test(trimmed)) return null;
+  const inspected = inspectNewTagInput(trimmed, tags);
+  return inspected.ok ? inspected.spec : null;
 }
 
 export function extractPendingNewTagFromText(rawInput: string, tags: Tag[]): PendingQuickTagCandidate | null {
   if (!rawInput.trim()) return null;
   if (extractTagFromText(rawInput, tags).tagId) return null;
 
-  const re = new RegExp(`${HASH_BOUNDARY_RE_PREFIX}([#＃])([^\\s#＃]+)(?=\\s|$)`, "g");
+  const re = new RegExp(`${HASH_BOUNDARY_RE_PREFIX}([#＃])([^\\s]+)(?=\\s|$)`, "g");
   let found: RegExpExecArray | null;
   while ((found = re.exec(rawInput)) !== null) {
     const start = found.index + found[1].length;
@@ -803,19 +872,36 @@ export function replacePendingQuickTagToken(
   };
 }
 
+function isAttachedToCompoundHashPrefix(text: string, index: number): boolean {
+  if (index <= 0) return false;
+  if (text[index - 1] === "#" || text[index - 1] === "＃") return true;
+  const before = text.slice(0, index);
+  const prevHash = /([#＃])([^\s#＃]+)$/.exec(before);
+  if (!prevHash) return false;
+  const prevStart = index - prevHash[0].length;
+  if (prevStart > 0 && !HASH_BOUNDARY_CHAR_RE.test(before[prevStart - 1])) return false;
+  return !isBuiltinHashDirective(prevHash[2]);
+}
+
 function extractNamedHashEntity<T extends { id: string; name: string }>(
   text: string,
   items: T[],
+  options?: { preventCompoundPart?: boolean },
 ): { id: string; name: string; matchedToken: string | null; cleaned: string } {
   let match: { index: number; token: string; id: string; name: string } | undefined;
   for (const item of items) {
     const escapedName = item.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const found = new RegExp(`${HASH_BOUNDARY_RE_PREFIX}([#＃]${escapedName})(?=\\s|$)`).exec(text);
-    if (!found) continue;
-    const index = found.index + found[1].length;
-    const token = found[2];
-    if (!match || index < match.index || (index === match.index && token.length > match.token.length)) {
-      match = { index, token, id: item.id, name: item.name };
+    const re = new RegExp(`${HASH_BOUNDARY_RE_PREFIX}([#＃]${escapedName})(?=\\s|$)`, "g");
+    let found: RegExpExecArray | null;
+    while ((found = re.exec(text)) !== null) {
+      const index = found.index + found[1].length;
+      if (index > 0 && (text[index - 1] === "#" || text[index - 1] === "＃")) continue;
+      if (options?.preventCompoundPart && isAttachedToCompoundHashPrefix(text, index)) continue;
+      const token = found[2];
+      if (!match || index < match.index || (index === match.index && token.length > match.token.length)) {
+        match = { index, token, id: item.id, name: item.name };
+      }
+      break;
     }
   }
   if (!match) return { id: "", name: "", matchedToken: null, cleaned: text };
@@ -837,10 +923,102 @@ export function extractTagFromText(text: string, tags: Tag[]): { tagId: string; 
     if (parent) {
       candidates.push({ id: tg.id, name: `${parent.name}/${tg.name}` });
       candidates.push({ id: tg.id, name: `${parent.name}／${tg.name}` });
+      candidates.push({ id: tg.id, name: `${parent.name}#${tg.name}` });
+      candidates.push({ id: tg.id, name: `${parent.name}＃${tg.name}` });
     }
   }
-  const res = extractNamedHashEntity(text, candidates);
+  const res = extractNamedHashEntity(text, candidates, { preventCompoundPart: true });
   return { tagId: res.id, cleaned: res.matchedToken ? res.cleaned.replace(/\s{2,}/g, " ").trim() : text };
+}
+
+export function parseTimelineQuickSyntax(rawInput: string, tags: Tag[]): ParsedTimelineQuickSyntax {
+  const raw = rawInput.trim();
+  const { tagId, cleaned: withoutTag } = extractTagFromText(raw, tags);
+
+  let priority: Priority = "";
+  let hasExplicitPriority = false;
+  const titleTokens: string[] = [];
+
+  for (const tok of splitTokens(withoutTag)) {
+    const maybePrio = parseSinglePriorityToken(tok);
+    if (maybePrio.matched) {
+      if (!hasExplicitPriority) {
+        priority = maybePrio.priority;
+        hasExplicitPriority = true;
+      } else if (maybePrio.priority === "P1") {
+        priority = "P1";
+      } else if (maybePrio.priority === "P2" && priority !== "P1") {
+        priority = "P2";
+      } else if (maybePrio.priority === "" && priority === "") {
+        priority = "";
+      }
+      continue;
+    }
+    titleTokens.push(tok);
+  }
+
+  const strippedTitle = titleTokens.join(" ").trim();
+  const hasTitle = strippedTitle.length > 0;
+
+  const pendingNewTag = tagId ? null : extractPendingNewTagFromText(rawInput, tags);
+  let titleWithoutPendingTag = strippedTitle;
+  let hasTitleWithoutPendingTag = hasTitle;
+  if (pendingNewTag) {
+    const remainingTitleTokens: string[] = [];
+    for (const tok of splitTokens(pendingNewTag.textWithoutToken)) {
+      if (parseSinglePriorityToken(tok).matched) continue;
+      remainingTitleTokens.push(tok);
+    }
+    titleWithoutPendingTag = remainingTitleTokens.join(" ").trim();
+    hasTitleWithoutPendingTag = titleWithoutPendingTag.length > 0;
+  }
+
+  return {
+    title: strippedTitle,
+    hasTitle,
+    tagId,
+    hasExplicitPriority,
+    priority,
+    pendingNewTag,
+    titleWithoutPendingTag,
+    hasTitleWithoutPendingTag,
+  };
+}
+
+export function stripQuickTagTokens(rawText: string, tags: Tag[]): string {
+  const existing = extractTagFromText(rawText, tags);
+  if (existing.tagId) return existing.cleaned;
+  const pending = extractPendingNewTagFromText(rawText, tags);
+  if (pending) return pending.textWithoutToken;
+  return rawText;
+}
+
+export function stripQuickPriorityTokens(rawText: string): string {
+  return splitTokens(rawText)
+    .filter((tok) => !parseSinglePriorityToken(tok).matched)
+    .join(" ");
+}
+
+export function stripQuickDateTokens(rawText: string, options?: QuickCaptureOptions): string {
+  return extractDateFromText(rawText, options).cleaned;
+}
+
+export function stripQuickTimeTokens(rawText: string): string {
+  return splitTokens(rawText)
+    .filter((tok) => parseSingleTimeToken(tok) === null)
+    .join(" ");
+}
+
+export function stripQuickDurationTokens(rawText: string): string {
+  return splitTokens(rawText)
+    .filter((tok) => parseSingleDurationMinutes(tok) === null)
+    .join(" ");
+}
+
+export function stripQuickFlexTokens(rawText: string): string {
+  return splitTokens(rawText)
+    .filter((tok) => !FLEX_SINGLE_RE.test(tok))
+    .join(" ");
 }
 
 export function parseQuickCapture(
@@ -859,6 +1037,7 @@ export function parseQuickCapture(
   let parsedTime: ParsedTimeToken | null = null;
   let parsedDurationMins: number | null = null;
   let priority: Priority = "";
+  let hasExplicitPriority = false;
   let isFlex = false;
   const titleTokens: string[] = [];
 
@@ -877,6 +1056,7 @@ export function parseQuickCapture(
 
     const maybePrio = parseSinglePriorityToken(tok);
     if (maybePrio.matched) {
+      hasExplicitPriority = true;
       if (maybePrio.priority === "P1") {
         priority = "P1";
       } else if (maybePrio.priority === "P2" && priority !== "P1") {
@@ -948,6 +1128,7 @@ export function parseQuickCapture(
     startMin,
     duration,
     priority,
+    hasExplicitPriority,
     tagId,
     datePrefix,
     targetDate,
@@ -1068,6 +1249,8 @@ export function parseQuickNoteCapture(
 export interface QuickAutocompleteOptions {
   /** Whether a note group is already selected outside the raw text (e.g. TopQuickCapture picker). */
   hasGroup?: boolean;
+  /** When true (e.g. timeline inline-create), only suggest priority & tags (omit #全天 schedule mode). */
+  onlyTagAndPriority?: boolean;
 }
 
 export function getQuickTagCreateLabel(candidate: PendingQuickTagCandidate): string {
@@ -1122,27 +1305,83 @@ export function getQuickCaptureAutocomplete(
 ): QuickAutocompleteMatch | null {
   const safeCaret = Math.max(0, Math.min(caret, text.length));
   const before = text.slice(0, safeCaret);
-  const match = /(?:^|\s|[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])([#＃])([^\s#＃]*)$/.exec(before);
-  if (!match) return null;
 
-  const triggerStart = safeCaret - match[1].length - match[2].length;
-  if (triggerStart > 0 && (text[triggerStart - 1] === "#" || text[triggerStart - 1] === "＃")) {
-    return null;
+  let triggerStart = -1;
+  let triggerHash = "#";
+  let rawQuery = "";
+
+  if (mode === "task") {
+    const compoundMatch =
+      /(?:^|\s|[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])([#＃])([^\s#＃\/／]+)([#＃])([^\s#＃]*)$/.exec(
+        before,
+      );
+    if (compoundMatch) {
+      const firstHash = compoundMatch[1];
+      const parentPart = compoundMatch[2];
+      const secondHash = compoundMatch[3];
+      const childPart = compoundMatch[4];
+      const compoundStart =
+        safeCaret - firstHash.length - parentPart.length - secondHash.length - childPart.length;
+      const precededByHash =
+        compoundStart > 0 && (text[compoundStart - 1] === "#" || text[compoundStart - 1] === "＃");
+      if (!precededByHash && isAttachedToCompoundHashPrefix(text, compoundStart)) {
+        return null;
+      }
+      if (!precededByHash && !isBuiltinHashDirective(parentPart)) {
+        const existingParent = tags.find(
+          (t) => t.name.trim().toLowerCase() === parentPart.trim().toLowerCase(),
+        );
+        const existingParentHasChildren = Boolean(
+          existingParent &&
+            !getTagParentId(existingParent) &&
+            tags.some((t) => getTagParentId(t) === existingParent.id),
+        );
+        // When typing #parent#child (non-empty child), #newParent# (waiting for child), or #existingParent# with children,
+        // treat the full #parent#child span as one hierarchical tag query.
+        // Preserve CJK-tight "#existingLeafTag#" -> #P1/#P2/#全天 when childPart is empty and parent has no subtags.
+        if (childPart.length > 0 || !existingParent || existingParentHasChildren) {
+          triggerStart = compoundStart;
+          triggerHash = firstHash;
+          rawQuery = `${parentPart}${secondHash}${childPart}`;
+        }
+      }
+    }
   }
-  const rawQuery = match[2];
+
+  if (triggerStart === -1) {
+    const match = /(?:^|\s|[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])([#＃])([^\s#＃]*)$/.exec(before);
+    if (!match) return null;
+    triggerStart = safeCaret - match[1].length - match[2].length;
+    if (triggerStart > 0 && (text[triggerStart - 1] === "#" || text[triggerStart - 1] === "＃")) {
+      return null;
+    }
+    if (mode === "task") {
+      const beforeTrigger = text.slice(0, triggerStart);
+      const prevCompound = /([#＃])([^\s#＃]+)$/.exec(beforeTrigger);
+      if (prevCompound && /[\/／]/.test(prevCompound[2])) {
+        return null;
+      }
+    }
+    triggerHash = match[1];
+    rawQuery = match[2];
+  }
+
   const query = rawQuery.trim().toLowerCase();
+  const normalizedQuery = query.replace(/[＃]/g, "#").replace(/[／]/g, "/");
   const outsideText = `${text.slice(0, triggerStart)} ${text.slice(safeCaret)}`;
 
   let candidates: QuickAutocompleteItem[] = [];
   let createTagCandidate: PendingQuickTagCandidate | null = null;
   if (mode === "task") {
-    const outsideDate = extractDateFromText(outsideText);
+    const onlyTagAndPriority = Boolean(options?.onlyTagAndPriority);
+    const outsideDate = onlyTagAndPriority ? { datePrefix: null, cleaned: outsideText } : extractDateFromText(outsideText);
     const outsideTag = extractTagFromText(outsideDate.cleaned, tags);
     const outsideTokens = splitTokens(outsideTag.cleaned);
 
     const hasTag = Boolean(outsideTag.tagId);
     const hasPriority = outsideTokens.some((tok) => parseSinglePriorityToken(tok).matched);
     const hasScheduleMode =
+      onlyTagAndPriority ||
       Boolean(outsideDate.datePrefix) ||
       outsideTokens.some(
         (tok) =>
@@ -1199,12 +1438,22 @@ export function getQuickCaptureAutocomplete(
             label: parent ? `${parent.name} / ${tg.name}` : tg.name,
             hint: parent ? "二级标签" : "标签",
             token: `#${tg.name}`,
+            exactTokens: parent
+              ? [
+                  `#${tg.name}`,
+                  `#${parent.name}/${tg.name}`,
+                  `#${parent.name}／${tg.name}`,
+                  `#${parent.name}#${tg.name}`,
+                  `#${parent.name}＃${tg.name}`,
+                ]
+              : [`#${tg.name}`],
             dotColor: TAG_COLOR_CSS_MAP[effectiveColor] ?? TAG_COLOR_CSS_MAP.blue,
             keywords: parent
               ? [
                   tg.name.toLowerCase(),
                   parent.name.toLowerCase(),
                   `${parent.name}/${tg.name}`.toLowerCase(),
+                  `${parent.name}#${tg.name}`.toLowerCase(),
                   "标签",
                   "二级标签",
                   "tag",
@@ -1216,7 +1465,7 @@ export function getQuickCaptureAutocomplete(
       if (rawQuery.length > 0) {
         const spec = resolveNewTagSpec(rawQuery, tags);
         if (spec) {
-          const rawToken = match[1] + rawQuery;
+          const rawToken = triggerHash + rawQuery;
           const textWithoutToken = (
             text.slice(0, triggerStart).replace(/[ \t]$/, "") + text.slice(safeCaret)
           )
@@ -1251,12 +1500,12 @@ export function getQuickCaptureAutocomplete(
 
   if (candidates.length === 0 && !createTagCandidate) return null;
 
-  const items = query
+  const items = normalizedQuery
     ? candidates.filter(
         (item) =>
-          item.label.toLowerCase().includes(query) ||
-          item.token.toLowerCase().includes(query) ||
-          item.keywords.some((k) => k.includes(query)),
+          item.label.toLowerCase().includes(normalizedQuery) ||
+          item.token.toLowerCase().includes(normalizedQuery) ||
+          item.keywords.some((k) => k.includes(normalizedQuery)),
       )
     : candidates;
 
@@ -1278,7 +1527,9 @@ export function getQuickCaptureAutocomplete(
     const alreadyExact =
       only.category === "priority"
         ? only.token.toLowerCase() === normalizedInput.toLowerCase()
-        : only.token === normalizedInput;
+        : only.exactTokens
+          ? only.exactTokens.includes(normalizedInput)
+          : only.token === normalizedInput;
     if (alreadyExact) return null;
   }
 

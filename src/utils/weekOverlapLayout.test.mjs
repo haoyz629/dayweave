@@ -95,3 +95,12 @@ test("layoutWeekDayColumn keeps staggered 2-concurrent chains uncollapsed", () =
   assert.equal(res.visible.get("b")?.widthPct, 50);
   assert.equal(res.visible.get("c")?.widthPct, 50);
 });
+
+test("successive short tasks stay full width until a real overlap", () => {
+  const spans = [660, 675, 690].map((startMin) => ({ id: String(startMin), startMin, duration: 15 }));
+  const layout = layoutWeekDayColumn(spans);
+  assert.equal(layout.overflowGroups.length, 0);
+  for (const span of spans) assert.equal(layout.visible.get(span.id).widthPct, 100);
+  spans[0].duration++;
+  assert.equal(layoutWeekDayColumn(spans).visible.get("675").widthPct, 50);
+});

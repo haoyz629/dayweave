@@ -41,6 +41,7 @@ export function ScheduledSubtaskBlock({
   item,
   startMin,
   duration,
+  height,
   style,
   color,
   tagHex,
@@ -58,6 +59,7 @@ export function ScheduledSubtaskBlock({
   item: ScheduledChild;
   startMin: number;
   duration: number;
+  height: number;
   style: CSSProperties;
   color: string;
   tagHex: string;
@@ -73,7 +75,6 @@ export function ScheduledSubtaskBlock({
   onStartFocus?: () => void;
 }) {
   const { task, subtask } = item;
-  const height = Math.max(MIN_TIMELINE_BLOCK_HEIGHT, duration);
   const compact = height <= 35;
   const spacious = height >= 76;
   const durCls = getDurClass(height);
@@ -86,6 +87,7 @@ export function ScheduledSubtaskBlock({
       schedule: `${timeRangeStr}（${fmtDuration(duration)}）`,
       priority: task.priority,
       tagName,
+      tagColor: tagHex,
       done: subtask.done,
       completedText: completion,
     },
@@ -114,7 +116,7 @@ export function ScheduledSubtaskBlock({
         if ((e.target as HTMLElement).closest("input, button, .dw-resize-top, .dw-resize-bottom")) return;
         if (subtask.done) onOpenParent();
       }}
-      className={`dw-event-block ev-${color} ${durCls}${compact ? " is-compact" : ""}${spacious ? " is-spacious" : ""}${
+      className={`dw-event-block${height < MIN_TIMELINE_BLOCK_HEIGHT ? " is-tight-row" : ""} ev-${color} ${durCls}${compact ? " is-compact" : ""}${spacious ? " is-spacious" : ""}${
         subtask.done ? " is-done" : ""
       }${selected ? " is-selected" : ""}${justWoven ? " is-just-woven" : ""}`}
       style={{ ...style, top: `${startMin}px`, height: `${height}px` }}

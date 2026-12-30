@@ -148,12 +148,14 @@ export function AllTasksView({
     });
   }, [tasks, tags, tab, search, effectiveTagFilter, prioFilter, modeFilter, todayDate]);
 
+  const status = tab === "pool" || tab === "overdue" ? "active" : tab;
+
   return (
     <main className="dw-module" aria-label="全部任务管理">
       <div className="dw-module-header">
         <div>
           <h2 className="dw-module-title">全部任务</h2>
-          <p className="dw-module-desc">按状态、标签和优先级管理全部任务</p>
+          <p className="dw-module-desc">「全部」不含已取消任务，待安排和逾期均属于未完成。</p>
         </div>
         <button type="button" className="dw-btn-primary" onClick={onOpenCreateModal}>
           + 新建任务
@@ -162,13 +164,11 @@ export function AllTasksView({
 
       <div className="dw-module-toolbar">
         <div className="dw-module-toolbar-inner">
-          <div className="dw-tab-group" role="tablist">
+          <div className="dw-tab-group" role="tablist" aria-label="完成状态">
             {(
               [
                 ["all", "全部", counts.all],
-                ["active", "进行中", counts.active],
-                ["pool", "待安排", counts.pool],
-                ["overdue", "逾期", counts.overdue],
+                ["active", "未完成", counts.active],
                 ["done", "已完成", counts.done],
                 ["cancelled", "已取消", counts.cancelled],
               ] as [StatusTab, string, number][]
@@ -177,12 +177,31 @@ export function AllTasksView({
                 key={k}
                 type="button"
                 role="tab"
-                aria-selected={tab === k}
+                aria-selected={status === k}
                 onClick={() => setTab(k)}
-                className={`dw-tab-btn${tab === k ? " is-active" : ""}`}
+                className={`dw-tab-btn${status === k ? " is-active" : ""}`}
               >
                 <span>{label}</span>
                 <span className="dw-tab-count tabular-nums">{count}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="dw-task-quick-filters" role="group" aria-label="未完成任务快捷筛选">
+            <span>未完成中</span>
+            {(["pool", "overdue"] as const).map((key) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={tab === key}
+                className={`dw-tab-btn${tab === key ? " is-active" : ""}`}
+                onClick={() => {
+                  setTab(tab === key ? "active" : key);
+                  if (key === "pool" || modeFilter === "pool") setModeFilter("all");
+                }}
+              >
+                {key === "pool" ? "待安排" : "逾期"}
+                <span className="dw-tab-count tabular-nums">{counts[key]}</span>
               </button>
             ))}
           </div>
@@ -243,7 +262,10 @@ export function AllTasksView({
               ariaLabel="按类型筛选"
               style={{ width: 118 }}
               value={modeFilter}
-              onChange={setModeFilter}
+              onChange={(next) => {
+                if ((tab === "pool" && next !== "pool") || (tab === "overdue" && next === "pool")) setTab("active");
+                setModeFilter(next);
+              }}
               options={[
                 { value: "all", label: "全部类型" },
                 { value: "timeline", label: "定时任务" },
@@ -258,7 +280,7 @@ export function AllTasksView({
       <div ref={scrollBodyRef} className="dw-module-body win-scroll">
         {filtered.length === 0 ? (
           <div className="dw-empty-state" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
-            <span>没有符合条件的任务</span>
+            <span>{tasks.length === 0 ? "还没有任务，点击「新建任务」开始安排。" : "没有符合条件的任务"}</span>
             {(tab !== "all" || search || effectiveTagFilter !== "all" || prioFilter !== "all" || modeFilter !== "all") && (
               <button
                 type="button"

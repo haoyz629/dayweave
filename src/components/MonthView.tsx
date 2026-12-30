@@ -90,7 +90,6 @@ export function MonthView({
 
   const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags]);
   const getColor = (tagId: string) => resolveTaskColor(tagMap.get(tagId));
-  const getTagName = (tagId: string) => tagMap.get(tagId)?.name ?? "";
 
   const multiDayFlexTasks = useMemo(
     () => tasks.filter((t) => t.mode === "flex" && calcDaySpan(t.dateStart, t.dateEnd) > 1),
@@ -339,7 +338,7 @@ export function MonthView({
 
                       <div className="dw-month-items">
                         {shownDaily.map((item) => {
-                          const tagName = getTagName(item.tagId);
+                          const tag = tagMap.get(item.tagId);
                           return (
                             <button
                               key={item.id}
@@ -367,7 +366,7 @@ export function MonthView({
                                   parent: item.parentTitle || undefined,
                                   schedule: item.timeRange,
                                   priority: item.priority,
-                                  tagName,
+                                  tag,
                                   subtasks: item.subtasksSummary || undefined,
                                   note: item.note,
                                   done: item.done,
@@ -399,7 +398,7 @@ export function MonthView({
                     const color = getColor(seg.task.tagId);
                     const isSel = selectedTaskId === seg.task.id;
                     const isHov = hoveredSpanTaskId === seg.task.id;
-                    const tagName = getTagName(seg.task.tagId);
+                    const tag = tagMap.get(seg.task.tagId);
                     const subSummary =
                       seg.task.subtasks.length > 0
                         ? `${seg.task.subtasks.filter((s) => s.done).length}/${seg.task.subtasks.length}`
@@ -430,7 +429,7 @@ export function MonthView({
                             title: seg.task.title,
                             period: `${seg.task.dateStart} 至 ${seg.task.dateEnd}（共 ${seg.totalDays} 天）`,
                             priority: seg.task.priority,
-                            tagName,
+                            tag,
                             subtasks: subSummary,
                             note: seg.task.note,
                             done: seg.task.done,

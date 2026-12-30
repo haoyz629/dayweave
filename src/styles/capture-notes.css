@@ -674,8 +674,8 @@
 .dw-notes-view .dw-note-card,
 .dw-notes-view .dw-note-card:hover {
   flex: none;
-  gap: 5px;
-  padding: 11px 12px;
+  gap: 3px;
+  padding: 8px 12px;
   border: 0;
   border-radius: var(--w-radius-md);
   background: transparent;

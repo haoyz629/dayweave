@@ -3514,7 +3514,21 @@
   font-weight: 600;
 }
 
+.dw-notes-add-first-group {
+  display: none;
+}
+
 @media (max-width: 1020px) {
+  .dw-notes-view.is-ungrouped {
+    grid-template-columns: 244px minmax(0, 1fr);
+  }
+  .dw-notes-view.is-ungrouped .dw-notes-groups-rail {
+    display: none;
+  }
+  .dw-notes-view.is-ungrouped .dw-notes-add-first-group {
+    display: inline-flex;
+    flex-shrink: 0;
+  }
   .dw-notes-view {
     grid-template-columns: 152px 218px minmax(0, 1fr);
   }

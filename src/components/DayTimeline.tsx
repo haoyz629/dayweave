@@ -1,8 +1,8 @@
-import { FormEvent, type MutableRefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type MutableRefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { EVENT_COLOR_CSS, resolveTaskColor, resolveTaskDotCss, resolveTimedDuration } from "../types/dayweave";
 import type { AppSettings, Priority, RecurringOccurrence, Subtask, SubtaskSchedule, Tag, Task } from "../types/dayweave";
-import { buildHierarchicalTagSelectOptions, getTagFullPath, getTopLevelTags } from "../utils/tags";
+import { getTagFullPath, getTopLevelTags } from "../utils/tags";
 import { subtaskCompletionLabel } from "../utils/subtaskSchedule";
 import { ScheduledSubtaskBlock, scheduledChildrenOn } from "./ScheduledSubtaskBlock";
 import { FocusCount } from "./FocusHistory";
@@ -17,12 +17,14 @@ import {
   isDateInRange,
   shiftDate,
 } from "../utils/dateUtils";
-import { extractTagFromText } from "../utils/quickCapture";
+import { parseTimelineQuickSyntax } from "../utils/quickCapture";
 import {
   computeEdgeAutoScrollDelta,
   computeTimelineDragGeometry,
   layoutOverlappingItems,
+  timelineNowGaps,
   MIN_TIMELINE_BLOCK_HEIGHT,
+  timelineBlockHeight,
   snapMinutes,
 } from "../utils/timelineLayout";
 import { getMaxVisibleSubtasks, selectSubtaskWindow } from "../utils/timelineSubtasks";
@@ -32,13 +34,14 @@ import { useSaveAttempt } from "../utils/useSaveAttempt";
 import { copyTextToClipboard } from "../utils/clipboard";
 import { formatTaskNotePreview } from "../utils/markdownNote";
 import { CopyIcon } from "./CopyIcon";
-import { FluentSelect } from "./FluentSelect";
 import { noteTip, taskTip, tip } from "./TooltipHost";
 import { SortableSubtasks } from "./SortableSubtasks";
 import { PostponeDayButton, PostponeTomorrowIcon } from "./PostponeDayButton";
 import { FocusIcon, type FocusTarget } from "./FloatingPomodoro";
 import { OverdueRollover, type OverdueRolloverProps } from "./OverdueRollover";
 import { AllDaySubtaskPopover, type AllDaySubPopoverAnchor } from "./AllDaySubtaskPopover";
+import { TimelineInlineCreate } from "./TimelineInlineCreate";
+import type { CreateTagHandler } from "./TaskTagSelect";
 
 const TOTAL_MINS = 24 * 60; // 1440px (1px = 1 minute)
 
@@ -103,6 +106,7 @@ interface DayTimelineProps {
     startMin: number,
     duration: number,
   ) => Promise<boolean>;
+  onCreateTag?: CreateTagHandler;
   onLocateTodayToast: (msg: string, isError?: boolean) => void;
   onStartFocus?: (target: FocusTarget) => void;
   onQuickScheduleSubtask?: (task: Task, subtask: Subtask) => void;
@@ -235,6 +239,7 @@ export function DayTimeline({
   onMoveOrResizeTask,
   onRequestRescheduleOccurrence,
   onInlineCreateTask,
+  onCreateTag,
   onLocateTodayToast,
   onStartFocus,
   onQuickScheduleSubtask,
@@ -565,31 +570,12 @@ export function DayTimeline({
   const getTag = (tagId: string) => tagMap.get(tagId) ?? null;
   const getColorClass = (tagId: string) => resolveTaskColor(getTag(tagId));
 
-  const inlineTagOptions = useMemo(
-    () =>
-      buildHierarchicalTagSelectOptions(tags, {
-        includeUntagged: true,
-        untaggedLabel: "无标签（默认）",
-        untaggedFirst: true,
-      }),
-    [tags],
-  );
-
-  const inlinePriorityOptions = useMemo(
-    () => [
-      { value: "" as Priority, label: "普通", dotColor: "var(--w-prio-dot-normal)" },
-      { value: "P1" as Priority, label: "P1 紧急", dotColor: "var(--w-prio-dot-p1)" },
-      { value: "P2" as Priority, label: "P2 重要", dotColor: "var(--w-prio-dot-p2)" },
-    ],
-    [],
-  );
-
   const dayTasks = useMemo(
     () => tasks.filter((t) => t.mode === "timeline" && t.date === selectedDate),
     [tasks, selectedDate],
   );
   const dayOccs = useMemo(
-    () => occurrences.filter((o) => o.mode === "timeline" && o.occurrenceDate === selectedDate),
+    () => occurrences.filter((o) => o.mode === "timeline" && !o.skipped && o.occurrenceDate === selectedDate),
     [occurrences, selectedDate],
   );
   const dayChildren = useMemo(() => scheduledChildrenOn(subtaskParents, selectedDate), [subtaskParents, selectedDate]);
@@ -598,7 +584,7 @@ export function DayTimeline({
     [tasks, selectedDate],
   );
   const dayFlexOccs = useMemo(
-    () => occurrences.filter((o) => o.mode === "flex" && o.occurrenceDate === selectedDate),
+    () => occurrences.filter((o) => o.mode === "flex" && !o.skipped && o.occurrenceDate === selectedDate),
     [occurrences, selectedDate],
   );
   const dayAllDayItems = useMemo(
@@ -1008,17 +994,17 @@ export function DayTimeline({
     };
   }, [isDragOrSelectActive]);
 
+  const inlineParsed = useMemo(() => parseTimelineQuickSyntax(inlineTitle, tags), [inlineTitle, tags]);
+
   const inlineResolvedTagId = useMemo(() => {
-    const parsed = extractTagFromText(inlineTitle, tags).tagId;
-    if (parsed) return parsed;
+    if (inlineParsed.tagId) return inlineParsed.tagId;
     return tags.some((tg) => tg.id === inlineTagId) ? inlineTagId : "";
-  }, [inlineTitle, inlineTagId, tags]);
+  }, [inlineParsed.tagId, inlineTagId, tags]);
 
   const inlineResolvedPriority: Priority = useMemo(() => {
-    if (/#P1(?=\s|$)/i.test(inlineTitle)) return "P1";
-    if (/#P2(?=\s|$)/i.test(inlineTitle)) return "P2";
+    if (inlineParsed.hasExplicitPriority) return inlineParsed.priority;
     return inlinePriority;
-  }, [inlineTitle, inlinePriority]);
+  }, [inlineParsed.hasExplicitPriority, inlineParsed.priority, inlinePriority]);
 
   const activeGhost = useMemo(() => {
     if (selectState && selectState.moved && selectState.date === selectedDate) {
@@ -1035,15 +1021,14 @@ export function DayTimeline({
       };
     }
     if (inlineRange && inlineRange.date === selectedDate) {
-      const cleanedText = extractTagFromText(inlineTitle, tags).cleaned
-        .replace(/#P[123](?=\s|$)/gi, " ")
-        .replace(/\s{2,}/g, " ")
-        .trim();
+      const displayLabel = inlineParsed.pendingNewTag
+        ? inlineParsed.titleWithoutPendingTag
+        : inlineParsed.title;
       return {
         kind: "inline" as const,
         top: inlineRange.startMin,
         height: inlineRange.duration,
-        label: cleanedText || inlineTitle.trim() || "新建安排",
+        label: displayLabel || inlineTitle.trim() || "新建安排",
         timeRange: `${fmtMinutes(inlineRange.startMin)}–${fmtMinutes(inlineRange.startMin + inlineRange.duration)}`,
         right: fmtDuration(inlineRange.duration),
         colorClass: inlineResolvedTagId ? `ev-${getColorClass(inlineResolvedTagId)}` : "",
@@ -1063,10 +1048,10 @@ export function DayTimeline({
       };
     }
     return null;
-  }, [selectState, inlineRange, inlineTitle, inlineResolvedTagId, inlineResolvedPriority, tags, dropGhost, selectedDate]);
+  }, [selectState, inlineRange, inlineTitle, inlineParsed, inlineResolvedTagId, inlineResolvedPriority, tags, dropGhost, selectedDate]);
 
   // Compute combined overlap layout (including live dragged, pending reschedule, AND active select/drop ghost!)
-  const layoutMap = useMemo(() => {
+  const { layoutMap, spans } = useMemo(() => {
     const spans = [
       ...dayTasks.map((t) => {
         const live = dragState && dragState.entityKind === "task" && dragState.entityId === t.id && dragState.moved;
@@ -1101,14 +1086,19 @@ export function DayTimeline({
         ? [{ id: "__ghost__", startMin: activeGhost.top, duration: activeGhost.height }]
         : []),
     ];
-    return layoutOverlappingItems(spans);
+    return { layoutMap: layoutOverlappingItems(spans), spans };
   }, [dayTasks, dayOccs, dayChildren, dragState, pendingOccReschedule, activeGhost]);
 
-  const totalCount = dayTasks.length + dayOccs.length + dayChildren.length;
+  const nowGaps = useMemo(() => timelineNowGaps(spans, layoutMap, nowMinutes), [spans, layoutMap, nowMinutes]);
+  const hasPool = tasks.some((t) => t.mode === "pool" && !t.done);
+  const timedCount = dayTasks.length + dayOccs.length + dayChildren.length;
+  const totalCount = timedCount + totalAllDayCount;
   const doneCount =
     dayTasks.filter((t) => t.done).length +
     dayOccs.filter((o) => o.done).length +
-    dayChildren.filter((c) => c.subtask.done).length;
+    dayChildren.filter((c) => c.subtask.done).length +
+    dayFlexTasks.filter((t) => t.done).length +
+    dayFlexOccs.filter((o) => o.done).length;
   const progressRatio = totalCount > 0 ? doneCount / totalCount : 0;
   const workState = getCellWorkState(selectedDate);
   const isToday = selectedDate === todayDate;
@@ -1158,32 +1148,6 @@ export function DayTimeline({
     setInlinePriority("");
   }
 
-  async function handleInlineSubmit(e: FormEvent) {
-    e.preventDefault();
-    if (!inlineRange || pending.current) return;
-    const raw = inlineTitle.trim();
-    if (!raw) {
-      inlineInputRef.current?.focus({ preventScroll: true });
-      return;
-    }
-    const { tagId, cleaned } = extractTagFromText(raw, tags);
-    const titleWithoutPrio = cleaned
-      .replace(/#P[123](?=\s|$)/gi, " ")
-      .replace(/\s{2,}/g, " ")
-      .trim();
-    const { date, startMin, duration } = inlineRange;
-    const resolvedTag = tagId || (tags.some((tg) => tg.id === inlineTagId) ? inlineTagId : "");
-    const resolvedPrio: Priority = /#P1(?=\s|$)/i.test(raw)
-      ? "P1"
-      : /#P2(?=\s|$)/i.test(raw)
-        ? "P2"
-        : inlinePriority;
-    if (!(await save(() => onInlineCreateTask(titleWithoutPrio || raw, resolvedTag, resolvedPrio, date, startMin, duration)))) return;
-    closeInlineCreate();
-    setInlineTitle("");
-    setInlinePriority("");
-  }
-
   function adjustInlineDuration(delta: number) {
     setInlineRange((prev) => {
       if (!prev) return null;
@@ -1214,13 +1178,16 @@ export function DayTimeline({
           <div className="dw-canvas-heading">
             <h2 className="dw-canvas-title tabular-nums">{formatDateLongCn(selectedDate)}</h2>
             <span className="dw-canvas-sub">{getDateSubtitle(selectedDate, settings.showLunar)}</span>
+            <span className="dw-canvas-weekday" {...tip(getDateSubtitle(selectedDate, settings.showLunar))}>
+              {getDateSubtitle(selectedDate, false)}
+            </span>
             {workState === "rest" && <span className="dw-holiday-chip is-rest">休</span>}
             {workState === "work" && <span className="dw-holiday-chip is-work">班</span>}
           </div>
 
           <div
             className="dw-progress-box"
-            {...tip(totalCount > 0 ? `当日已完成 ${doneCount} / ${totalCount} 项安排` : "当日暂无定时安排", { side: "bottom" })}
+            {...tip(totalCount > 0 ? `当日已完成 ${doneCount} / ${totalCount} 项安排` : "当日暂无安排", { side: "bottom" })}
           >
             <span>当日进度</span>
             <div className="dw-progress-track">
@@ -1291,7 +1258,7 @@ export function DayTimeline({
         <div className="dw-day-allday-body">
           {totalAllDayCount === 0 ? (
             <div className="dw-day-allday-empty-row">
-              <span>当日暂无全天或多日任务 · 可将左侧待安排拖放至此</span>
+              <span>{hasPool ? "当日暂无全天或多日任务 · 可将左侧待安排拖放至此" : "暂无全天或多日任务"}</span>
             </div>
           ) : (
             <>
@@ -1315,6 +1282,7 @@ export function DayTimeline({
                         tabIndex={0}
                         onClick={() => onOpenInspector(t.id)}
                         onKeyDown={(e) => {
+                          if (e.target !== e.currentTarget) return;
                           if (e.key === "Enter" || e.key === " ") {
                             e.preventDefault();
                             onOpenInspector(t.id);
@@ -1327,6 +1295,7 @@ export function DayTimeline({
                             title: t.title,
                             period: spanBadge ?? "全天",
                             priority: t.priority,
+                            tag: tg,
                             tagName: getTagFullPath(tags, tg) || undefined,
                             subtasks: t.subtasks.length > 0 ? `${subDone}/${t.subtasks.length}` : undefined,
                             note: t.note,
@@ -1338,6 +1307,7 @@ export function DayTimeline({
                         <input
                           type="checkbox"
                           className="dw-checkbox"
+                          aria-label={`完成：${t.title}`}
                           checked={t.done}
                           onClick={(e) => e.stopPropagation()}
                           onChange={() => onToggleTaskDone(t)}
@@ -1405,6 +1375,7 @@ export function DayTimeline({
                       tabIndex={0}
                       onClick={() => (onOpenOccurrenceInspector ? onOpenOccurrenceInspector(occ) : onInspectRecurringRule?.(occ.ruleId))}
                       onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
                           if (onOpenOccurrenceInspector) onOpenOccurrenceInspector(occ);
@@ -1417,6 +1388,7 @@ export function DayTimeline({
                           title: occ.title,
                           period: "全天 · 重复",
                           priority: occ.priority,
+                          tag: tg,
                           tagName: getTagFullPath(tags, tg) || undefined,
                           subtasks: occSubs.length > 0 ? `${subDone}/${occSubs.length}` : undefined,
                           note: occ.note,
@@ -1428,6 +1400,7 @@ export function DayTimeline({
                       <input
                         type="checkbox"
                         className="dw-checkbox"
+                        aria-label={`完成：${occ.title}`}
                         checked={occ.done}
                         onClick={(e) => e.stopPropagation()}
                         onChange={() => onToggleOccurrenceDone(occ)}
@@ -1554,7 +1527,18 @@ export function DayTimeline({
             aria-hidden="true"
           >
             <div className="dw-now-pill tabular-nums">{fmtMinutes(nowMinutes)}</div>
-            <div className="dw-now-bar" />
+            <div className="dw-now-bar">
+              {/* Match each lane's 4px leading and 6px trailing inset. */}
+              {nowGaps.map(({ start, end }) => (
+                <span
+                  key={start}
+                  style={{
+                    left: `calc(${start * 100}% - ${start === 0 ? 0 : 6}px)`,
+                    right: `calc(${(1 - end) * 100}% - ${end === 1 ? 0 : 4}px)`,
+                  }}
+                />
+              ))}
+            </div>
           </div>
 
           {/* Hour Labels with Anti-Overlap Fade Whenever Intersecting Current Time Pill */}
@@ -1611,7 +1595,7 @@ export function DayTimeline({
                 }${activeGhost.kind === "select" ? " is-selecting" : ""}`}
                 style={{
                   top: `${activeGhost.top}px`,
-                  height: `${Math.max(MIN_TIMELINE_BLOCK_HEIGHT, activeGhost.height)}px`,
+                  height: `${timelineBlockHeight(spans, activeGhost.top, activeGhost.height)}px`,
                   left: `calc(${ghostLeftPct}% + 4px)`,
                   width: `calc(${ghostWidthPct}% - 10px)`,
                 }}
@@ -1638,10 +1622,14 @@ export function DayTimeline({
 
             {/* Events Layer */}
             <div className="dw-events-layer">
-              {totalCount === 0 && (
+              {timedCount === 0 && (
                 <div className="dw-timeline-empty">
                   <div className="dw-timeline-empty-card">
-                    {formatDateShortCn(selectedDate)} 暂无日程安排，可拖入左侧待安排任务或双击空白处新建
+                    {totalAllDayCount > 0
+                      ? "暂无定时安排，双击空白处添加"
+                      : hasPool
+                        ? "把左侧任务拖到时间轴，或双击空白处添加"
+                        : "在顶部输入任务，或双击时间轴安排时间"}
                   </div>
                 </div>
               )}
@@ -1652,7 +1640,7 @@ export function DayTimeline({
                   dragState?.entityKind === "task" && dragState.entityId === ev.id && dragState.moved;
                 const startMin = isDragging ? dragState.curStart : ev.startMin;
                 const duration = isDragging ? dragState.curDur : ev.duration;
-                const height = Math.max(MIN_TIMELINE_BLOCK_HEIGHT, duration);
+                const height = timelineBlockHeight(spans, startMin, duration);
                 const compact = height <= 35;
                 const spacious = height >= 76;
                 const durCls = getDurClass(height);
@@ -1693,7 +1681,7 @@ export function DayTimeline({
                       side: "top",
                     })
                   : {};
-                const narrowNoteCollapsed = hasNote && (height < 55 || hasSubs);
+                const narrowNoteCollapsed = hasNote && (height < 55 || (height < 110 && hasSubs));
 
                 const renderSubItem = (sub: IndexedSubtask) => (
                   <div key={sub.id} className={`dw-sub-item${sub.done ? " is-done" : ""}`} data-dw-tip="">
@@ -1799,7 +1787,7 @@ export function DayTimeline({
                       e.stopPropagation();
                       startDragInteraction("move", "task", ev.id, e.clientX, e.clientY, ev.startMin, ev.duration, e.altKey);
                     }}
-                    className={`dw-event-block ev-${getColorClass(ev.tagId)} ${durCls}${compact ? " is-compact" : ""}${
+                    className={`dw-event-block${height < MIN_TIMELINE_BLOCK_HEIGHT ? " is-tight-row" : ""} ev-${getColorClass(ev.tagId)} ${durCls}${compact ? " is-compact" : ""}${
                       spacious ? " is-spacious" : ""
                     }${ev.done ? " is-done" : ""}${selectedTaskId === ev.id ? " is-selected" : ""}${
                       justWovenTaskId === ev.id ? " is-just-woven" : ""
@@ -1816,6 +1804,7 @@ export function DayTimeline({
                         title: ev.title,
                         schedule: `${timeRangeStr}（${fmtDuration(duration)}）`,
                         priority: ev.priority,
+                        tag: tg,
                         tagName: getTagFullPath(tags, tg) || undefined,
                         subtasks: ev.subtasks.length > 0 ? `${subDone}/${ev.subtasks.length}` : undefined,
                         note: ev.note,
@@ -1840,6 +1829,7 @@ export function DayTimeline({
                           <input
                             type="checkbox"
                             className="dw-checkbox"
+                            aria-label={`完成：${ev.title}`}
                             checked={ev.done}
                             onMouseDown={(e) => e.stopPropagation()}
                             onClick={(e) => e.stopPropagation()}
@@ -1892,10 +1882,11 @@ export function DayTimeline({
                         )}
                       </div>
 
-                      {/* Narrow Container Fallback Meta Row (< 330px, >= 45m) */}
+                      {/* Secondary row in narrow lanes */}
                       {!compact && (
                         <div className="dw-event-narrow-meta">
                           <span className="dw-event-head-time font-mono tabular-nums">{timeRangeStr}</span>
+                          {height >= 60 && <span className="dw-event-duration">{duration} 分钟</span>}
                           {tg && (
                             <span className="dw-event-micro-chip">
                               <span className="dw-event-tag-dot" style={{ background: tagHex }} aria-hidden="true" />
@@ -2108,6 +2099,7 @@ export function DayTimeline({
                   <ScheduledSubtaskBlock
                     key={item.id}
                     item={item}
+                    height={timelineBlockHeight(spans, live ? dragState.curStart : startMin, live ? dragState.curDur : duration)}
                     color={parentColor}
                     tagHex={EVENT_COLOR_CSS[parentColor]}
                     tagName={parentTag?.name}
@@ -2161,7 +2153,7 @@ export function DayTimeline({
                   : isPending
                     ? pendingOccReschedule.nextDuration
                     : origDur;
-                const height = Math.max(MIN_TIMELINE_BLOCK_HEIGHT, duration);
+                const height = timelineBlockHeight(spans, startMin, duration);
                 const compact = height <= 35;
                 const spacious = height >= 76;
                 const durCls = getDurClass(height);
@@ -2192,7 +2184,7 @@ export function DayTimeline({
                       side: "top",
                     })
                   : {};
-                const narrowNoteCollapsed = hasNote && (height < 55 || hasSubs);
+                const narrowNoteCollapsed = hasNote && (height < 55 || (height < 110 && hasSubs));
                 const advCls = subWin.isAdvancing ? " is-advancing" : "";
 
                 const renderOccSubItem = (sub: IndexedSubtask) => (
@@ -2308,7 +2300,7 @@ export function DayTimeline({
                       e.stopPropagation();
                       startDragInteraction("move", "occ", occ.id, e.clientX, e.clientY, origStart, origDur, e.altKey);
                     }}
-                    className={`dw-event-block ev-${getColorClass(occ.tagId)} ${durCls}${compact ? " is-compact" : ""}${
+                    className={`dw-event-block${height < MIN_TIMELINE_BLOCK_HEIGHT ? " is-tight-row" : ""} ev-${getColorClass(occ.tagId)} ${durCls}${compact ? " is-compact" : ""}${
                       spacious ? " is-spacious" : ""
                     }${occ.done ? " is-done" : ""}${selectedOccurrenceId === occ.id ? " is-selected" : ""}${isPending ? " is-pending-reschedule" : ""}${justWovenTaskId === occ.id ? " is-just-woven" : ""}`}
                     style={{
@@ -2322,6 +2314,7 @@ export function DayTimeline({
                         title: occ.title,
                         schedule: `${timeRangeStr}（${fmtDuration(duration)}）`,
                         priority: occ.priority,
+                        tag: tg,
                         tagName: getTagFullPath(tags, tg) || undefined,
                         subtasks: hasSubs ? `${subDone}/${occSubs.length}` : undefined,
                         note: occ.note,
@@ -2345,6 +2338,7 @@ export function DayTimeline({
                           <input
                             type="checkbox"
                             className="dw-checkbox"
+                            aria-label={`完成：${occ.title}`}
                             checked={occ.done}
                             onMouseDown={(e) => e.stopPropagation()}
                             onClick={(e) => e.stopPropagation()}
@@ -2387,6 +2381,7 @@ export function DayTimeline({
                       {!compact && (
                         <div className="dw-event-narrow-meta">
                           <span className="dw-event-head-time font-mono tabular-nums">{timeRangeStr}</span>
+                          {height >= 60 && <span className="dw-event-duration">{duration} 分钟</span>}
                           {tg && (
                             <span className="dw-event-micro-chip">
                               <span className="dw-event-tag-dot" style={{ background: tagHex }} aria-hidden="true" />
@@ -2623,107 +2618,39 @@ export function DayTimeline({
                   : inlineRange.anchorX - popWidth / 2;
               const clampedLeft = Math.round(Math.max(8, Math.min(gridWidth - popWidth - 8, desiredLeft)));
               return (
-                <div
-                  className="dw-inline-create"
+                <TimelineInlineCreate
+                  date={inlineRange.date}
+                  startMin={inlineRange.startMin}
+                  duration={inlineRange.duration}
+                  title={inlineTitle}
+                  tagId={inlineTagId}
+                  priority={inlinePriority}
+                  tags={tags}
+                  saving={saving}
+                  pending={pending}
+                  save={save}
+                  inputRef={inlineInputRef}
                   style={{
                     top: `${popoverTop}px`,
                     left: `${clampedLeft}px`,
                   }}
-                  onMouseDown={(e) => e.stopPropagation()}
-                >
-                  <div className="dw-inline-create-top">
-                    <div className="dw-inline-create-meta">
-                      <span className="dw-inline-create-date">安排到 {formatDateShortCn(inlineRange.date)}</span>
-                      <span className="dw-inline-create-pill font-mono tabular-nums">
-                        {fmtMinutes(inlineRange.startMin)}–{fmtMinutes(inlineRange.startMin + inlineRange.duration)} ·{" "}
-                        {fmtDuration(inlineRange.duration)}
-                      </span>
-                      <div className="dw-inline-dur-step" role="group" aria-label="微调时长">
-                        <button
-                          type="button"
-                          className="dw-inline-dur-btn"
-                          disabled={saving || inlineRange.duration <= 15}
-                          onClick={() => adjustInlineDuration(-15)}
-                          aria-label="减少 15 分钟"
-                          {...tip("-15 分钟", { side: "top" })}
-                        >
-                          −
-                        </button>
-                        <button
-                          type="button"
-                          className="dw-inline-dur-btn"
-                          disabled={saving || inlineRange.startMin + inlineRange.duration >= TOTAL_MINS}
-                          onClick={() => adjustInlineDuration(15)}
-                          aria-label="增加 15 分钟"
-                          {...tip("+15 分钟", { side: "top" })}
-                        >
-                          +
-                        </button>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="dw-drawer-close"
-                      disabled={saving}
-                      onClick={closeInlineCreate}
-                      aria-label="关闭快速创建"
-                      {...tip("关闭", { shortcut: "Esc", side: "left" })}
-                    >
-                      <RemoveIcon />
-                    </button>
-                  </div>
-                  <form onSubmit={handleInlineSubmit} className="dw-inline-create-form">
-                    <input
-                      ref={inlineInputRef}
-                      type="text"
-                      readOnly={saving}
-                      value={inlineTitle}
-                      onChange={(e) => setInlineTitle(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Escape" && !e.nativeEvent.isComposing) {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          if (!pending.current) closeInlineCreate();
-                        }
-                      }}
-                      placeholder="输入安排标题，回车创建"
-                      className="dw-input"
-                      style={{ flex: 1, height: 32, padding: "0 10px" }}
-                    />
-                    <button type="submit" className="dw-btn-primary" disabled={saving}>
-                      {saving ? "保存中…" : "创建"}
-                    </button>
-                  </form>
-                  <div className="dw-inline-attrs">
-                    <div className="dw-inline-attr-field">
-                      <FluentSelect
-                        compact
-                        ariaLabel="任务标签"
-                        placeholder="无标签（默认）"
-                        value={inlineResolvedTagId}
-                        disabled={saving}
-                        options={inlineTagOptions}
-                        onChange={(nextTag) => {
-                          setInlineTagId(nextTag);
-                          inlineInputRef.current?.focus({ preventScroll: true });
-                        }}
-                      />
-                    </div>
-                    <div className="dw-inline-attr-prio">
-                      <FluentSelect<Priority>
-                        compact
-                        ariaLabel="优先级"
-                        value={inlineResolvedPriority}
-                        disabled={saving}
-                        options={inlinePriorityOptions}
-                        onChange={(nextPrio) => {
-                          setInlinePriority(nextPrio);
-                          inlineInputRef.current?.focus({ preventScroll: true });
-                        }}
-                      />
-                    </div>
-                  </div>
-                </div>
+                  onTitleChange={setInlineTitle}
+                  onTagIdChange={setInlineTagId}
+                  onPriorityChange={setInlinePriority}
+                  onAdjustDuration={adjustInlineDuration}
+                  onCreateTag={onCreateTag}
+                  onSubmitTask={(cleanTitle, resolvedTag, resolvedPrio) =>
+                    onInlineCreateTask(
+                      cleanTitle,
+                      resolvedTag,
+                      resolvedPrio,
+                      inlineRange.date,
+                      inlineRange.startMin,
+                      inlineRange.duration,
+                    )
+                  }
+                  onClose={closeInlineCreate}
+                />
               );
             })()}
           </div>

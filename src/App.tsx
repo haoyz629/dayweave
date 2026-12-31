@@ -17,6 +17,7 @@ import { RecurringOccurrenceDrawer, type SaveOccurrenceNotePayload } from "./com
 import { RecurringView } from "./components/RecurringView";
 import { SettingsView } from "./components/SettingsView";
 import { TitleBar } from "./components/TitleBar";
+import { CloudProvider } from "./components/CloudSync";
 import { TopQuickCapture } from "./components/TopQuickCapture";
 import { PomodoroTitleBarWidget } from "./components/PomodoroTitleBarWidget";
 import { FocusProvider } from "./components/FocusHistory";
@@ -37,6 +38,7 @@ import {
   createTask,
   deleteDraft,
   deleteNoteGroup,
+  deleteRecurringRule,
   deleteTag,
   emptyTrash,
   appendNote,
@@ -2033,7 +2035,7 @@ export default function App() {
         const archived = await archiveRecurringRule(ruleId);
         setRecurringRules((prev) => prev.filter((r) => r.id !== ruleId));
         setArchivedRecurringRules((prev) => [archived, ...prev.filter((r) => r.id !== archived.id)]);
-        showToast("已归档重复规则，可在「已归档」分栏查看或恢复");
+        showToast("已归档重复规则，可在「已归档」分栏查看、恢复或彻底删除");
         return true;
       } catch (error) {
         showToast(`归档重复规则失败：${String(error)}`, true);
@@ -2053,6 +2055,34 @@ export default function App() {
         return true;
       } catch (error) {
         showToast(`恢复重复规则失败：${String(error)}`, true);
+        return false;
+      }
+    },
+    [showToast],
+  );
+
+  const handleDeleteRule = useCallback(
+    async (rule: RecurringRule, archived: boolean): Promise<boolean> => {
+      try {
+        await deleteRecurringRule(rule.id);
+        setRecurringRules((prev) => prev.filter((r) => r.id !== rule.id));
+        setArchivedRecurringRules((prev) => prev.filter((r) => r.id !== rule.id));
+        setOccurrenceResult((prev) =>
+          !prev?.items
+            ? prev
+            : { ...prev, items: prev.items.filter((o) => o.ruleId !== rule.id) },
+        );
+        setSelectedOccurrence((prev) => {
+          if (prev?.ruleId !== rule.id) return prev;
+          setOccurrenceNoteDirty(false);
+          return null;
+        });
+        setPendingOccReschedule((prev) => (prev?.occ.ruleId === rule.id ? null : prev));
+        setOccurrenceRetry((n) => n + 1);
+        showToast(archived ? `已彻底删除重复规则「${rule.title}」` : `已删除重复规则「${rule.title}」`);
+        return true;
+      } catch (error) {
+        showToast(`${archived ? "彻底删除" : "删除"}重复规则失败：${String(error)}`, true);
         return false;
       }
     },
@@ -2503,6 +2533,7 @@ export default function App() {
         autoDraft: "ui.auto_draft",
         newTaskShortcut: "ui.shortcut.new_task",
         reminderEnabled: "ui.reminder.enabled",
+        reminderForegroundOnly: "ui.reminder.foreground_only",
         taskLeadMinutes: "ui.reminder.task_lead",
         closeToTray: "ui.desktop.close_to_tray",
         autoCheckAppUpdates: "ui.app_update.auto_check",
@@ -2606,6 +2637,7 @@ export default function App() {
 
   return (
     <div className={`win-app${draggingFromPanel ? " is-pool-dragging" : ""}`}>
+      <CloudProvider editing={isAnyInspectorDirty || createModalOpen || !!pendingOccReschedule}>
       <FocusProvider today={clock.date} revision={pomo?.historyRevision ?? 0}>
       <TitleBar
         activeModule={activeModule}
@@ -2648,6 +2680,26 @@ export default function App() {
           />
         }
         onError={(msg) => showToast(msg, true)}
+        onOpenSyncSettings={() => {
+          const jumpToData = () => {
+            requestAnimationFrame(() => {
+              document
+                .querySelector<HTMLButtonElement>('.dw-settings-nav-item[data-settings-section="data"]')
+                ?.click();
+            });
+          };
+          if (activeModule === "settings") {
+            jumpToData();
+            return;
+          }
+          if (selectedTaskId) {
+            requestInspectorLeave({ kind: "switchModule", module: "settings" });
+          } else {
+            navigate({ activeModule: "settings" });
+            setDraftsOpen(false);
+            jumpToData();
+          }
+        }}
         pomodoroWidget={
           <PomodoroTitleBarWidget
             state={pomo}
@@ -3027,6 +3079,7 @@ export default function App() {
             onToggleRule={(rule) => void handleToggleRule(rule)}
             onArchiveRule={handleArchiveRule}
             onRestoreRule={handleRestoreRule}
+            onDeleteRule={handleDeleteRule}
             onNotify={showToast}
           />
         )}
@@ -3362,6 +3415,7 @@ export default function App() {
       {/* UNIFIED WHITE-CARD PORTAL TOOLTIP HOST */}
       <TooltipHost />
       </FocusProvider>
+      </CloudProvider>
     </div>
   );
 }

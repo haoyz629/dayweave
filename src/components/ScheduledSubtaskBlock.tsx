@@ -1,4 +1,5 @@
 import type { CSSProperties, MouseEvent } from "react";
+import { SyncIndicator } from "./CloudSync";
 import type { Subtask, SubtaskSchedule, Task } from "../types/dayweave";
 import { fmtDuration, fmtMinutes } from "../utils/dateUtils";
 import { subtaskCompletionLabel } from "../utils/subtaskSchedule";
@@ -145,6 +146,7 @@ export function ScheduledSubtaskBlock({
               onClick={(e) => e.stopPropagation()}
               onChange={onToggle}
             />
+            <SyncIndicator item={task.id} />
             <div className={`dw-event-title${subtask.done ? " is-done" : ""}`}>{subtask.text}</div>
             {task.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
             {task.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}

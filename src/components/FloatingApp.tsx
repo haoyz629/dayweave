@@ -147,6 +147,7 @@ import {
   QuickCaptureCompiledPreview,
   QuickCaptureModePill,
   QuickTagCreateConfirm,
+  useQuickTagAction,
 } from "./QuickCaptureAutocomplete";
 import { taskTip, tip, TooltipHost } from "./TooltipHost";
 
@@ -1829,10 +1830,6 @@ export function FloatingApp() {
   const handleSelectQuickAutocomplete = useCallback(
     (item: QuickAutocompleteItem, fromCapsule: boolean) => {
       if (!quickAcMatch) return;
-      if (item.category === "create-tag" && item.createTag) {
-        openQuickTagConfirm(fromCapsule ? "capsule" : "quick", item.createTag, "insert");
-        return;
-      }
       const applied = applyQuickAutocomplete(quickText, quickAcMatch.triggerStart, quickAcMatch.triggerEnd, item);
       setQuickTagConfirm(null);
       setQuickText(applied.value);
@@ -1846,7 +1843,7 @@ export function FloatingApp() {
         el.setSelectionRange(applied.nextCaret, applied.nextCaret);
       });
     },
-    [quickAcMatch, quickText, openQuickTagConfirm],
+    [quickAcMatch, quickText],
   );
 
   const formatPreviewDateChip = useCallback(
@@ -2080,8 +2077,7 @@ export function FloatingApp() {
     ],
   );
 
-  const handleConfirmQuickTagCreate = useCallback(async () => {
-    const current = quickTagConfirmRef.current;
+  const handleConfirmQuickTagCreate = useCallback(async (current = quickTagConfirmRef.current) => {
     if (!current || submitting) return;
     const { source, candidate, color, colDate, submitAfterCreate } = current;
     setSubmitting(true);
@@ -2146,6 +2142,7 @@ export function FloatingApp() {
       if (source === "week-board") {
         setWeekBoardAddText(replaced.value);
       } else {
+        setQuickAcDismissed(true);
         setQuickText(replaced.value);
         setQuickCaret(replaced.nextCaret);
       }
@@ -2172,6 +2169,13 @@ export function FloatingApp() {
     executeQuickTaskSubmit,
     showToast,
   ]);
+
+  const tagAction = useQuickTagAction(quickAcMatch, activeQuickAcIndex, setQuickAcIndex, submitting, (candidate, color) =>
+    void handleConfirmQuickTagCreate({
+      source: flState.view === "capsule" ? "capsule" : "quick",
+      candidate, color, intent: "insert", submitAfterCreate: false,
+    }),
+  );
 
   const handleKeepPlainTextQuickTag = useCallback(async () => {
     const current = quickTagConfirmRef.current;
@@ -3142,6 +3146,7 @@ export function FloatingApp() {
                   ref={capInputRef}
                   type="text"
                   className="dw-fl-quick-input"
+                  readOnly={submitting}
                   value={quickText}
                   onFocus={(e) => setQuickCaret(e.currentTarget.selectionStart ?? quickText.length)}
                   onClick={(e) => setQuickCaret(e.currentTarget.selectionStart ?? quickText.length)}
@@ -3163,6 +3168,11 @@ export function FloatingApp() {
                       if (e.key === "Enter") e.preventDefault();
                       return;
                     }
+                    if (e.key === "Enter" && e.repeat) {
+                      e.preventDefault();
+                      return;
+                    }
+                    if (tagAction?.handleKeyDown(e)) return;
                     if (quickAcMatch && quickAcOptionCount > 0) {
                       if (e.key === "ArrowDown") {
                         e.preventDefault();
@@ -3228,10 +3238,9 @@ export function FloatingApp() {
                   mode={quickMode}
                   placement="bottom"
                   compact
-                  createTagCandidate={quickAcMatch.createTagCandidate}
+                  tagAction={tagAction}
                   onHover={setQuickAcIndex}
                   onSelect={(item) => handleSelectQuickAutocomplete(item, true)}
-                  onRequestCreateTag={(cand) => openQuickTagConfirm("capsule", cand, "insert")}
                 />
               )}
               {!quickAcMatch && quickTagConfirm?.source !== "capsule" && (parsedPreview || parsedNotePreview) && (
@@ -3811,10 +3820,9 @@ export function FloatingApp() {
                   mode={quickMode}
                   placement="top"
                   compact
-                  createTagCandidate={quickAcMatch.createTagCandidate}
+                  tagAction={tagAction}
                   onHover={setQuickAcIndex}
                   onSelect={(item) => handleSelectQuickAutocomplete(item, false)}
-                  onRequestCreateTag={(cand) => openQuickTagConfirm("quick", cand, "insert")}
                 />
               )}
               <form className="dw-fl-quick-line" onSubmit={(e) => void handleSubmitQuick(e, false)}>
@@ -3823,6 +3831,7 @@ export function FloatingApp() {
                   ref={quickInputRef}
                   type="text"
                   className="dw-fl-quick-input"
+                  readOnly={submitting}
                   value={quickText}
                   onFocus={(e) => {
                     setInputFocused(true);
@@ -3848,6 +3857,11 @@ export function FloatingApp() {
                       if (e.key === "Enter") e.preventDefault();
                       return;
                     }
+                    if (e.key === "Enter" && e.repeat) {
+                      e.preventDefault();
+                      return;
+                    }
+                    if (tagAction?.handleKeyDown(e)) return;
                     if (quickAcMatch && quickAcOptionCount > 0) {
                       if (e.key === "ArrowDown") {
                         e.preventDefault();
@@ -3915,7 +3929,7 @@ export function FloatingApp() {
                   )
                 )}
               </form>
-              {(parsedPreview || parsedNotePreview) && (
+              {!tagAction && (parsedPreview || parsedNotePreview) && (
                 <QuickCaptureCompiledPreview
                   compact
                   mode={quickMode}
@@ -4122,10 +4136,9 @@ export function FloatingApp() {
                   mode={quickMode}
                   placement="top"
                   compact
-                  createTagCandidate={quickAcMatch.createTagCandidate}
+                  tagAction={tagAction}
                   onHover={setQuickAcIndex}
                   onSelect={(item) => handleSelectQuickAutocomplete(item, false)}
-                  onRequestCreateTag={(cand) => openQuickTagConfirm("quick", cand, "insert")}
                 />
               )}
               <form className="dw-fl-quick-line" onSubmit={(e) => void handleSubmitQuick(e, false)}>
@@ -4134,6 +4147,7 @@ export function FloatingApp() {
                   ref={quickInputRef}
                   type="text"
                   className="dw-fl-quick-input"
+                  readOnly={submitting}
                   value={quickText}
                   onFocus={(e) => {
                     setInputFocused(true);
@@ -4159,6 +4173,11 @@ export function FloatingApp() {
                       if (e.key === "Enter") e.preventDefault();
                       return;
                     }
+                    if (e.key === "Enter" && e.repeat) {
+                      e.preventDefault();
+                      return;
+                    }
+                    if (tagAction?.handleKeyDown(e)) return;
                     if (quickAcMatch && quickAcOptionCount > 0) {
                       if (e.key === "ArrowDown") {
                         e.preventDefault();
@@ -4212,7 +4231,7 @@ export function FloatingApp() {
                   </button>
                 )}
               </form>
-              {(parsedPreview || parsedNotePreview) && (
+              {!tagAction && (parsedPreview || parsedNotePreview) && (
                 <QuickCaptureCompiledPreview
                   compact
                   mode={quickMode}
@@ -4465,6 +4484,7 @@ export function FloatingApp() {
                             ref={weekBoardAddInputRef}
                             type="text"
                             className="dw-fl-wb-inline-input"
+                            readOnly={submitting}
                             value={weekBoardAddText}
                             placeholder="15:00 评审 / 回车"
                             onFocus={() => setInputFocused(true)}
@@ -4477,7 +4497,7 @@ export function FloatingApp() {
                               setQuickTagConfirm((prev) => (prev?.source === "week-board" ? null : prev));
                             }}
                             onKeyDown={(e) => {
-                              if (e.nativeEvent.isComposing || e.keyCode === 229) {
+                              if (e.nativeEvent.isComposing || e.keyCode === 229 || (e.key === "Enter" && e.repeat)) {
                                 if (e.key === "Enter") e.preventDefault();
                                 return;
                               }
@@ -4789,10 +4809,9 @@ export function FloatingApp() {
                   mode={quickMode}
                   placement="top"
                   compact
-                  createTagCandidate={quickAcMatch.createTagCandidate}
+                  tagAction={tagAction}
                   onHover={setQuickAcIndex}
                   onSelect={(item) => handleSelectQuickAutocomplete(item, false)}
-                  onRequestCreateTag={(cand) => openQuickTagConfirm("quick", cand, "insert")}
                 />
               )}
               <form className="dw-fl-quick-line" onSubmit={(e) => void handleSubmitQuick(e, false)}>
@@ -4801,6 +4820,7 @@ export function FloatingApp() {
                   ref={quickInputRef}
                   type="text"
                   className="dw-fl-quick-input"
+                  readOnly={submitting}
                   value={quickText}
                   onFocus={(e) => {
                     setInputFocused(true);
@@ -4826,6 +4846,11 @@ export function FloatingApp() {
                       if (e.key === "Enter") e.preventDefault();
                       return;
                     }
+                    if (e.key === "Enter" && e.repeat) {
+                      e.preventDefault();
+                      return;
+                    }
+                    if (tagAction?.handleKeyDown(e)) return;
                     if (quickAcMatch && quickAcOptionCount > 0) {
                       if (e.key === "ArrowDown") {
                         e.preventDefault();
@@ -4879,7 +4904,7 @@ export function FloatingApp() {
                   </button>
                 )}
               </form>
-              {(parsedPreview || parsedNotePreview) && (
+              {!tagAction && (parsedPreview || parsedNotePreview) && (
                 <QuickCaptureCompiledPreview
                   compact
                   mode={quickMode}

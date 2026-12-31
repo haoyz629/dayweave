@@ -61,7 +61,9 @@
   --w-card-border-w: 1px;
   --w-divider-soft: color-mix(in srgb, var(--w-text) 9%, transparent);
   --w-event-tint: 10%;
-  --w-event-edge-tint: 21%;
+  --w-event-edge-tint: 25%;
+  --w-event-done-bg: color-mix(in srgb, var(--w-text) 4.4%, var(--w-canvas));
+  --w-event-done-bd: color-mix(in srgb, var(--w-text) 12%, var(--w-canvas));
   --w-grid-line: oklch(89% 0.011 248 / 0.86);
   --w-grid-half: oklch(94% 0.009 248 / 0.90);
 
@@ -339,8 +341,10 @@
   --w-border-strong: oklch(98% 0 0 / 0.16);
   --w-card-border: oklch(98% 0 0 / 0.09);
   --w-divider-soft: color-mix(in srgb, var(--w-text) 6%, transparent);
-  --w-event-tint: 13%;
-  --w-event-edge-tint: 23%;
+  --w-event-tint: 16%;
+  --w-event-edge-tint: 34%;
+  --w-event-done-bg: color-mix(in srgb, var(--w-surface) 84%, var(--w-canvas));
+  --w-event-done-bd: oklch(98% 0 0 / 0.14);
   --w-grid-line: oklch(98% 0 0 / 0.07);
   --w-grid-half: oklch(98% 0 0 / 0.036);
 
@@ -589,6 +593,10 @@
   --w-border: oklch(84% 0.011 56);
   --w-border-strong: oklch(72% 0.014 50);
   --w-card-border: oklch(83% 0.012 54 / 0.64);
+  --w-event-tint: 11%;
+  --w-event-edge-tint: 27%;
+  --w-event-done-bg: color-mix(in srgb, var(--w-subtle) 62%, var(--w-canvas));
+  --w-event-done-bd: color-mix(in srgb, var(--w-border-strong) 44%, var(--w-canvas));
   --w-grid-line: oklch(90% 0.008 60);
   --w-grid-half: oklch(94.5% 0.007 62);
 
@@ -667,6 +675,7 @@
   --w-ghost-bg: oklch(95% 0.025 36 / 0.96);
   --w-ghost-selecting-bg: oklch(95% 0.025 36 / 0.92);
   --w-banner-neutral-bg: oklch(95.8% 0.008 62);
+  --w-banner-accent-bg: oklch(94% 0.026 34);
 
   /* Coral Left-Lit Stationery Shadows */
   --w-shadow-xs: inset 0 1px 0 oklch(100% 0.004 80 / 0.85), 2px 2px 4px -2px oklch(32% 0.03 50 / 0.16);
@@ -695,6 +704,10 @@
   --w-text: oklch(92% 0.008 72);
   --w-text-2: oklch(78% 0.009 68);
   --w-text-3: oklch(65% 0.010 64);
+  --w-event-tint: 19%;
+  --w-event-edge-tint: 40%;
+  --w-event-done-bg: oklch(23% 0.009 48);
+  --w-event-done-bd: oklch(94% 0.014 68 / 0.16);
 
   --w-accent: oklch(69% 0.140 30);
   --w-accent-hover: oklch(74% 0.140 30);
@@ -704,6 +717,7 @@
   --w-accent-border: oklch(69% 0.140 30 / 0.42);
   --w-accent-ring: oklch(69% 0.140 30 / 0.30);
   --w-accent-ink: oklch(81% 0.120 34);
+  --w-banner-accent-bg: oklch(24% 0.036 30);
   --w-tomato: oklch(69% 0.140 30);
   --w-tomato-hover: oklch(74% 0.140 30);
   --w-tomato-soft: oklch(26% 0.044 30);
@@ -798,6 +812,10 @@
   --w-border: oklch(79% 0.012 80);
   --w-border-strong: oklch(46% 0.010 60);
   --w-card-border: oklch(32% 0.009 60);
+  --w-event-tint: 11%;
+  --w-event-edge-tint: 34%;
+  --w-event-done-bg: color-mix(in srgb, var(--w-subtle) 56%, var(--w-canvas));
+  --w-event-done-bd: color-mix(in srgb, var(--w-border-strong) 34%, var(--w-canvas));
   --w-grid-line: oklch(88% 0.010 82);
   --w-grid-half: oklch(93.5% 0.009 82);
 
@@ -937,6 +955,10 @@
   --w-border: oklch(31% 0.008 60);
   --w-border-strong: oklch(48% 0.010 68);
   --w-card-border: oklch(58% 0.009 78);
+  --w-event-tint: 18%;
+  --w-event-edge-tint: 44%;
+  --w-event-done-bg: oklch(22% 0.007 60);
+  --w-event-done-bd: oklch(92% 0.010 78 / 0.18);
 
   --w-accent: oklch(68% 0.135 38);
   --w-accent-hover: oklch(73% 0.135 38);
@@ -1184,10 +1206,22 @@ button:focus,
   --ev-ink: oklch(82% 0.120 24);
 }
 :root[data-theme="dark"] .ev-slate {
-  --ev-bg: oklch(22.5% 0.006 250);
-  --ev-bd: oklch(98% 0 0 / 0.11);
-  --ev-bar: oklch(64% 0.008 250);
-  --ev-ink: oklch(78% 0.006 250);
+  --ev-bg: oklch(23.5% 0.006 250);
+  --ev-bd: oklch(98% 0 0 / 0.17);
+  --ev-bar: oklch(68% 0.008 250);
+  --ev-ink: oklch(80% 0.006 250);
+}
+:root[data-style="coral"][data-theme="dark"] .ev-slate {
+  --ev-bg: oklch(25% 0.010 52);
+  --ev-bd: oklch(78% 0.014 64 / 0.28);
+  --ev-bar: oklch(72% 0.014 64);
+  --ev-ink: oklch(84% 0.010 68);
+}
+:root[data-style="terrazzo"][data-theme="dark"] .ev-slate {
+  --ev-bg: oklch(24% 0.007 62);
+  --ev-bd: oklch(78% 0.010 72 / 0.30);
+  --ev-bar: oklch(72% 0.010 72);
+  --ev-ink: oklch(84% 0.009 76);
 }
 
 /* Sculpted custom checkbox (respects theme radius: 5px Skylight/Coral, 0px Terrazzo) */

@@ -25,7 +25,7 @@ import {
   type QuickAutocompleteItem,
 } from "../utils/quickCapture";
 import { FluentSelect } from "./FluentSelect";
-import { QuickCaptureAutocompleteMenu, QuickTagCreateConfirm } from "./QuickCaptureAutocomplete";
+import { QuickCaptureAutocompleteMenu, QuickTagCreateConfirm, useQuickTagAction, useTagInputResume } from "./QuickCaptureAutocomplete";
 import { TaskTagSelect, type CreateTagHandler } from "./TaskTagSelect";
 import { tip } from "./TooltipHost";
 
@@ -108,6 +108,10 @@ export function TimelineInlineCreate({
 
   const acOptionCount = getQuickAutocompleteOptionCount(ac);
   const activeAcIndex = acOptionCount > 0 ? Math.min(acIdx, acOptionCount - 1) : 0;
+  const resumeTagInput = useTagInputResume(inputRef, saving);
+  const tagAction = useQuickTagAction(onCreateTag ? ac : null, activeAcIndex, setAcIdx, saving, (candidate, color) =>
+    void confirmTagCreate({ candidate, color, intent: "insert", submitAfterCreate: false }),
+  );
 
   useLayoutEffect(() => {
     if (!ac || !inputWrapRef.current) return;
@@ -167,13 +171,7 @@ export function TimelineInlineCreate({
   }
 
   function handleSelectAutocomplete(item: QuickAutocompleteItem) {
-    if (!ac) return;
-    if (item.category === "create-tag" && item.createTag) {
-      if (onCreateTag) {
-        openTagCreateConfirm(item.createTag, "insert", false);
-      }
-      return;
-    }
+    if (!ac || item.category === "create-tag") return;
     const next = applyQuickAutocomplete(title, ac.triggerStart, ac.triggerEnd, item);
     setTagConfirm(null);
     setAcDismissed(true);
@@ -213,9 +211,9 @@ export function TimelineInlineCreate({
     void executeSubmit();
   }
 
-  async function confirmTagCreate() {
-    if (!tagConfirm || !onCreateTag || pending.current) return;
-    const { candidate, color, submitAfterCreate } = tagConfirm;
+  async function confirmTagCreate(current = tagConfirm) {
+    if (!current || !onCreateTag || pending.current) return;
+    const { candidate, color, submitAfterCreate } = current;
     await save(async () => {
       const created = await onCreateTag(
         candidate.name,
@@ -224,7 +222,10 @@ export function TimelineInlineCreate({
         candidate.parentName || undefined,
         submitAfterCreate ? { silentSuccessToast: true } : undefined,
       );
-      if (!created) return false;
+      if (!created) {
+        if (!tagConfirm) resumeTagInput(caret);
+        return false;
+      }
 
       const replaced = replacePendingQuickTagToken(
         title,
@@ -239,7 +240,7 @@ export function TimelineInlineCreate({
           onTagIdChange(created.id);
           setCaret(replaced.nextCaret);
           setTagConfirm(null);
-          focusInput(replaced.nextCaret);
+          resumeTagInput(replaced.nextCaret);
           return false;
         }
         setTagConfirm(null);
@@ -253,7 +254,8 @@ export function TimelineInlineCreate({
       onTagIdChange(created.id);
       setCaret(replaced.nextCaret);
       setTagConfirm(null);
-      focusInput(replaced.nextCaret);
+      setAcDismissed(true);
+      resumeTagInput(replaced.nextCaret);
       return true;
     });
   }
@@ -269,6 +271,11 @@ export function TimelineInlineCreate({
       if (e.key === "Enter") e.preventDefault();
       return;
     }
+    if (e.key === "Enter" && e.repeat) {
+      e.preventDefault();
+      return;
+    }
+    if (tagAction?.handleKeyDown(e)) return;
     if (ac && acOptionCount > 0 && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter")) {
       e.preventDefault();
       if (e.key === "Enter") {
@@ -375,12 +382,9 @@ export function TimelineInlineCreate({
             mode="task"
             placement={acPlacement}
             compact
-            createTagCandidate={onCreateTag ? ac.createTagCandidate : null}
+            tagAction={tagAction}
             onHover={setAcIdx}
             onSelect={handleSelectAutocomplete}
-            onRequestCreateTag={
-              onCreateTag ? (cand) => openTagCreateConfirm(cand, "insert", false) : undefined
-            }
           />
         )}
       </div>
@@ -403,7 +407,7 @@ export function TimelineInlineCreate({
         />
       ) : (
         <>
-          {pendingTag && (
+          {pendingTag && !ac && (
             <div className="dw-inline-pending-row">
               <button
                 type="button"

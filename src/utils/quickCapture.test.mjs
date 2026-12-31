@@ -443,6 +443,12 @@ test("parseQuickCapture and autocomplete detect missing tags for confirmation wi
   assert.equal(acMissing.items[0].createTag?.name, "新项目");
   assert.equal(acMissing.createTagCandidate?.name, "新项目");
 
+  // Moving the caret into a tag must not turn a prefix into a one-Enter create action.
+  assert.equal(getQuickCaptureAutocomplete("写方案 #新项目", 6, "task", hierarchicalTags, NOTE_GROUPS), null);
+  assert.equal(getQuickCaptureAutocomplete("写方案 #工作/联调", 7, "task", hierarchicalTags, NOTE_GROUPS), null);
+  const withSuffix = getQuickCaptureAutocomplete("写方案 #新项目 明天", 8, "task", hierarchicalTags, NOTE_GROUPS);
+  assert.equal(withSuffix?.createTagCandidate?.name, "新项目");
+
   // Autocomplete proposes 2nd-level tag creation under existing parent
   const acSubMissing = getQuickCaptureAutocomplete("写接口 #工作/后端", 10, "task", hierarchicalTags, NOTE_GROUPS);
   assert.ok(acSubMissing);

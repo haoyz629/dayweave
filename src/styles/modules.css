@@ -2213,6 +2213,17 @@ html[data-style="terrazzo"][data-theme="dark"] .dw-settings-minimap-preview {
 }
 
 /* Weekday selector grid inside Recurring Modal */
+.dw-recurring-weekly-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  margin-bottom: 8px;
+}
+.dw-recurring-weekly-head .dw-field-label {
+  margin-bottom: 0;
+}
 .dw-weekday-picks {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));

@@ -1,4 +1,4 @@
-import { calendarDayInfo, lunarDateLabel, lunarDayLabel, solarTermProgressLabel } from "../calendar-data";
+import { calendarDayInfo, lunarDateLabel, lunarDayLabel, solarTermProgressLabel } from "../calendar-data.ts";
 import { shanghaiNowParts } from "./shanghaiTime.ts";
 export { shanghaiNowParts };
 
@@ -194,9 +194,12 @@ export function fmtMinutes(totalMins: number): string {
 }
 
 export function fmtDuration(mins: number): string {
-  if (mins < 60) return `${mins}m`;
-  const h = mins / 60;
-  return Number.isInteger(h) ? `${h}h` : `${mins} 分钟`;
+  const total = Math.max(0, Math.round(mins));
+  if (total < 60) return `${total}m`;
+  if (total % 30 === 0) return `${total / 60}h`;
+  const hours = Math.floor(total / 60);
+  const rem = total % 60;
+  return `${hours}h${rem}m`;
 }
 
 export function parseTimeToMinutes(value: string): number {

@@ -185,8 +185,6 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !endif
 !endif
 
-; Direction A: no sidebar or header bitmap logos (window titlebar icon only)
-
 ; Uninstaller icon, unless an installer hook already defined one
 !if "${UNINSTALLERICON}" != ""
   !ifndef MUI_UNICON
@@ -199,7 +197,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_LANGDLL_REGISTRY_KEY "${MANUPRODUCTKEY}"
 !define MUI_LANGDLL_REGISTRY_VALUENAME "Installer Language"
 
-; Installer pages (Direction A: no Welcome page, no sidebar, full-width native pages)
+; Use the native MUI pages so the controls follow the system font and DPI.
 ; 1. License Page (if defined)
 !if "${LICENSE}" != ""
   !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
@@ -212,32 +210,45 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !insertmacro MULTIUSER_PAGE_INSTALLMODE
 !endif
 
-; 3. Existing-installation handling:
-;    - Upgrading an existing NSIS install skips straight to Install Options for direct in-place upgrade
-;    - Same-version reinstall offers Repair/Reinstall vs Uninstall
-;    - Downgrading (or migrating from WiX) asks to uninstall the existing version first
-Page custom DayweavePageReinstall DayweaveLeaveReinstall
-
-; 4. Install options page: install directory + Desktop & Start Menu shortcut checkboxes
-Page custom PageInstallOptions PageLeaveInstallOptions
-
-; 5. Installation progress page (fitted to the compacted dialog container)
-!define MUI_PAGE_CUSTOMFUNCTION_SHOW DayweaveFitInstFiles
-!insertmacro MUI_PAGE_INSTFILES
-
-; 6. Full-width Finish page (no sidebar, no duplicate logos)
-Page custom PageFinish PageLeaveFinish
-
-; User choices captured on Reinstall / InstallOptions / Finish pages
+; User choices must be declared before the MUI macros expand their callbacks.
 Var DayweaveCreateDesktop
 Var DayweaveCreateStartMenu
 Var DayweaveAutostart
 Var DayweaveInitialAutostart
 Var DayweaveAutostartInitialized
-Var DayweaveRunAfterInstall
 Var DayweaveUpgradeMode
 Var DayweaveReinstallChoice
 Var DayweaveReinstallPageShown
+Var DayweaveWelcomeText
+Var DayweaveCompletionTitle
+
+; Maintenance and downgrades have their own first page. Normal installs and
+; in-place upgrades fall through to the standard welcome page.
+Page custom DayweavePageReinstall DayweaveLeaveReinstall
+!define MUI_PAGE_CUSTOMFUNCTION_PRE DayweavePrepareWelcome
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE DayweaveLeaveWelcome
+!define MUI_WELCOMEPAGE_TITLE "$(DayweaveWelcomeTitle)"
+!define MUI_WELCOMEPAGE_TEXT "$DayweaveWelcomeText"
+!insertmacro MUI_PAGE_WELCOME
+
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_HEADER_SUBTEXT "$(DayweaveDirectorySubtitle)"
+!define MUI_DIRECTORYPAGE_TEXT_TOP "$(DayweaveDirectoryText)"
+!insertmacro MUI_PAGE_DIRECTORY
+Page custom PageInstallOptions
+
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW DayweaveShowProgress
+!define MUI_PAGE_HEADER_SUBTEXT "$(DayweaveInstalling)"
+!insertmacro MUI_PAGE_INSTFILES
+
+!define MUI_PAGE_CUSTOMFUNCTION_PRE DayweavePrepareFinish
+!define MUI_FINISHPAGE_TITLE "$DayweaveCompletionTitle"
+!define MUI_FINISHPAGE_TEXT "$(DayweaveFinishText)"
+!define MUI_FINISHPAGE_NOREBOOTSUPPORT
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "$(DayweaveRunNow)"
+!define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
+!insertmacro MUI_PAGE_FINISH
 
 ; Kept for Tauri's generated language files (SimpChinese.nsh / English.nsh) which interpolate `$ExistingVersionKind`
 Var ExistingVersionKind
@@ -261,18 +272,10 @@ Var DayweaveReinstRadio1
 Var DayweaveReinstRadio2
 Var DayweaveOptsDialog
 Var DayweaveOptsLead
-Var DayweaveDirGroup
-Var DayweaveDirEdit
-Var DayweaveDirBrowse
-Var DayweaveSpaceReqLabel
-Var DayweaveSpaceAvailLabel
 Var DayweaveShortcutGroup
 Var DayweaveDesktopCheck
 Var DayweaveStartMenuCheck
 Var DayweaveAutostartCheck
-Var DayweaveFinishDialog
-Var DayweaveFinishLead
-Var DayweaveRunCheck
 
 ; Looks for a previous WiX installation and sets `$WixSearchResult` to its uninstall registry key.
 Function FindWixInstall
@@ -294,7 +297,7 @@ Function FindWixInstall
 FunctionEnd
 
 Function DayweaveOnReinstRadioClick
-  Push $0
+  Exch $0
   ${NSD_GetState} $DayweaveReinstRadio1 $0
   ${If} $0 = ${BST_CHECKED}
     StrCpy $DayweaveReinstallChoice 1
@@ -368,8 +371,8 @@ Function DayweavePageReinstall
   ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
 
   ${If} $WixUninstallKey != ""
-    !insertmacro MUI_HEADER_TEXT "$(DayweaveMaintTitle)" "$(DayweaveDowngradeSubtitle)"
-    ${NSD_CreateLabel} 0 0 100% 30u "$(DayweaveDowngradeLeadPrefix)$ExistingVersion$(DayweaveDowngradeLeadMid)${VERSION}$(DayweaveDowngradeLeadSuffix)"
+    !insertmacro MUI_HEADER_TEXT "$(DayweaveMaintTitle)" "$(DayweaveMigrationSubtitle)"
+    ${NSD_CreateLabel} 0 0 100% 30u "$(DayweaveMigrationLead)"
     Pop $DayweaveReinstLead
     ${NSD_CreateRadioButton} 10u 40u -10u 14u "$(DayweaveDowngradeUninstall)"
     Pop $DayweaveReinstRadio1
@@ -377,7 +380,7 @@ Function DayweavePageReinstall
     StrCpy $DayweaveReinstallChoice 1
   ${ElseIf} $VersionCompareResult = 0
     !insertmacro MUI_HEADER_TEXT "$(DayweaveMaintTitle)" "$(DayweaveMaintSubtitle)"
-    ${NSD_CreateLabel} 0 0 100% 24u "$(DayweaveMaintLeadPrefix)${VERSION}$(DayweaveMaintLeadSuffix)"
+    ${NSD_CreateLabel} 0 0 100% 24u "$(DayweaveMaintLead)"
     Pop $DayweaveReinstLead
 
     ${NSD_CreateRadioButton} 10u 34u -10u 14u "$(DayweaveMaintReinstall)"
@@ -397,7 +400,7 @@ Function DayweavePageReinstall
   ${Else}
     ; Downgrading ($VersionCompareResult = -1)
     !insertmacro MUI_HEADER_TEXT "$(DayweaveDowngradeTitle)" "$(DayweaveDowngradeSubtitle)"
-    ${NSD_CreateLabel} 0 0 100% 32u "$(DayweaveDowngradeLeadPrefix)$ExistingVersion$(DayweaveDowngradeLeadMid)${VERSION}$(DayweaveDowngradeLeadSuffix)"
+    ${NSD_CreateLabel} 0 0 100% 32u "$(DayweaveDowngradeLead)"
     Pop $DayweaveReinstLead
 
     ${NSD_CreateRadioButton} 10u 42u -10u 14u "$(DayweaveDowngradeUninstall)"
@@ -420,7 +423,11 @@ Function DayweavePageReinstall
     !endif
   ${EndIf}
 
-  ${NSD_SetFocus} $DayweaveReinstRadio1
+  ${If} $DayweaveReinstallChoice = 2
+    ${NSD_SetFocus} $DayweaveReinstRadio2
+  ${Else}
+    ${NSD_SetFocus} $DayweaveReinstRadio1
+  ${EndIf}
   nsDialogs::Show
 FunctionEnd
 
@@ -497,82 +504,26 @@ Function DayweaveLeaveReinstall
   dayweave_reinst_done:
 FunctionEnd
 
-Function DayweaveUpdateAvailSpace
-  Push $0
-  Push $1
-  Push $2
-  Push $3
-  Push $4
-  ${NSD_GetText} $DayweaveDirEdit $0
-  ${If} $0 == ""
-    EnableWindow $mui.Button.Next 0
-    SendMessage $DayweaveSpaceAvailLabel ${WM_SETTEXT} 0 "STR:$(DayweaveSpaceAvailUnknown)"
-    Goto dayweave_space_done
+Function DayweavePrepareWelcome
+  Call SkipIfPassive
+  ${If} $DayweaveReinstallPageShown = 1
+    Abort
   ${EndIf}
-  EnableWindow $mui.Button.Next 1
-  ; Extract drive root (e.g. "C:\") from path
-  StrCpy $1 $0 3
-  StrCpy $2 $1 2 1
-  ${If} $2 != ":\"
-    SendMessage $DayweaveSpaceAvailLabel ${WM_SETTEXT} 0 "STR:$(DayweaveSpaceAvailUnknown)"
-    Goto dayweave_space_done
-  ${EndIf}
-  ${DriveSpace} "$1" "/D=F /S=M" $3
-  ${If} $3 == ""
-    SendMessage $DayweaveSpaceAvailLabel ${WM_SETTEXT} 0 "STR:$(DayweaveSpaceAvailUnknown)"
-  ${ElseIf} $3 >= 1024
-    IntOp $4 $3 * 10
-    IntOp $4 $4 / 1024
-    IntOp $2 $4 / 10
-    IntOp $4 $4 % 10
-    SendMessage $DayweaveSpaceAvailLabel ${WM_SETTEXT} 0 "STR:$(DayweaveSpaceAvailPrefix)$2.$4 GB"
+  ; The skipped maintenance page still makes NSIS show Back on the first screen.
+  !if "${LICENSE}" == ""
+    !if "${INSTALLMODE}" != "both"
+      ShowWindow $mui.Button.Back ${SW_HIDE}
+    !endif
+  !endif
+  ${If} $DayweaveUpgradeMode = 1
+    StrCpy $DayweaveWelcomeText "$(DayweaveUpgradeWelcome)"
   ${Else}
-    SendMessage $DayweaveSpaceAvailLabel ${WM_SETTEXT} 0 "STR:$(DayweaveSpaceAvailPrefix)$3 MB"
+    StrCpy $DayweaveWelcomeText "$(DayweaveWelcome)"
   ${EndIf}
-  dayweave_space_done:
-  Pop $4
-  Pop $3
-  Pop $2
-  Pop $1
-  Pop $0
 FunctionEnd
 
-Function DayweaveOnDirChange
-  Call DayweaveUpdateAvailSpace
-FunctionEnd
-
-Function DayweaveOnBrowseDir
-  Push $0
-  Push $1
-  Push $2
-  ${NSD_GetText} $DayweaveDirEdit $0
-  nsDialogs::SelectFolderDialog "$(DayweaveBrowseTitle)" "$0"
-  Pop $1
-  ${If} $1 != "error"
-  ${AndIf} $1 != ""
-    StrLen $2 $1
-    ${If} $2 > 3
-      StrCpy $0 $1 1 -1
-      ${If} $0 == "\"
-        IntOp $2 $2 - 1
-        StrCpy $1 $1 $2
-      ${EndIf}
-    ${EndIf}
-    ${GetFileName} "$1" $0
-    ${If} $0 != "${PRODUCTNAME}"
-      StrCpy $0 $1 1 -1
-      ${If} $0 == "\"
-        StrCpy $1 "$1${PRODUCTNAME}"
-      ${Else}
-        StrCpy $1 "$1\${PRODUCTNAME}"
-      ${EndIf}
-    ${EndIf}
-    ${NSD_SetText} $DayweaveDirEdit "$1"
-    Call DayweaveUpdateAvailSpace
-  ${EndIf}
-  Pop $2
-  Pop $1
-  Pop $0
+Function DayweaveLeaveWelcome
+  ShowWindow $mui.Button.Back ${SW_SHOW}
 FunctionEnd
 
 Function DayweaveInitAutostartChoice
@@ -613,24 +564,9 @@ Function DayweaveInitAutostartChoice
 FunctionEnd
 
 Function PageInstallOptions
-  ${If} $PassiveMode = 1
-    Abort
-  ${EndIf}
+  Call SkipIfPassive
   Call DayweaveInitAutostartChoice
-
-  ${If} $DayweaveReinstallPageShown = 1
-    ShowWindow $mui.Button.Back ${SW_SHOW}
-  ${Else}
-    ShowWindow $mui.Button.Back ${SW_HIDE}
-  ${EndIf}
-
-  ${If} $DayweaveUpgradeMode = 1
-    !insertmacro MUI_HEADER_TEXT "$(DayweaveUpgradeTitle)" "$(DayweaveUpgradeSubtitle)"
-    SendMessage $mui.Button.Next ${WM_SETTEXT} 0 "STR:$(DayweaveUpgradeBtn)"
-  ${Else}
-    !insertmacro MUI_HEADER_TEXT "$(DayweaveSetupTitle)" "$(DayweaveSetupSubtitle)"
-    SendMessage $mui.Button.Next ${WM_SETTEXT} 0 "STR:$(DayweaveInstallBtn)"
-  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "$(DayweaveOptionsTitle)" "$(DayweaveOptionsSubtitle)"
 
   nsDialogs::Create 1018
   Pop $DayweaveOptsDialog
@@ -640,133 +576,55 @@ Function PageInstallOptions
   ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
 
   ${If} $DayweaveUpgradeMode = 1
-  ${AndIf} $ExistingVersion != ""
-    ${NSD_CreateLabel} 0 0 100% 18u "$(DayweaveUpgradeLeadPrefix)$ExistingVersion$(DayweaveUpgradeLeadMid)${VERSION}$(DayweaveUpgradeLeadSuffix)"
+    SendMessage $mui.Button.Next ${WM_SETTEXT} 0 "STR:$(DayweaveUpgradeBtn)"
+    ${NSD_CreateLabel} 0 0 100% 22u "$(DayweaveUpgradeLead)"
   ${Else}
-    ${NSD_CreateLabel} 0 0 100% 18u "$(DayweaveSetupLead)"
+    ${NSD_CreateLabel} 0 0 100% 22u "$(DayweaveSetupLead)"
   ${EndIf}
   Pop $DayweaveOptsLead
 
-  ${NSD_CreateGroupBox} 0 20u 100% 44u "$(DayweaveDirGroupTitle)"
-  Pop $DayweaveDirGroup
-
-  ${NSD_CreateDirRequest} 9u 31u -68u 14u "$INSTDIR"
-  Pop $DayweaveDirEdit
-  ${NSD_OnChange} $DayweaveDirEdit DayweaveOnDirChange
-
-  ${NSD_CreateBrowseButton} -54u 30u 45u 15u "$(DayweaveBrowseBtn)"
-  Pop $DayweaveDirBrowse
-  ${NSD_OnClick} $DayweaveDirBrowse DayweaveOnBrowseDir
-
-  Push $0
-  IntOp $0 ${ESTIMATEDSIZE} + 512
-  IntOp $0 $0 / 1024
-  ${If} $0 < 1
-    StrCpy $0 1
-  ${EndIf}
-  ${NSD_CreateLabel} 9u 49u 110u 10u "$(DayweaveSpaceReqPrefix)$0 MB"
-  Pop $DayweaveSpaceReqLabel
-  Pop $0
-
-  ${NSD_CreateLabel} 124u 49u 130u 10u ""
-  Pop $DayweaveSpaceAvailLabel
-  Call DayweaveUpdateAvailSpace
-
-  ${NSD_CreateGroupBox} 0 68u 100% 42u "$(DayweaveShortcutGroupTitle)"
+  ${NSD_CreateGroupBox} 0 31u 100% 80u "$(DayweaveShortcutGroupTitle)"
   Pop $DayweaveShortcutGroup
 
-  ${NSD_CreateCheckbox} 9u 80u 105u 12u "$(DayweaveDesktopCheckText)"
+  ${NSD_CreateCheckbox} 10u 46u 92% 12u "$(DayweaveDesktopCheckText)"
   Pop $DayweaveDesktopCheck
-  ${If} $DayweaveCreateDesktop = 1
-    ${NSD_Check} $DayweaveDesktopCheck
-  ${EndIf}
+  ${NSD_SetState} $DayweaveDesktopCheck $DayweaveCreateDesktop
+  ${NSD_OnClick} $DayweaveDesktopCheck DayweaveStoreOptions
 
-  ${NSD_CreateCheckbox} 120u 80u 135u 12u "$(DayweaveStartMenuCheckText)"
+  ${NSD_CreateCheckbox} 10u 67u 92% 12u "$(DayweaveStartMenuCheckText)"
   Pop $DayweaveStartMenuCheck
-  ${If} $DayweaveCreateStartMenu = 1
-    ${NSD_Check} $DayweaveStartMenuCheck
-  ${EndIf}
+  ${NSD_SetState} $DayweaveStartMenuCheck $DayweaveCreateStartMenu
+  ${NSD_OnClick} $DayweaveStartMenuCheck DayweaveStoreOptions
 
-  ${NSD_CreateCheckbox} 9u 95u 240u 12u "$(DayweaveAutostartCheckText)"
+  ${NSD_CreateCheckbox} 10u 88u 92% 12u "$(DayweaveAutostartCheckText)"
   Pop $DayweaveAutostartCheck
-  ${If} $DayweaveAutostart = 1
-    ${NSD_Check} $DayweaveAutostartCheck
-  ${EndIf}
-
+  ${NSD_SetState} $DayweaveAutostartCheck $DayweaveAutostart
+  ${NSD_OnClick} $DayweaveAutostartCheck DayweaveStoreOptions
   nsDialogs::Show
 FunctionEnd
 
-Function PageLeaveInstallOptions
-  Push $0
-  ${NSD_GetText} $DayweaveDirEdit $0
-  ${If} $0 == ""
-    Pop $0
-    Abort
-  ${EndIf}
-  StrCpy $INSTDIR "$0"
-
-  ${NSD_GetState} $DayweaveDesktopCheck $0
-  ${If} $0 = ${BST_CHECKED}
-    StrCpy $DayweaveCreateDesktop 1
-  ${Else}
-    StrCpy $DayweaveCreateDesktop 0
-  ${EndIf}
-
-  ${NSD_GetState} $DayweaveStartMenuCheck $0
-  ${If} $0 = ${BST_CHECKED}
-    StrCpy $DayweaveCreateStartMenu 1
-  ${Else}
-    StrCpy $DayweaveCreateStartMenu 0
-  ${EndIf}
-
-  ${NSD_GetState} $DayweaveAutostartCheck $0
-  StrCpy $DayweaveAutostart 0
-  ${If} $0 = ${BST_CHECKED}
-    StrCpy $DayweaveAutostart 1
-  ${EndIf}
+; Page leave callbacks do not run when going back to the directory page.
+Function DayweaveStoreOptions
   Pop $0
+  ${NSD_GetState} $DayweaveDesktopCheck $DayweaveCreateDesktop
+  ${NSD_GetState} $DayweaveStartMenuCheck $DayweaveCreateStartMenu
+  ${NSD_GetState} $DayweaveAutostartCheck $DayweaveAutostart
 FunctionEnd
 
-Function PageFinish
-  ${If} $PassiveMode = 1
-    Abort
+Function DayweaveShowProgress
+  ${If} $DayweaveUpgradeMode = 1
+    !insertmacro MUI_HEADER_TEXT "$(DayweaveUpgradingTitle)" "$(DayweaveUpgrading)"
   ${EndIf}
+FunctionEnd
 
+Function DayweavePrepareFinish
+  Call SkipIfPassive
   StrCpy $DayweaveInstallFinished 1
-  !insertmacro MUI_HEADER_TEXT "$(DayweaveFinishTitle)" "$(DayweaveFinishSubtitle)"
-  EnableWindow $mui.Button.Back 0
-  EnableWindow $mui.Button.Cancel 0
-  SendMessage $mui.Button.Next ${WM_SETTEXT} 0 "STR:$(DayweaveFinishBtn)"
-
-  nsDialogs::Create 1018
-  Pop $DayweaveFinishDialog
-  ${If} $DayweaveFinishDialog == error
-    Abort
-  ${EndIf}
-  ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
-
-  ${NSD_CreateLabel} 0 4u 100% 24u "$(DayweaveFinishText)"
-  Pop $DayweaveFinishLead
-
-  ${NSD_CreateCheckbox} 0 36u 100% 12u "$(DayweaveRunNow)"
-  Pop $DayweaveRunCheck
-  ${If} $DayweaveRunAfterInstall = 1
-    ${NSD_Check} $DayweaveRunCheck
-  ${EndIf}
-
-  nsDialogs::Show
-FunctionEnd
-
-Function PageLeaveFinish
-  Push $0
-  ${NSD_GetState} $DayweaveRunCheck $0
-  ${If} $0 = ${BST_CHECKED}
-    StrCpy $DayweaveRunAfterInstall 1
-    Call RunMainBinary
+  ${If} $DayweaveUpgradeMode = 1
+    StrCpy $DayweaveCompletionTitle "$(DayweaveUpgradeFinishTitle)"
   ${Else}
-    StrCpy $DayweaveRunAfterInstall 0
+    StrCpy $DayweaveCompletionTitle "$(DayweaveFinishTitle)"
   ${EndIf}
-  Pop $0
 FunctionEnd
 
 Function RunMainBinary
@@ -774,7 +632,7 @@ Function RunMainBinary
 FunctionEnd
 
 ; Uninstaller Pages
-; 1. Custom responsive Confirm uninstall page (fits compacted 1018 container cleanly)
+; Confirm uninstall and keep local data unless explicitly selected.
 Var DeleteAppDataCheckboxState
 Var DayweaveUninstDialog
 Var DayweaveUninstLead
@@ -784,8 +642,6 @@ Var DayweaveDeleteDataCheck
 
 UninstPage custom un.PageUninstallConfirm un.PageLeaveUninstallConfirm
 
-; 2. Uninstalling Page (fitted to compacted 1018 container)
-!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.DayweaveFitInstFiles
 !insertmacro MUI_UNPAGE_INSTFILES
 
 Function un.PageUninstallConfirm
@@ -809,7 +665,7 @@ Function un.PageUninstallConfirm
   ${NSD_CreateGroupBox} 0 26u 100% 36u "$(DayweaveUninstallDirGroup)"
   Pop $DayweaveUninstDirGroup
 
-  ${NSD_CreateText} 9u 40u -18u 14u "$INSTDIR"
+  ${NSD_CreateText} 9u 40u -18u 12u "$INSTDIR"
   Pop $DayweaveUninstDirEdit
   SendMessage $DayweaveUninstDirEdit ${EM_SETREADONLY} 1 0
 
@@ -857,7 +713,6 @@ Function .onInit
 
   StrCpy $DayweaveCreateDesktop 1
   StrCpy $DayweaveCreateStartMenu 1
-  StrCpy $DayweaveRunAfterInstall 1
   StrCpy $DayweaveAutostart 0
   StrCpy $DayweaveInitialAutostart 0
   StrCpy $DayweaveAutostartInitialized 0

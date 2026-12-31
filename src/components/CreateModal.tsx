@@ -24,7 +24,7 @@ import { FluentDatePicker } from "./FluentDatePicker";
 import { FluentSelect } from "./FluentSelect";
 import { FluentTimeField } from "./FluentTimeField";
 import { MarkdownNoteField } from "./MarkdownNoteEditor";
-import { QuickCaptureAutocompleteMenu, QuickTagCreateConfirm } from "./QuickCaptureAutocomplete";
+import { QuickCaptureAutocompleteMenu, QuickTagCreateConfirm, useQuickTagAction, useTagInputResume } from "./QuickCaptureAutocomplete";
 import { TaskTagSelect, type CreateTagHandler } from "./TaskTagSelect";
 import { tip } from "./TooltipHost";
 
@@ -180,6 +180,10 @@ export function CreateModal({
   }, [acDismissed, tagConfirm, title, titleCaret, tags]);
   const acOptionCount = getQuickAutocompleteOptionCount(ac);
   const activeAcIndex = acOptionCount > 0 ? Math.min(acIdx, acOptionCount - 1) : 0;
+  const resumeTagInput = useTagInputResume(titleRef, saving);
+  const tagAction = useQuickTagAction(onCreateTag ? ac : null, activeAcIndex, setAcIdx, saving, (candidate, color) =>
+    void confirmTagCreate({ candidate, color, intent: "insert", submitAfterCreate: false }),
+  );
 
   const poolDurationOptions = useMemo(() => {
     const vals = new Set<number>(BASE_POOL_DURATIONS);
@@ -274,11 +278,7 @@ export function CreateModal({
   }
 
   function handleSelectAutocomplete(item: QuickAutocompleteItem) {
-    if (!ac) return;
-    if (item.category === "create-tag" && item.createTag) {
-      if (onCreateTag) openTagCreateConfirm(item.createTag, "insert", false);
-      return;
-    }
+    if (!ac || item.category === "create-tag") return;
     const next = applyQuickAutocomplete(title, ac.triggerStart, ac.triggerEnd, item);
     setTagConfirm(null);
     setAcDismissed(true);
@@ -293,6 +293,11 @@ export function CreateModal({
       if (e.key === "Enter") e.preventDefault();
       return;
     }
+    if (e.key === "Enter" && e.repeat) {
+      e.preventDefault();
+      return;
+    }
+    if (tagAction?.handleKeyDown(e)) return;
     if (ac && acOptionCount > 0 && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter")) {
       e.preventDefault();
       if (e.key === "Enter") {
@@ -540,9 +545,9 @@ export function CreateModal({
     await executeSubmit();
   }
 
-  async function confirmTagCreate() {
-    if (!tagConfirm || !onCreateTag || pending.current) return;
-    const { candidate, color, submitAfterCreate } = tagConfirm;
+  async function confirmTagCreate(current = tagConfirm) {
+    if (!current || !onCreateTag || pending.current) return;
+    const { candidate, color, submitAfterCreate } = current;
     await save(async () => {
       const created = await onCreateTag(
         candidate.name,
@@ -551,7 +556,10 @@ export function CreateModal({
         candidate.parentName || undefined,
         submitAfterCreate ? { silentSuccessToast: true } : undefined,
       );
-      if (!created) return false;
+      if (!created) {
+        if (!tagConfirm) resumeTagInput(titleCaret);
+        return false;
+      }
       const replaced = replacePendingQuickTagToken(
         title,
         candidate,
@@ -584,7 +592,7 @@ export function CreateModal({
           setTitleCaret(replaced.nextCaret);
           setTagId(created.id);
           setTagConfirm(null);
-          focusTitle(replaced.nextCaret);
+          resumeTagInput(replaced.nextCaret);
           return false;
         }
         setTagConfirm(null);
@@ -596,7 +604,8 @@ export function CreateModal({
       setTitleCaret(replaced.nextCaret);
       setTagId(created.id);
       setTagConfirm(null);
-      focusTitle(replaced.nextCaret);
+      setAcDismissed(true);
+      resumeTagInput(replaced.nextCaret);
       return true;
     });
   }
@@ -785,7 +794,7 @@ export function CreateModal({
                     onKeepPlainText={keepPlainTextSubmit}
                     onCancel={cancelTagConfirm}
                   />
-                ) : hasQuickDirectives ? (
+                ) : hasQuickDirectives && !ac ? (
                   <div className="dw-modal-quick-preview" role="status" aria-live="polite">
                     <span className="dw-modal-quick-label">标题</span>
                     <span className={`dw-modal-quick-title${!previewHasTitle ? " is-placeholder" : ""}`}>
@@ -819,12 +828,9 @@ export function CreateModal({
                   activeIndex={activeAcIndex}
                   mode="task"
                   placement="bottom"
-                  createTagCandidate={onCreateTag ? ac.createTagCandidate : null}
+                  tagAction={tagAction}
                   onHover={setAcIdx}
                   onSelect={handleSelectAutocomplete}
-                  onRequestCreateTag={
-                    onCreateTag ? (cand) => openTagCreateConfirm(cand, "insert", false) : undefined
-                  }
                 />
               )}
             </div>
@@ -869,6 +875,7 @@ export function CreateModal({
                   disabled={saving}
                   onCreateTag={onCreateTag}
                   onChange={handleManualTagChange}
+                  onAfterSelect={() => focusTitle()}
                 />
               </div>
 

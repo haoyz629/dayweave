@@ -62,12 +62,17 @@ interface RecurringViewProps {
   onToggleRule: (rule: RecurringRule) => void;
   onArchiveRule: (ruleId: string) => Promise<boolean>;
   onRestoreRule: (rule: RecurringRule) => Promise<boolean>;
+  onDeleteRule: (rule: RecurringRule, archived: boolean) => Promise<boolean>;
   onNotify?: (msg: string, isError?: boolean) => void;
 }
 
 type RecurringConfirmAction =
   | { kind: "archive"; rule: RecurringRule }
-  | { kind: "restore"; rule: RecurringRule };
+  | { kind: "restore"; rule: RecurringRule }
+  | { kind: "delete"; rule: RecurringRule }
+  | { kind: "purge"; rule: RecurringRule };
+
+type UiRecurrenceFrequency = Exclude<RecurrenceFrequency, "weekly_last_workday">;
 
 export function RecurringView({
   rules,
@@ -83,6 +88,7 @@ export function RecurringView({
   onToggleRule,
   onArchiveRule,
   onRestoreRule,
+  onDeleteRule,
   onNotify,
 }: RecurringViewProps) {
   const [tab, setTab] = useState<"active" | "archived">(() => initialSnapshot?.tab ?? "active");
@@ -103,7 +109,8 @@ export function RecurringView({
   const [note, setNote] = useState("");
   const [tagId, setTagId] = useState("");
   const [priority, setPriority] = useState<Priority>("");
-  const [frequency, setFrequency] = useState<RecurrenceFrequency>("weekdays");
+  const [frequency, setFrequency] = useState<UiRecurrenceFrequency>("weekdays");
+  const [weeklyLastWorkday, setWeeklyLastWorkday] = useState(false);
   const [interval, setInterval] = useState<number>(1);
   const [weekdays, setWeekdays] = useState<number[]>([1, 3, 5]);
   const [monthDay, setMonthDay] = useState<number>(1);
@@ -213,6 +220,7 @@ export function RecurringView({
     setTagId(tags[0]?.id ?? "");
     setPriority("");
     setFrequency("weekdays");
+    setWeeklyLastWorkday(false);
     setInterval(1);
     setWeekdays([1, 3, 5]);
     setMonthDay(parseDateParts(todayDate).day);
@@ -235,9 +243,15 @@ export function RecurringView({
     setNote(rule.note);
     setTagId(rule.tagId);
     setPriority(rule.priority);
-    setFrequency(rule.frequency);
+    if (rule.frequency === "weekly_last_workday") {
+      setFrequency("weekly");
+      setWeeklyLastWorkday(true);
+    } else {
+      setFrequency(rule.frequency);
+      setWeeklyLastWorkday(false);
+    }
     setInterval(normalizeRecurringInterval(rule.frequency, rule.interval));
-    setWeekdays(rule.weekdays.length ? rule.weekdays : [weekdayNumMon1(todayDate)]);
+    setWeekdays(rule.weekdays.length ? rule.weekdays : [weekdayNumMon1(rule.startsOn || todayDate)]);
     setMonthDay(rule.monthDay ?? parseDateParts(rule.startsOn).day);
     setMode(rule.mode);
     setStartStr(rule.startMin !== null ? fmtMinutes(rule.startMin) : "09:30");
@@ -269,7 +283,7 @@ export function RecurringView({
     }
   }
 
-  function handleFrequencyChange(next: RecurrenceFrequency) {
+  function handleFrequencyChange(next: UiRecurrenceFrequency) {
     setFrequency(next);
     if (next === "weekdays") {
       setInterval(1);
@@ -346,15 +360,17 @@ export function RecurringView({
       ...subtasks.map((s) => ({ id: s.id, text: s.text.trim() })).filter((s) => s.text.length > 0),
       ...(pendingSub ? [{ text: pendingSub }] : []),
     ];
+    const effectiveFrequency: RecurrenceFrequency =
+      frequency === "weekly" && weeklyLastWorkday ? "weekly_last_workday" : frequency;
     const payload: RecurringRuleInput = {
       title: title.trim(),
       note: note.trim(),
       tagId,
       priority,
-      frequency,
-      interval: normalizeRecurringInterval(frequency, interval),
-      weekdays: frequency === "weekly" ? weekdays : [],
-      monthDay: frequency === "monthly" ? monthDay : null,
+      frequency: effectiveFrequency,
+      interval: normalizeRecurringInterval(effectiveFrequency, interval),
+      weekdays: effectiveFrequency === "weekly" ? weekdays : [],
+      monthDay: effectiveFrequency === "monthly" ? monthDay : null,
       mode,
       startMin: mode === "timeline" ? parseTimeToMinutes(startStr) : null,
       duration,
@@ -372,16 +388,18 @@ export function RecurringView({
   }
 
   const visibleRules = tab === "active" ? rules : archivedRules;
+  const effectiveFrequency: RecurrenceFrequency =
+    frequency === "weekly" && weeklyLastWorkday ? "weekly_last_workday" : frequency;
   const frequencySummary = useMemo(
     () =>
       describeFrequency({
-        frequency,
+        frequency: effectiveFrequency,
         interval,
         weekdays,
         monthDay,
         startsOn: startsOn || todayDate,
       }),
-    [frequency, interval, weekdays, monthDay, startsOn, todayDate],
+    [effectiveFrequency, interval, weekdays, monthDay, startsOn, todayDate],
   );
 
   return (
@@ -504,16 +522,28 @@ export function RecurringView({
                       );
                     })()}
 
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 4 }}>
+                    <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, marginTop: 4 }}>
                       {isArchived ? (
-                        <button
-                          type="button"
-                          className="dw-btn-ghost dw-btn-sm"
-                          disabled={confirmAttempt.saving}
-                          onClick={() => openConfirm({ kind: "restore", rule: r })}
-                        >
-                          恢复规则
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            className="dw-btn-ghost dw-btn-sm"
+                            disabled={confirmAttempt.saving}
+                            onClick={() => openConfirm({ kind: "restore", rule: r })}
+                          >
+                            恢复规则
+                          </button>
+                          <button
+                            type="button"
+                            className="dw-btn-danger-outline dw-btn-sm"
+                            disabled={confirmAttempt.saving}
+                            aria-label={`彻底删除重复规则「${r.title}」`}
+                            onClick={() => openConfirm({ kind: "purge", rule: r })}
+                            {...tip("彻底删除规则及全部历史记录，不可撤销", { side: "top" })}
+                          >
+                            彻底删除
+                          </button>
+                        </>
                       ) : (
                         <>
                           <button
@@ -525,12 +555,22 @@ export function RecurringView({
                           </button>
                           <button
                             type="button"
-                            className="dw-btn-danger-outline dw-btn-sm"
+                            className="dw-btn-ghost dw-btn-sm"
                             disabled={confirmAttempt.saving}
                             onClick={() => openConfirm({ kind: "archive", rule: r })}
                             {...tip("停止生成，保留已完成记录", { side: "top" })}
                           >
                             归档
+                          </button>
+                          <button
+                            type="button"
+                            className="dw-btn-danger-outline dw-btn-sm"
+                            disabled={confirmAttempt.saving}
+                            aria-label={`删除重复规则「${r.title}」`}
+                            onClick={() => openConfirm({ kind: "delete", rule: r })}
+                            {...tip("永久删除规则及全部历史记录", { side: "top" })}
+                          >
+                            删除
                           </button>
                         </>
                       )}
@@ -642,7 +682,7 @@ export function RecurringView({
                         {frequency === "weekdays" ? (
                           <div>
                             <label className="dw-field-label">重复频率</label>
-                            <FluentSelect<RecurrenceFrequency>
+                            <FluentSelect<UiRecurrenceFrequency>
                               ariaLabel="重复频率"
                               value={frequency}
                               onChange={handleFrequencyChange}
@@ -663,7 +703,7 @@ export function RecurringView({
                             <div className="dw-recurring-freq-row">
                               <div>
                                 <label className="dw-field-label">重复频率</label>
-                                <FluentSelect<RecurrenceFrequency>
+                                <FluentSelect<UiRecurrenceFrequency>
                                   ariaLabel="重复频率"
                                   value={frequency}
                                   onChange={handleFrequencyChange}
@@ -716,23 +756,51 @@ export function RecurringView({
 
                         {frequency === "weekly" && (
                           <div>
-                            <span className="dw-field-label">选择重复星期</span>
-                            <div className="dw-weekday-picks">
-                              {WEEKDAY_SHORT_CN.map((label, idx) => {
-                                const w = idx + 1;
-                                return (
-                                  <button
-                                    key={w}
-                                    type="button"
-                                    aria-pressed={weekdays.includes(w)}
-                                    onClick={() => toggleWeekday(w)}
-                                    className={`dw-weekday-btn${weekdays.includes(w) ? " is-active" : ""}`}
-                                  >
-                                    {label}
-                                  </button>
-                                );
-                              })}
+                            <div className="dw-recurring-weekly-head">
+                              <span className="dw-field-label">重复日期</span>
+                              <div className="dw-recurring-mode-seg" role="radiogroup" aria-label="按周重复方式">
+                                <button
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={!weeklyLastWorkday}
+                                  onClick={() => setWeeklyLastWorkday(false)}
+                                  className={`dw-recurring-mode-btn${!weeklyLastWorkday ? " is-active" : ""}`}
+                                >
+                                  指定星期
+                                </button>
+                                <button
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={weeklyLastWorkday}
+                                  onClick={() => setWeeklyLastWorkday(true)}
+                                  className={`dw-recurring-mode-btn${weeklyLastWorkday ? " is-active" : ""}`}
+                                >
+                                  最后一个法定工作日
+                                </button>
+                              </div>
                             </div>
+                            {weeklyLastWorkday ? (
+                              <p className="dw-recurring-hint">
+                                自动遵循法定节假日与调休安排，落在当周最后一个工作日；整周放假时跳过
+                              </p>
+                            ) : (
+                              <div className="dw-weekday-picks">
+                                {WEEKDAY_SHORT_CN.map((label, idx) => {
+                                  const w = idx + 1;
+                                  return (
+                                    <button
+                                      key={w}
+                                      type="button"
+                                      aria-pressed={weekdays.includes(w)}
+                                      onClick={() => toggleWeekday(w)}
+                                      className={`dw-weekday-btn${weekdays.includes(w) ? " is-active" : ""}`}
+                                    >
+                                      {label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
                           </div>
                         )}
 
@@ -1046,18 +1114,34 @@ export function RecurringView({
         >
           <div className="dw-modal-header">
             <span className="dw-modal-title" id="dw-recurring-confirm-title">
-              {confirmAction.kind === "archive" ? "归档重复规则？" : "恢复重复规则？"}
+              {confirmAction.kind === "archive"
+                ? "归档重复规则？"
+                : confirmAction.kind === "restore"
+                  ? "恢复重复规则？"
+                  : confirmAction.kind === "delete"
+                    ? "删除重复规则？"
+                    : "彻底删除重复规则？"}
             </span>
           </div>
           <div className="dw-modal-form">
             <p id="dw-recurring-confirm-desc" style={{ margin: 0, overflowWrap: "anywhere" }}>
               {confirmAction.kind === "archive"
-                ? `将归档「${confirmAction.rule.title}」并停止生成后续日程，未完成的实例会一并移除；已完成的历史记录仍保留在原日期。归档后可在「已归档」分栏查看或随时恢复。`
-                : `将恢复「${confirmAction.rule.title}」并重新启用，自动按规则生成后续日程。`}
+                ? `将归档「${confirmAction.rule.title}」并停止生成后续日程，未完成的实例会一并移除；已完成的历史记录仍保留在原日期。归档后可在「已归档」分栏查看、恢复或彻底删除。`
+                : confirmAction.kind === "restore"
+                  ? `将恢复「${confirmAction.rule.title}」并重新启用，自动按规则生成后续日程。`
+                  : confirmAction.kind === "delete"
+                    ? `将永久删除「${confirmAction.rule.title}」及其全部日程与已完成的历史记录，此操作无法撤销。如需保留已完成的历史记录，请改用「归档」。`
+                    : `将彻底删除已归档规则「${confirmAction.rule.title}」及其全部已完成的历史记录，此操作无法撤销。`}
             </p>
             {confirmFailed && (
               <p role="alert" style={{ margin: 0, color: "var(--w-rose-text)" }}>
-                {confirmAction.kind === "archive" ? "归档未完成，请重试或取消。" : "恢复未完成，请重试或取消。"}
+                {confirmAction.kind === "archive"
+                  ? "归档未完成，请重试或取消。"
+                  : confirmAction.kind === "restore"
+                    ? "恢复未完成，请重试或取消。"
+                    : confirmAction.kind === "delete"
+                      ? "删除未完成，请重试或取消。"
+                      : "彻底删除未完成，请重试或取消。"}
               </p>
             )}
             <div className="dw-modal-footer">
@@ -1076,7 +1160,11 @@ export function RecurringView({
               </button>
               <button
                 type="button"
-                className={confirmAction.kind === "archive" ? "dw-btn-danger-outline" : "dw-btn-primary"}
+                className={
+                  confirmAction.kind === "delete" || confirmAction.kind === "purge"
+                    ? "dw-btn-danger-outline"
+                    : "dw-btn-primary"
+                }
                 disabled={confirmAttempt.saving}
                 onClick={async () => {
                   if (!confirmAction || confirmAttempt.pending.current) return;
@@ -1084,7 +1172,9 @@ export function RecurringView({
                   const ok = await confirmAttempt.save(() =>
                     confirmAction.kind === "archive"
                       ? onArchiveRule(confirmAction.rule.id)
-                      : onRestoreRule(confirmAction.rule),
+                      : confirmAction.kind === "restore"
+                        ? onRestoreRule(confirmAction.rule)
+                        : onDeleteRule(confirmAction.rule, confirmAction.kind === "purge"),
                   );
                   if (ok) {
                     confirmDialogRef.current?.close();
@@ -1095,7 +1185,13 @@ export function RecurringView({
                   }
                 }}
               >
-                {confirmAction.kind === "archive" ? "确认归档" : "确认恢复"}
+                {confirmAction.kind === "archive"
+                  ? "确认归档"
+                  : confirmAction.kind === "restore"
+                    ? "确认恢复"
+                    : confirmAction.kind === "delete"
+                      ? "确认删除"
+                      : "确认彻底删除"}
               </button>
             </div>
           </div>

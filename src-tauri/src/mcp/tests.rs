@@ -1380,6 +1380,55 @@ fn end_to_end_recurring_rules_management_subtasks_and_reschedule() {
         assert_eq!(restored["result"]["structuredContent"]["restored"], true);
         assert_eq!(restored["result"]["structuredContent"]["rule"]["active"], true);
 
+        // 8. Create & update weekly_last_workday recurring rule with custom interval
+        let (_, created_lw) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 313,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_recurring_rule",
+                    "arguments": {
+                        "title": "每周总结",
+                        "frequency": "weekly_last_workday",
+                        "interval": 2,
+                        "startsOn": "2026-06-08"
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(created_lw["result"]["isError"], false);
+        let lw_rule = &created_lw["result"]["structuredContent"]["rule"];
+        assert_eq!(lw_rule["frequency"], "weekly_last_workday");
+        assert_eq!(lw_rule["interval"], 2);
+        assert_eq!(lw_rule["weekdays"], json!([]));
+
+        let lw_id = lw_rule["id"].as_str().unwrap().to_string();
+        let (_, switched_back) = post_rpc(
+            addr,
+            &token_str,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 314,
+                "method": "tools/call",
+                "params": {
+                    "name": "update_recurring_rule",
+                    "arguments": {
+                        "ruleId": lw_id,
+                        "frequency": "weekly",
+                        "interval": 1
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(switched_back["result"]["isError"], false);
+        assert_eq!(switched_back["result"]["structuredContent"]["rule"]["frequency"], "weekly");
+        assert_eq!(switched_back["result"]["structuredContent"]["rule"]["weekdays"], json!([1]));
+
         handle.stop().await;
     });
 }

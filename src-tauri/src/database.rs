@@ -494,6 +494,8 @@ pub struct TaskBlockNotificationDto {
     pub event_at: String,
     pub is_end: bool,
     pub schedule_revision: Option<String>,
+    #[serde(default)]
+    pub sync_notice: Option<String>,
 }
 
 const BASE_SCHEMA_SQL: &str = r#"
@@ -732,7 +734,6 @@ impl Database {
         Self::init(connection)
     }
 
-    #[cfg(test)]
     pub fn in_memory() -> AppResult<Self> {
         let connection = Connection::open_in_memory()?;
         connection.execute_batch("PRAGMA foreign_keys = ON;")?;
@@ -778,6 +779,7 @@ impl Database {
             migrate_tag_hierarchy(&tx)?;
         }
         tx.execute_batch(database_reminder::MIGRATION)?;
+        backup::sync::init(&tx)?;
         if version < SCHEMA_VERSION {
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
@@ -1896,11 +1898,15 @@ impl Database {
             }
             None => None,
         };
-        let mut weekdays: Vec<u32> = input
-            .weekdays
-            .into_iter()
-            .filter(|w| (1..=7).contains(w))
-            .collect();
+        let mut weekdays: Vec<u32> = if frequency == RecurrenceFrequency::WeeklyLastWorkday {
+            Vec::new()
+        } else {
+            input
+                .weekdays
+                .into_iter()
+                .filter(|w| (1..=7).contains(w))
+                .collect()
+        };
         weekdays.sort_unstable();
         weekdays.dedup();
         if frequency == RecurrenceFrequency::Weekly && weekdays.is_empty() {
@@ -2100,6 +2106,44 @@ impl Database {
             .ok_or_else(|| AppError::NotFound("找不到指定重复规则".into()))
     }
 
+    pub fn delete_recurring_rule(&mut self, rule_id: &str) -> AppResult<()> {
+        let tx = self.connection.transaction()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM recurring_rules WHERE id = ?1)",
+            [rule_id],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            return Err(AppError::NotFound("找不到指定重复规则".into()));
+        }
+        tx.execute("DELETE FROM recurring_occurrences WHERE rule_id = ?1", [rule_id])?;
+        tx.execute("DELETE FROM recurring_rules WHERE id = ?1", [rule_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn is_statutory_workday(&self, date: NaiveDate) -> bool {
+        match self.holiday_calendar.snapshot.workday_on(date) {
+            Some(is_workday) => is_workday,
+            None => date.weekday().number_from_monday() <= 5,
+        }
+    }
+
+    fn is_last_statutory_workday_of_week(&self, date: NaiveDate) -> bool {
+        if !self.is_statutory_workday(date) {
+            return false;
+        }
+        let weekday = date.weekday().number_from_monday();
+        for offset in 1..=(7 - weekday) {
+            if let Some(later) = date.checked_add_signed(Duration::days(i64::from(offset))) {
+                if self.is_statutory_workday(later) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     fn rule_occurs_on(&self, rule: &RecurringRuleDto, date: NaiveDate) -> bool {
         if !rule.active {
             return false;
@@ -2120,10 +2164,7 @@ impl Database {
         let interval = rule.interval.clamp(1, 99) as i64;
         match rule.frequency.as_str() {
             "daily" => (date - starts).num_days() % interval == 0,
-            "weekdays" => match self.holiday_calendar.snapshot.workday_on(date) {
-                Some(is_workday) => is_workday,
-                None => date.weekday().number_from_monday() <= 5,
-            },
+            "weekdays" => self.is_statutory_workday(date),
             "weekly" => {
                 if !rule.weekdays.contains(&date.weekday().number_from_monday()) {
                     return false;
@@ -2132,6 +2173,14 @@ impl Database {
                 let date_mon = date - Duration::days((date.weekday().number_from_monday() - 1) as i64);
                 let weeks_diff = (date_mon - start_mon).num_days() / 7;
                 weeks_diff >= 0 && weeks_diff % interval == 0
+            }
+            "weekly_last_workday" => {
+                let start_mon = starts - Duration::days((starts.weekday().number_from_monday() - 1) as i64);
+                let date_mon = date - Duration::days((date.weekday().number_from_monday() - 1) as i64);
+                let weeks_diff = (date_mon - start_mon).num_days() / 7;
+                weeks_diff >= 0
+                    && weeks_diff % interval == 0
+                    && self.is_last_statutory_workday_of_week(date)
             }
             "monthly" => {
                 let months_diff = (date.year() - starts.year()) * 12
@@ -3689,6 +3738,150 @@ mod tests {
     }
 
     #[test]
+    fn delete_recurring_rule_removes_active_and_archived_rules_with_all_occurrences() {
+        let mut db = Database::in_memory().unwrap();
+        let make_rule = |title: &str| RecurringRuleInput {
+            title: title.into(),
+            note: "模板备注".into(),
+            tag_id: "work".into(),
+            priority: "P2".into(),
+            frequency: "daily".into(),
+            interval: 1,
+            weekdays: vec![],
+            month_day: None,
+            mode: "timeline".into(),
+            start_min: Some(10 * 60),
+            duration: 90,
+            starts_on: "2026-11-25".into(),
+            ends_on: None,
+            active: true,
+            subtasks: vec![],
+        };
+        let active_rule = db.create_recurring_rule(make_rule("待删当前规则")).unwrap();
+        let archived_rule = db.create_recurring_rule(make_rule("待删归档规则")).unwrap();
+        let kept_rule = db.create_recurring_rule(make_rule("保留规则")).unwrap();
+
+        // Record completed, skipped, and note-overridden occurrences for active_rule
+        let completed_occ = db
+            .set_recurring_occurrence_state(RecurringOccurrenceStateInput {
+                rule_id: active_rule.id.clone(),
+                occurrence_date: "2026-11-25".into(),
+                done: Some(true),
+                skipped: None,
+                override_start_min: None,
+                override_duration: None,
+                override_note: None,
+            })
+            .unwrap();
+        db.set_recurring_occurrence_state(RecurringOccurrenceStateInput {
+            rule_id: active_rule.id.clone(),
+            occurrence_date: "2026-11-26".into(),
+            done: None,
+            skipped: Some(true),
+            override_start_min: None,
+            override_duration: None,
+            override_note: None,
+        })
+        .unwrap();
+        db.set_recurring_occurrence_state(RecurringOccurrenceStateInput {
+            rule_id: active_rule.id.clone(),
+            occurrence_date: "2026-11-27".into(),
+            done: None,
+            skipped: None,
+            override_start_min: None,
+            override_duration: None,
+            override_note: Some(Some("临时备注".into())),
+        })
+        .unwrap();
+        // Record a focus session bound to active_rule's completed occurrence (must survive deletion)
+        db.insert_pomodoro_session(&PomodoroSession {
+            date: "2026-11-25".into(),
+            task_id: Some(completed_occ.id.clone()),
+            subtask_id: None,
+            task_title_snapshot: Some("待删当前规则".into()),
+            planned_minutes: 25,
+            actual_seconds: 1500,
+            started_at: "2026-11-25T10:00:00+08:00".into(),
+            ended_at: "2026-11-25T10:25:00+08:00".into(),
+        })
+        .unwrap();
+
+        // Record completed history on archived_rule before archiving
+        db.set_recurring_occurrence_state(RecurringOccurrenceStateInput {
+            rule_id: archived_rule.id.clone(),
+            occurrence_date: "2026-11-25".into(),
+            done: Some(true),
+            skipped: None,
+            override_start_min: None,
+            override_duration: None,
+            override_note: None,
+        })
+        .unwrap();
+        db.archive_recurring_rule(&archived_rule.id).unwrap();
+
+        // Delete active rule: removes rule + all occurrences, preserves focus snapshot and other rules
+        db.delete_recurring_rule(&active_rule.id).unwrap();
+        let active_occ_rows: i64 = db
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM recurring_occurrences WHERE rule_id = ?1",
+                [&active_rule.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(active_occ_rows, 0);
+        let focus_rows: i64 = db
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM pomodoro_sessions WHERE task_id = ?1",
+                [&completed_occ.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(focus_rows, 1);
+
+        // Archived rule's completed history is still visible before permanent deletion
+        let occs_before_purge = db
+            .list_recurring_occurrences_range("2026-11-25", "2026-11-27")
+            .unwrap();
+        assert!(occs_before_purge.iter().any(|o| o.rule_id == archived_rule.id && o.done));
+        assert!(occs_before_purge.iter().all(|o| o.rule_id != active_rule.id));
+
+        // Permanently delete archived rule: removes rule + its completed history
+        db.delete_recurring_rule(&archived_rule.id).unwrap();
+        let archived_occ_rows: i64 = db
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM recurring_occurrences WHERE rule_id = ?1",
+                [&archived_rule.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(archived_occ_rows, 0);
+
+        let snap = db.get_workspace_snapshot().unwrap();
+        assert_eq!(snap.recurring_rules.len(), 1);
+        assert_eq!(snap.recurring_rules[0].id, kept_rule.id);
+        assert!(snap.archived_recurring_rules.is_empty());
+
+        let occs_after = db
+            .list_recurring_occurrences_range("2026-11-25", "2026-11-27")
+            .unwrap();
+        assert_eq!(occs_after.len(), 3);
+        assert!(occs_after.iter().all(|o| o.rule_id == kept_rule.id));
+
+        // Deleting an already-deleted or missing rule returns NotFound
+        assert!(matches!(
+            db.delete_recurring_rule(&archived_rule.id),
+            Err(AppError::NotFound(_))
+        ));
+        assert!(matches!(
+            db.delete_recurring_rule("missing-rule"),
+            Err(AppError::NotFound(_))
+        ));
+    }
+
+    #[test]
     fn recurring_occurrences_support_full_year_range_and_guard_overflow() {
         let mut db = Database::in_memory().unwrap();
         db.create_recurring_rule(RecurringRuleInput {
@@ -4768,5 +4961,80 @@ mod tests {
             .unwrap();
         assert_eq!(undone_postpone.note, "推迟也带着的备注");
         assert!(undone_postpone.note_overridden);
+    }
+
+    #[test]
+    fn weekly_last_workday_follows_2026_holidays_makeup_workdays_intervals_and_backup() {
+        let mut db = Database::in_memory().unwrap();
+        let rule = db
+            .create_recurring_rule(RecurringRuleInput {
+                title: "提交周报".into(),
+                note: "汇总本周进展".into(),
+                tag_id: "work".into(),
+                priority: "P2".into(),
+                frequency: "weekly_last_workday".into(),
+                interval: 1,
+                weekdays: vec![1, 5], // should be cleared on normalize
+                month_day: None,
+                mode: "timeline".into(),
+                start_min: Some(17 * 60),
+                duration: 30,
+                starts_on: "2026-01-01".into(),
+                ends_on: None,
+                active: true,
+                subtasks: vec![],
+            })
+            .unwrap();
+        assert_eq!(rule.frequency, "weekly_last_workday");
+        assert_eq!(rule.interval, 1);
+        assert!(rule.weekdays.is_empty());
+
+        let dates = |db: &Database, from: &str, to: &str| -> Vec<String> {
+            db.list_recurring_occurrences_range(from, to)
+                .unwrap()
+                .into_iter()
+                .filter(|o| o.rule_id == rule.id)
+                .map(|o| o.occurrence_date)
+                .collect()
+        };
+
+        // Cross-year week with Sunday makeup workday (2026-01-04) + normal week (2026-01-09)
+        assert_eq!(dates(&db, "2026-01-01", "2026-01-11"), vec!["2026-01-04", "2026-01-09"]);
+        // Spring Festival: Sat makeup 02-14, full holiday week 02-16..02-22 skipped, post-holiday Sat makeup 02-28
+        assert_eq!(dates(&db, "2026-02-09", "2026-03-01"), vec!["2026-02-14", "2026-02-28"]);
+        // Dragon Boat (06-19 Fri holiday -> Thu 06-18)
+        assert_eq!(dates(&db, "2026-06-15", "2026-06-21"), vec!["2026-06-18"]);
+        // Mid-Autumn Sun makeup (09-20) -> Fri holiday (09-24 Thu) -> National Day Thu-Fri holiday (09-30 Wed) -> Oct Sat makeup (10-10)
+        assert_eq!(
+            dates(&db, "2026-09-14", "2026-10-11"),
+            vec!["2026-09-20", "2026-09-24", "2026-09-30", "2026-10-10"]
+        );
+
+        // Biweekly interval=2 skips alternate weeks
+        let biweekly = db
+            .update_recurring_rule(
+                &rule.id,
+                RecurringRuleInput {
+                    title: "提交双周报".into(),
+                    note: String::new(),
+                    tag_id: "work".into(),
+                    priority: String::new(),
+                    frequency: "weekly_last_workday".into(),
+                    interval: 2,
+                    weekdays: vec![3],
+                    month_day: None,
+                    mode: "flex".into(),
+                    start_min: None,
+                    duration: 30,
+                    starts_on: "2026-06-08".into(),
+                    ends_on: None,
+                    active: true,
+                    subtasks: vec![],
+                },
+            )
+            .unwrap();
+        assert_eq!(biweekly.interval, 2);
+        assert!(biweekly.weekdays.is_empty());
+        assert_eq!(dates(&db, "2026-06-08", "2026-06-28"), vec!["2026-06-12", "2026-06-26"]);
     }
 }

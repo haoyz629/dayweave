@@ -5,7 +5,7 @@ export type ScheduleMode = "pool" | "flex" | "timeline";
 export type TagColor = "blue" | "indigo" | "emerald" | "amber" | "rose";
 export type EventBlockColor = TagColor | "slate";
 export type Priority = "" | "P1" | "P2";
-export type RecurrenceFrequency = "daily" | "weekdays" | "weekly" | "monthly" | "yearly";
+export type RecurrenceFrequency = "daily" | "weekdays" | "weekly" | "weekly_last_workday" | "monthly" | "yearly";
 export type AppModule = "workbench" | "tasks" | "insights" | "notes" | "recurring" | "trash" | "settings";
 export type CalendarView = "day" | "week" | "month";
 export type FloatingExpandedView = "today" | "week-compact" | "week-board" | "month-compact" | "month-board";
@@ -377,6 +377,7 @@ export interface AppSettings {
   autoDraft: boolean;
   newTaskShortcut: string;
   reminderEnabled: boolean;
+  reminderForegroundOnly: boolean;
   taskLeadMinutes: number;
   closeToTray: boolean;
   autoCheckAppUpdates: boolean;
@@ -486,6 +487,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoDraft: true,
   newTaskShortcut: DEFAULT_NEW_TASK_SHORTCUT_VALUE,
   reminderEnabled: true,
+  reminderForegroundOnly: false,
   taskLeadMinutes: 5,
   closeToTray: true,
   autoCheckAppUpdates: true,
@@ -521,6 +523,7 @@ export function parseSettingsMap(map: Record<string, string>): AppSettings {
     autoDraft: map["ui.auto_draft"] !== "false",
     newTaskShortcut: normalizeNewTaskShortcut(map["ui.shortcut.new_task"], isMacOS()),
     reminderEnabled,
+    reminderForegroundOnly: map["ui.reminder.foreground_only"] === "true",
     taskLeadMinutes: validLead > 0 ? validLead : 5,
     closeToTray: map["ui.desktop.close_to_tray"] !== "false",
     autoCheckAppUpdates: map["ui.app_update.auto_check"] !== "false",

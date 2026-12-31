@@ -1,394 +1,97 @@
-; Current product names use Dayweave. Old literals below are upgrade-only identifiers.
-; Tauri includes this file before defining its own constants.
-SetFont "Microsoft YaHei UI" 9
+; Keep the standard NSIS font, dialog dimensions and wizard artwork.
 Caption "$(DayweaveSetupCaption)"
 UninstallCaption "$(DayweaveUninstallCaption)"
-!define MUI_CUSTOMFUNCTION_GUIINIT DayweaveOnGuiInit
-!define MUI_CUSTOMFUNCTION_UNGUIINIT un.DayweaveOnGuiInit
+!define MUI_CUSTOMFUNCTION_GUIINIT DayweaveRestoreLegacyInstallLocation
 !define MUI_CUSTOMFUNCTION_ABORT DayweaveOnAbort
 
 LangString DayweaveSetupCaption 2052 "今序 · Dayweave 安装"
 LangString DayweaveSetupCaption 1033 "Dayweave Setup"
 LangString DayweaveUninstallCaption 2052 "今序 · Dayweave 卸载"
 LangString DayweaveUninstallCaption 1033 "Dayweave Uninstall"
-LangString DayweaveSetupTitle 2052 "安装设置"
-LangString DayweaveSetupTitle 1033 "Install Options"
-LangString DayweaveSetupSubtitle 2052 "选择安装位置与快捷方式（默认当前用户，无需管理员权限）。"
-LangString DayweaveSetupSubtitle 1033 "Choose the install folder and shortcuts (per-user, no admin required)."
-LangString DayweaveSetupLead 2052 "选择安装目录；本地任务数据独立保存，覆盖升级不会清除已有数据。"
-LangString DayweaveSetupLead 1033 "Dayweave will be installed to the folder below. Your local tasks and history are stored separately and will not be removed when upgrading."
-LangString DayweaveUpgradeTitle 2052 "升级设置"
-LangString DayweaveUpgradeTitle 1033 "Upgrade Options"
-LangString DayweaveUpgradeSubtitle 2052 "检测到已安装版本，将直接覆盖升级（保留数据与设置）。"
-LangString DayweaveUpgradeSubtitle 1033 "An existing version was detected and will be upgraded in place."
-LangString DayweaveUpgradeLeadPrefix 2052 "已检测到 今序 · Dayweave "
-LangString DayweaveUpgradeLeadPrefix 1033 "Dayweave "
-LangString DayweaveUpgradeLeadMid 2052 "，将直接升级至 "
-LangString DayweaveUpgradeLeadMid 1033 " is installed and will be upgraded to "
-LangString DayweaveUpgradeLeadSuffix 2052 "；本地任务数据、历史记录与开机自启设置均会保留。"
-LangString DayweaveUpgradeLeadSuffix 1033 " in place. Local tasks, history, and startup settings will be preserved."
+LangString DayweaveWelcomeTitle 2052 "欢迎使用今序安装程序"
+LangString DayweaveWelcomeTitle 1033 "Welcome to Dayweave Setup"
+LangString DayweaveWelcome 2052 "此向导将帮助你安装 今序 · Dayweave。$\r$\n$\r$\n仅为当前用户安装，无需管理员权限。$\r$\n$\r$\n点击“下一步”选择安装位置。"
+LangString DayweaveWelcome 1033 "This wizard will install Dayweave for your Windows account. You do not need administrator rights.$\r$\n$\r$\nClick Next to choose where to install Dayweave."
+LangString DayweaveUpgradeWelcome 2052 "升级今序后，原有的任务、历史记录和设置都会保留。$\r$\n$\r$\n点击“下一步”确认安装位置。"
+LangString DayweaveUpgradeWelcome 1033 "Setup will upgrade Dayweave and keep your local tasks, history and settings.$\r$\n$\r$\nClick Next to confirm the installation folder."
+LangString DayweaveDirectorySubtitle 2052 "选择今序的安装文件夹。"
+LangString DayweaveDirectorySubtitle 1033 "Choose where to install Dayweave."
+LangString DayweaveDirectoryText 2052 "今序将安装到以下文件夹。如需更改位置，请点击“浏览”。$\r$\n$\r$\n点击“下一步”设置快捷方式和开机启动。"
+LangString DayweaveDirectoryText 1033 "Dayweave will be installed in the folder below. Click Browse to change it.$\r$\n$\r$\nClick Next to choose shortcuts and startup options."
+LangString DayweaveOptionsTitle 2052 "选择安装选项"
+LangString DayweaveOptionsTitle 1033 "Installation Options"
+LangString DayweaveOptionsSubtitle 2052 "设置今序的快捷方式和启动方式。"
+LangString DayweaveOptionsSubtitle 1033 "Choose shortcuts and startup preferences for Dayweave."
+LangString DayweaveSetupLead 2052 "确认选项后点击“安装”，或点击“上一步”更改安装位置。"
+LangString DayweaveSetupLead 1033 "Click Install to begin, or Back to change the installation folder."
+LangString DayweaveUpgradeLead 2052 "确认选项后点击“升级”，或点击“上一步”更改安装位置。"
+LangString DayweaveUpgradeLead 1033 "Click Upgrade to continue, or Back to change the installation folder."
 LangString DayweaveUpgradeBtn 2052 "升级(&U)"
 LangString DayweaveUpgradeBtn 1033 "&Upgrade"
-LangString DayweaveMaintTitle 2052 "维护 今序 · Dayweave"
-LangString DayweaveMaintTitle 1033 "Maintain Dayweave"
-LangString DayweaveMaintSubtitle 2052 "当前电脑已安装相同版本，请选择要执行的操作。"
-LangString DayweaveMaintSubtitle 1033 "This version is already installed. Choose how to proceed."
-LangString DayweaveMaintLeadPrefix 2052 "本机已安装 今序 · Dayweave "
-LangString DayweaveMaintLeadPrefix 1033 "Dayweave "
-LangString DayweaveMaintLeadSuffix 2052 "。您可以直接覆盖修复安装，或卸载当前版本。"
-LangString DayweaveMaintLeadSuffix 1033 " is already installed. You can reinstall to repair files, or uninstall it."
-LangString DayweaveMaintReinstall 2052 "重新安装 / 修复 今序 · Dayweave（保留本地数据与设置）"
-LangString DayweaveMaintReinstall 1033 "Reinstall / repair Dayweave (keep local data and settings)"
-LangString DayweaveMaintUninstall 2052 "卸载当前版本（可选是否删除本地数据）"
-LangString DayweaveMaintUninstall 1033 "Uninstall current version (option to keep or remove local data)"
-LangString DayweaveDowngradeTitle 2052 "版本降级确认"
-LangString DayweaveDowngradeTitle 1033 "Downgrade Confirmation"
-LangString DayweaveDowngradeSubtitle 2052 "本机已安装更新版本，降级前需要先卸载当前版本。"
-LangString DayweaveDowngradeSubtitle 1033 "A newer version is installed. Uninstall it before downgrading."
-LangString DayweaveDowngradeLeadPrefix 2052 "本机已安装更新版本（"
-LangString DayweaveDowngradeLeadPrefix 1033 "A newer version ("
-LangString DayweaveDowngradeLeadMid 2052 "），当前安装包为 "
-LangString DayweaveDowngradeLeadMid 1033 ") is installed; this installer is "
-LangString DayweaveDowngradeLeadSuffix 2052 "。如需降级，将先卸载当前版本（不勾选删除数据即可保留任务记录）。"
-LangString DayweaveDowngradeLeadSuffix 1033 ". To downgrade, uninstall the current version first (your task data is kept unless selected)."
-LangString DayweaveDowngradeUninstall 2052 "先卸载当前版本，再安装此版本"
-LangString DayweaveDowngradeUninstall 1033 "Uninstall current version before installing this version"
-LangString DayweaveDowngradeKeep 2052 "不卸载，直接覆盖安装"
-LangString DayweaveDowngradeKeep 1033 "Install directly without uninstalling"
-LangString DayweaveUninstallTitle 2052 "卸载 今序 · Dayweave"
-LangString DayweaveUninstallTitle 1033 "Uninstall Dayweave"
-LangString DayweaveUninstallSubtitle 2052 "从本机卸载 今序 · Dayweave。"
-LangString DayweaveUninstallSubtitle 1033 "Remove Dayweave from this computer."
-LangString DayweaveUninstallLead 2052 "此向导将从本机卸载 今序 · Dayweave。点击“卸载”开始，默认保留本地任务数据。"
-LangString DayweaveUninstallLead 1033 "This wizard will uninstall Dayweave from your computer. Click Uninstall to proceed; your local task data is kept by default."
-LangString DayweaveUninstallDirGroup 2052 "卸载目录"
-LangString DayweaveUninstallDirGroup 1033 "Uninstall Folder"
-LangString DayweaveDeleteDataCheck 2052 "同时删除本地应用程序数据（含任务记录、历史与设置）"
-LangString DayweaveDeleteDataCheck 1033 "Also delete local application data (tasks, history, and settings)"
-LangString DayweaveUninstallBtn 2052 "卸载(&U)"
-LangString DayweaveUninstallBtn 1033 "&Uninstall"
-LangString DayweaveDirGroupTitle 2052 "安装目录"
-LangString DayweaveDirGroupTitle 1033 "Destination Folder"
-LangString DayweaveBrowseBtn 2052 "浏览(&B)..."
-LangString DayweaveBrowseBtn 1033 "&Browse..."
-LangString DayweaveBrowseTitle 2052 "选择 今序 · Dayweave 的安装文件夹"
-LangString DayweaveBrowseTitle 1033 "Select the folder to install Dayweave"
-LangString DayweaveSpaceReqPrefix 2052 "所需空间："
-LangString DayweaveSpaceReqPrefix 1033 "Space required: "
-LangString DayweaveSpaceAvailPrefix 2052 "可用空间："
-LangString DayweaveSpaceAvailPrefix 1033 "Space available: "
-LangString DayweaveSpaceAvailUnknown 2052 "可用空间：--"
-LangString DayweaveSpaceAvailUnknown 1033 "Space available: --"
-LangString DayweaveShortcutGroupTitle 2052 "快捷方式与启动"
-LangString DayweaveShortcutGroupTitle 1033 "Shortcuts & Startup"
-LangString DayweaveAutostartCheckText 2052 "开机自动启动"
-LangString DayweaveAutostartCheckText 1033 "Launch automatically at Windows startup"
-LangString DayweaveDesktopCheckText 2052 "创建桌面图标"
-LangString DayweaveDesktopCheckText 1033 "Create desktop shortcut"
-LangString DayweaveStartMenuCheckText 2052 "创建开始菜单快捷方式"
-LangString DayweaveStartMenuCheckText 1033 "Create Start Menu shortcut"
-LangString DayweaveInstallBtn 2052 "安装(&I)"
-LangString DayweaveInstallBtn 1033 "&Install"
-LangString DayweaveFinishTitle 2052 "安装完成"
-LangString DayweaveFinishTitle 1033 "Installation Complete"
-LangString DayweaveFinishSubtitle 2052 "今序 · Dayweave 已安装到当前电脑。"
-LangString DayweaveFinishSubtitle 1033 "Dayweave has been installed on your computer."
-LangString DayweaveFinishText 2052 "今序 · Dayweave 已安装就绪。可按需勾选下方选项，点击“完成”退出向导。"
-LangString DayweaveFinishText 1033 "Dayweave is ready to use. Choose an option below and click Finish to close Setup."
-LangString DayweaveRunNow 2052 "立即运行 今序 · Dayweave"
-LangString DayweaveRunNow 1033 "Launch Dayweave"
-LangString DayweaveFinishBtn 2052 "完成(&F)"
-LangString DayweaveFinishBtn 1033 "&Finish"
-LangString DayweaveAbortWarning 2052 "确定要取消安装 今序 · Dayweave 吗？"
+LangString DayweaveShortcutGroupTitle 2052 "快捷方式和启动"
+LangString DayweaveShortcutGroupTitle 1033 "Shortcuts and startup"
+LangString DayweaveDesktopCheckText 2052 "创建桌面快捷方式(&D)"
+LangString DayweaveDesktopCheckText 1033 "Create a &desktop shortcut"
+LangString DayweaveStartMenuCheckText 2052 "创建开始菜单快捷方式(&M)"
+LangString DayweaveStartMenuCheckText 1033 "Create a Start &menu shortcut"
+LangString DayweaveAutostartCheckText 2052 "开机自动启动(&A)"
+LangString DayweaveAutostartCheckText 1033 "Start Dayweave &automatically when I sign in"
+LangString DayweaveInstalling 2052 "正在安装今序，请稍候。"
+LangString DayweaveInstalling 1033 "Please wait while Dayweave is installed."
+LangString DayweaveUpgradingTitle 2052 "正在升级"
+LangString DayweaveUpgradingTitle 1033 "Upgrading"
+LangString DayweaveUpgrading 2052 "正在升级今序，请稍候。"
+LangString DayweaveUpgrading 1033 "Please wait while Dayweave is upgraded."
+LangString DayweaveFinishTitle 2052 "今序 · Dayweave 安装完成"
+LangString DayweaveFinishTitle 1033 "Dayweave has been installed"
+LangString DayweaveUpgradeFinishTitle 2052 "今序 · Dayweave 升级完成"
+LangString DayweaveUpgradeFinishTitle 1033 "Dayweave has been upgraded"
+LangString DayweaveFinishText 2052 "点击“完成”退出安装程序。"
+LangString DayweaveFinishText 1033 "Click Finish to close Setup."
+LangString DayweaveRunNow 2052 "立即运行今序(&R)"
+LangString DayweaveRunNow 1033 "&Run Dayweave now"
+LangString DayweaveAbortWarning 2052 "确定要取消安装今序吗？"
 LangString DayweaveAbortWarning 1033 "Are you sure you want to cancel Dayweave Setup?"
 
-Var DayweaveHeaderTitleFont
+LangString DayweaveMaintTitle 2052 "维护 今序 · Dayweave"
+LangString DayweaveMaintTitle 1033 "Maintain Dayweave"
+LangString DayweaveMaintSubtitle 2052 "本机已安装相同版本的今序。"
+LangString DayweaveMaintSubtitle 1033 "This version of Dayweave is already installed."
+LangString DayweaveMaintLead 2052 "选择需要执行的操作，然后点击“下一步”。"
+LangString DayweaveMaintLead 1033 "Choose an action, then click Next."
+LangString DayweaveMaintReinstall 2052 "重新安装或修复今序，保留本地数据和设置"
+LangString DayweaveMaintReinstall 1033 "Reinstall or repair Dayweave and keep local data and settings"
+LangString DayweaveMaintUninstall 2052 "卸载今序，默认保留本地数据"
+LangString DayweaveMaintUninstall 1033 "Uninstall Dayweave and keep local data by default"
+LangString DayweaveDowngradeTitle 2052 "确认安装旧版"
+LangString DayweaveDowngradeTitle 1033 "Confirm Downgrade"
+LangString DayweaveDowngradeSubtitle 2052 "本机已安装更新版本的今序。"
+LangString DayweaveDowngradeSubtitle 1033 "A newer version of Dayweave is already installed."
+LangString DayweaveDowngradeLead 2052 "旧版可能无法读取新版数据。建议先备份数据，再继续安装。"
+LangString DayweaveDowngradeLead 1033 "Older versions may not read newer data. Back up your data before continuing."
+LangString DayweaveMigrationSubtitle 2052 "本机的今序使用了旧的安装方式。"
+LangString DayweaveMigrationSubtitle 1033 "Dayweave was installed with a different installer."
+LangString DayweaveMigrationLead 2052 "需要先卸载现有程序。点击“下一步”打开卸载向导。"
+LangString DayweaveMigrationLead 1033 "The existing installation must be removed first. Click Next to open the uninstaller."
+LangString DayweaveDowngradeUninstall 2052 "先卸载当前版本，再继续安装"
+LangString DayweaveDowngradeUninstall 1033 "Uninstall the current version before continuing"
+LangString DayweaveDowngradeKeep 2052 "不卸载，直接覆盖安装"
+LangString DayweaveDowngradeKeep 1033 "Install over the current version without uninstalling"
+
+LangString DayweaveUninstallTitle 2052 "卸载 今序 · Dayweave"
+LangString DayweaveUninstallTitle 1033 "Uninstall Dayweave"
+LangString DayweaveUninstallSubtitle 2052 "从本机移除今序。"
+LangString DayweaveUninstallSubtitle 1033 "Remove Dayweave from this computer."
+LangString DayweaveUninstallLead 2052 "点击“卸载”移除程序。默认保留本地数据，重新安装后仍可使用。"
+LangString DayweaveUninstallLead 1033 "Click Uninstall to remove the application. Local data is kept by default."
+LangString DayweaveUninstallDirGroup 2052 "卸载目录"
+LangString DayweaveUninstallDirGroup 1033 "Uninstall Folder"
+LangString DayweaveDeleteDataCheck 2052 "同时删除本地数据（包括任务、历史记录和设置）"
+LangString DayweaveDeleteDataCheck 1033 "Also delete local data, including tasks, history and settings"
+LangString DayweaveUninstallBtn 2052 "卸载(&U)"
+LangString DayweaveUninstallBtn 1033 "&Uninstall"
+
 Var DayweaveInstallFinished
-
-; Helper: adjust a child control of $HWNDPARENT by relative (dx, dy, dw, dh) in client pixels.
-; Stack input: top = dh, next = dw, next = dy, next = dx, next = ctrlId.
-!macro DAYWEAVE_DEFINE_COMPACT_FUNCS UN
-Function ${UN}DayweaveAdjustCtrl
-  System::Store "S"
-  Pop $4 ; dh
-  Pop $3 ; dw
-  Pop $2 ; dy
-  Pop $1 ; dx
-  Pop $0 ; ctrlId
-  GetDlgItem $5 $HWNDPARENT $0
-  ${If} $5 P= 0
-    Goto dayweave_adj_done
-  ${EndIf}
-  System::Call '*(i 0, i 0, i 0, i 0) p .r6'
-  System::Call 'user32::GetWindowRect(p r5, p r6)'
-  System::Call 'user32::MapWindowPoints(p 0, p $HWNDPARENT, p r6, i 2)'
-  System::Call '*$6(i .r7, i .r8, i .r9, i .R0)'
-  System::Free $6
-  IntOp $R1 $9 - $7
-  IntOp $R2 $R0 - $8
-  IntOp $7 $7 + $1
-  IntOp $8 $8 + $2
-  IntOp $R1 $R1 + $3
-  IntOp $R2 $R2 + $4
-  ${If} $R1 < 1
-    StrCpy $R1 1
-  ${EndIf}
-  ${If} $R2 < 1
-    StrCpy $R2 1
-  ${EndIf}
-  System::Call 'user32::MoveWindow(p r5, i r7, i r8, i R1, i R2, i 1)'
-  dayweave_adj_done:
-  System::Store "L"
-FunctionEnd
-
-; Compact the overly tall default NSIS dialog proportionally across all DPI scales while
-; preserving generous breathing room for Reinstall, InstallOptions, InstFiles, Finish and Uninstall.
-Function ${UN}DayweaveCompactDialog
-  System::Store "S"
-  System::Call '*(i 0, i 0, i 0, i 0) p .r0'
-  System::Call 'user32::GetWindowRect(p $HWNDPARENT, p r0)'
-  System::Call '*$0(i .r1, i .r2, i .r3, i .r4)'
-  System::Call 'user32::GetClientRect(p $HWNDPARENT, p r0)'
-  System::Call '*$0(i, i, i .r5, i .r6)'
-  System::Free $0
-
-  ; Measure header (1034) and inner page host (1018) to derive DPI-safe deltas
-  GetDlgItem $7 $HWNDPARENT 1034
-  GetDlgItem $8 $HWNDPARENT 1018
-  ${If} $7 P= 0
-  ${OrIf} $8 P= 0
-    Goto dayweave_compact_done
-  ${EndIf}
-  System::Call '*(i 0, i 0, i 0, i 0) p .r0'
-  System::Call 'user32::GetClientRect(p r7, p r0)'
-  System::Call '*$0(i, i, i, i .r9)' ; headerH
-  System::Call 'user32::GetClientRect(p r8, p r0)'
-  System::Call '*$0(i, i, i, i .R0)' ; innerH
-  System::Free $0
-
-  ; Shrink width ~11%, header height ~14%, inner height ~20% (+ slightly tighter vertical margins)
-  IntOp $R1 $5 * 11
-  IntOp $R1 $R1 / 100     ; dxShrink (>0)
-  IntOp $R2 $9 * 14
-  IntOp $R2 $R2 / 100     ; dyHeader (>0)
-  IntOp $R3 $R0 * 20
-  IntOp $R3 $R3 / 100     ; dyInner (>0)
-  IntOp $R4 $R2 / 2       ; dyTopGap (>0)
-  IntOp $R5 $R2 + $R3
-  IntOp $R5 $R5 + $R4     ; dyTotal (>0)
-
-  ; Negative helper values
-  IntOp $R6 0 - $R1       ; -dxShrink
-  IntOp $R7 0 - $R2       ; -dyHeader
-  IntOp $R8 0 - $R3       ; -dyInner
-  IntOp $R9 0 - $R5       ; -dyTotal
-
-  ; Header bar (1034), header separator (1036), title (1037), subtitle (1038)
-  Push 1034
-  Push 0
-  Push 0
-  Push $R6
-  Push $R7
-  Call ${UN}DayweaveAdjustCtrl
-
-  Push 1036
-  Push 0
-  Push $R7
-  Push $R6
-  Push 0
-  Call ${UN}DayweaveAdjustCtrl
-
-  IntOp $7 0 - $R4
-  IntOp $8 $7 / 2
-  Push 1037
-  Push 0
-  Push $8
-  Push $R6
-  Push 0
-  Call ${UN}DayweaveAdjustCtrl
-
-  Push 1038
-  Push 0
-  Push $7
-  Push $R6
-  Push 0
-  Call ${UN}DayweaveAdjustCtrl
-
-  ; Inner page container (1018): shift top up by -(dyHeader + dyTopGap), shrink width & height
-  IntOp $7 $R7 - $R4
-  Push 1018
-  Push 0
-  Push $7
-  Push $R6
-  Push $R8
-  Call ${UN}DayweaveAdjustCtrl
-
-  ; Bottom separator (1035) and branding labels (1028, 1256).
-  Push 1035
-  Push 0
-  Push $R9
-  Push $R6
-  Push 0
-  Call ${UN}DayweaveAdjustCtrl
-
-  Push 1028
-  Push 0
-  Push $R9
-  Push $R6
-  Push 0
-  Call ${UN}DayweaveAdjustCtrl
-
-  Push 1256
-  Push 0
-  Push $R9
-  Push $R6
-  Push 0
-  Call ${UN}DayweaveAdjustCtrl
-
-  ; Bottom action buttons: Next (1), Cancel (2), Back (3)
-  Push 1
-  Push $R6
-  Push $R9
-  Push 0
-  Push 0
-  Call ${UN}DayweaveAdjustCtrl
-
-  Push 2
-  Push $R6
-  Push $R9
-  Push 0
-  Push 0
-  Call ${UN}DayweaveAdjustCtrl
-
-  Push 3
-  Push $R6
-  Push $R9
-  Push 0
-  Push 0
-  Call ${UN}DayweaveAdjustCtrl
-
-  ; Resize outer window and keep it centered at its original midpoint
-  IntOp $7 $3 - $1
-  IntOp $8 $4 - $2
-  IntOp $7 $7 - $R1
-  IntOp $8 $8 - $R5
-  IntOp $R6 $R1 / 2
-  IntOp $R7 $R5 / 2
-  IntOp $1 $1 + $R6
-  IntOp $2 $2 + $R7
-  System::Call 'user32::MoveWindow(p $HWNDPARENT, i r1, i r2, i r7, i r8, i 1)'
-
-  dayweave_compact_done:
-  System::Store "L"
-FunctionEnd
-
-; Fit built-in InstFiles inner dialog (#32770, Dialog 106) and its child controls
-; to the compacted 1018 container so nothing overflows right or covers bottom controls.
-Function ${UN}DayweaveFitInstFiles
-  System::Store "S"
-  FindWindow $0 "#32770" "" $HWNDPARENT
-  GetDlgItem $1 $HWNDPARENT 1018
-  ${If} $0 P= 0
-  ${OrIf} $1 P= 0
-    Goto dayweave_fit_done
-  ${EndIf}
-
-  System::Call '*(i 0, i 0, i 0, i 0) p .r2'
-  System::Call 'user32::GetWindowRect(p r1, p r2)'
-  System::Call 'user32::MapWindowPoints(p 0, p $HWNDPARENT, p r2, i 2)'
-  System::Call '*$2(i .r3, i .r4, i .r5, i .r6)'
-  IntOp $R0 $5 - $3 ; target inner width
-  IntOp $R1 $6 - $4 ; target inner height
-  System::Call 'user32::MoveWindow(p r0, i r3, i r4, i R0, i R1, i 1)'
-
-  ; Status text (1006): match inner width
-  GetDlgItem $7 $0 1006
-  ${If} $7 P<> 0
-    System::Call 'user32::GetWindowRect(p r7, p r2)'
-    System::Call 'user32::MapWindowPoints(p 0, p r0, p r2, i 2)'
-    System::Call '*$2(i .r3, i .r4, i .r5, i .r6)'
-    IntOp $R2 $R0 - $3
-    IntOp $R3 $6 - $4
-    ${If} $R2 < 1
-      StrCpy $R2 1
-    ${EndIf}
-    System::Call 'user32::MoveWindow(p r7, i r3, i r4, i R2, i R3, i 1)'
-  ${EndIf}
-
-  ; Progress bar (1004): match inner width
-  GetDlgItem $7 $0 1004
-  ${If} $7 P<> 0
-    System::Call 'user32::GetWindowRect(p r7, p r2)'
-    System::Call 'user32::MapWindowPoints(p 0, p r0, p r2, i 2)'
-    System::Call '*$2(i .r3, i .r4, i .r5, i .r6)'
-    IntOp $R2 $R0 - $3
-    IntOp $R3 $6 - $4
-    ${If} $R2 < 1
-      StrCpy $R2 1
-    ${EndIf}
-    System::Call 'user32::MoveWindow(p r7, i r3, i r4, i R2, i R3, i 1)'
-  ${EndIf}
-
-  ; Details list view (1016): match inner width and remaining height
-  GetDlgItem $7 $0 1016
-  ${If} $7 P<> 0
-    System::Call 'user32::GetWindowRect(p r7, p r2)'
-    System::Call 'user32::MapWindowPoints(p 0, p r0, p r2, i 2)'
-    System::Call '*$2(i .r3, i .r4, i .r5, i .r6)'
-    IntOp $R2 $R0 - $3
-    IntOp $R3 $R1 - $4
-    ${If} $R2 < 1
-      StrCpy $R2 1
-    ${EndIf}
-    ${If} $R3 < 1
-      StrCpy $R3 1
-    ${EndIf}
-    System::Call 'user32::MoveWindow(p r7, i r3, i r4, i R2, i R3, i 1)'
-    IntOp $R4 $R2 - 24
-    ${If} $R4 > 60
-      SendMessage $7 0x101E 0 $R4
-    ${EndIf}
-  ${EndIf}
-
-  System::Free $2
-  System::Call 'user32::InvalidateRect(p $HWNDPARENT, p 0, i 1)'
-  dayweave_fit_done:
-  System::Store "L"
-FunctionEnd
-!macroend
-
-!insertmacro DAYWEAVE_DEFINE_COMPACT_FUNCS ""
-!insertmacro DAYWEAVE_DEFINE_COMPACT_FUNCS "un."
-
-; Style the standard white top header and hide the redundant 32x32 header icon (control 1039).
-!macro DAYWEAVE_STYLE_HEADER UN
-  Push $0
-  GetDlgItem $0 $HWNDPARENT 1037
-  ${If} $0 P<> 0
-    CreateFont $DayweaveHeaderTitleFont "Microsoft YaHei UI" "9" "700"
-    SendMessage $0 ${WM_SETFONT} $DayweaveHeaderTitleFont 1
-    SetCtlColors $0 0x0F172A 0xFFFFFF
-  ${EndIf}
-  GetDlgItem $0 $HWNDPARENT 1038
-  ${If} $0 P<> 0
-    SetCtlColors $0 0x475569 0xFFFFFF
-  ${EndIf}
-  GetDlgItem $0 $HWNDPARENT 1039
-  ${If} $0 P<> 0
-    ShowWindow $0 ${SW_HIDE}
-  ${EndIf}
-  Pop $0
-  Call ${UN}DayweaveCompactDialog
-!macroend
-
-Function DayweaveOnGuiInit
-  Call DayweaveRestoreLegacyInstallLocation
-  !insertmacro DAYWEAVE_STYLE_HEADER ""
-FunctionEnd
-
-Function un.DayweaveOnGuiInit
-  !insertmacro DAYWEAVE_STYLE_HEADER "un."
-FunctionEnd
 
 Function DayweaveOnAbort
   ${If} $DayweaveInstallFinished != 1

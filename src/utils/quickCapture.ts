@@ -1305,6 +1305,8 @@ export function getQuickCaptureAutocomplete(
 ): QuickAutocompleteMatch | null {
   const safeCaret = Math.max(0, Math.min(caret, text.length));
   const before = text.slice(0, safeCaret);
+  // A caret inside a task tag must not create or replace only the prefix of its name.
+  if (mode === "task" && safeCaret < text.length && !/\s/.test(text[safeCaret])) return null;
 
   let triggerStart = -1;
   let triggerHash = "#";

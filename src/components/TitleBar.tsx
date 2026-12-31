@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Logo } from "../logo";
+import { SyncIndicator } from "./CloudSync";
 import { isDesktopRuntime } from "../tauri";
 import type { AppModule, CalendarView } from "../types/dayweave";
 import { isMacOS } from "../utils/platform";
@@ -15,6 +16,7 @@ interface TitleBarProps {
   quickCapture: ReactNode;
   onSwitchCalendarView: (view: CalendarView) => void;
   onError: (message: string) => void;
+  onOpenSyncSettings?: () => void;
   pomodoroWidget?: ReactNode;
 }
 
@@ -27,6 +29,7 @@ export function TitleBar({
   quickCapture,
   onSwitchCalendarView,
   onError,
+  onOpenSyncSettings,
   pomodoroWidget,
 }: TitleBarProps) {
   const mac = isMacOS();
@@ -128,6 +131,7 @@ export function TitleBar({
 
       {/* Right: Mini Pomodoro + [日 | 周 | 月] Switcher + Windows Caption Controls */}
       <div className="dw-titlebar-right">
+        <SyncIndicator onOpenSettings={onOpenSyncSettings} />
         {pomodoroWidget}
         {activeModule === "workbench" && (
           <div className="dw-view-switch" role="group" aria-label="日历视图切换">

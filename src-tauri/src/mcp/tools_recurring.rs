@@ -702,12 +702,12 @@ pub fn tool_schemas() -> Vec<Value> {
     vec![
         json!({
             "name": "create_recurring_rule",
-            "description": "新建重复事项规则（支持每天、法定工作日、每周、每月、每年及自定义间隔与子任务模板）。",
+            "description": "新建重复事项规则（支持每天、法定工作日、每周、每周最后一个法定工作日、每月、每年及自定义间隔与子任务模板）。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "title": { "type": "string", "minLength": 1, "maxLength": 200, "description": "重复事项标题（必填）" },
-                    "frequency": { "type": "string", "enum": ["daily", "weekdays", "weekly", "monthly", "yearly"], "description": "重复频率：daily=每天，weekdays=法定工作日，weekly=每周，monthly=每月，yearly=每年" },
+                    "frequency": { "type": "string", "enum": ["daily", "weekdays", "weekly", "weekly_last_workday", "monthly", "yearly"], "description": "重复频率：daily=每天，weekdays=法定工作日，weekly=每周指定星期，weekly_last_workday=每周最后一个法定工作日（支持 interval 如每 2 周），monthly=每月，yearly=每年" },
                     "interval": { "type": "integer", "minimum": 1, "maximum": 99, "default": 1, "description": "重复间隔（例如每 2 周填 2；weekdays 仅支持 1）" },
                     "weekdays": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 7 }, "description": "每周重复的星期几（1=周一 … 7=周日；frequency=weekly 时省略则默认取 startsOn 所在星期）" },
                     "monthDay": { "type": "integer", "minimum": 1, "maximum": 31, "description": "每月几号（frequency=monthly 时省略则默认取 startsOn 的日期号）" },
@@ -742,7 +742,7 @@ pub fn tool_schemas() -> Vec<Value> {
                     "note": { "type": "string" },
                     "tag": { "type": ["string", "null"], "description": "标签名称或 tagId；传空字符串或 null 清空标签" },
                     "priority": { "type": "string", "enum": ["", "P1", "P2"] },
-                    "frequency": { "type": "string", "enum": ["daily", "weekdays", "weekly", "monthly", "yearly"] },
+                    "frequency": { "type": "string", "enum": ["daily", "weekdays", "weekly", "weekly_last_workday", "monthly", "yearly"] },
                     "interval": { "type": "integer", "minimum": 1, "maximum": 99 },
                     "weekdays": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 7 } },
                     "monthDay": { "type": ["integer", "null"], "minimum": 1, "maximum": 31 },

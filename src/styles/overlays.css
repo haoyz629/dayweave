@@ -780,6 +780,9 @@
 }
 
 .dw-dur-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: 26px;
   padding: 0 8px;
   border-radius: var(--w-radius-sm);
@@ -788,6 +791,8 @@
   color: var(--w-text);
   font-size: 12px;
   font-family: var(--w-font-mono);
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
 }
 .dw-dur-quick-btn:hover {

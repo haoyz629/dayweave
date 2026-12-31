@@ -1280,6 +1280,22 @@ export async function restoreRecurringRule(ruleId: string): Promise<RecurringRul
   return restored;
 }
 
+export async function deleteRecurringRule(ruleId: string): Promise<void> {
+  if (isDesktopRuntime()) return invokeDesktop<void>("delete_recurring_rule", { ruleId });
+  const s = readDevStore();
+  const inActive = s.recurringRules.some((r) => r.id === ruleId);
+  const inArchived = (s.archivedRecurringRules ?? []).some((r) => r.id === ruleId);
+  if (!inActive && !inArchived) throw new Error("找不到指定重复规则");
+  s.recurringRules = s.recurringRules.filter((r) => r.id !== ruleId);
+  s.archivedRecurringRules = (s.archivedRecurringRules ?? []).filter((r) => r.id !== ruleId);
+  for (const [key, rec] of Object.entries(s.occurrenceRecords)) {
+    if (rec.occurrence.ruleId === ruleId) {
+      delete s.occurrenceRecords[key];
+    }
+  }
+  writeDevStore(s);
+}
+
 export async function listRecurringOccurrencesRange(fromDate: string, toDate: string): Promise<RecurringOccurrence[]> {
   if (isDesktopRuntime()) return invokeDesktop<RecurringOccurrence[]>("list_recurring_occurrences_range", { fromDate, toDate });
   const s = readDevStore();
@@ -2127,7 +2143,7 @@ export async function endFloatingResize(): Promise<void> {
 
 export async function onWorkspaceUpdated(handler: (restored: boolean) => void): Promise<() => void> {
   if (isDesktopRuntime()) {
-    return listen<"restored" | null>("workspace-updated", (event) => handler(event.payload === "restored"));
+    return listen<"restored" | "synced" | null>("workspace-updated", (event) => handler(event.payload === "restored"));
   }
   const onStorage = (e: StorageEvent) => {
     if (e.key === DEV_STORE_KEY) handler(false);

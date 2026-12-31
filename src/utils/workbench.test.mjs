@@ -33,6 +33,7 @@ import { formatTrashRetentionCountdown } from "./trashRetention.ts";
 import { getMaxVisibleSubtasks, selectSubtaskWindow } from "./timelineSubtasks.ts";
 import { formatUpcomingWhen, selectUpcomingTasks } from "./floatingUpcoming.ts";
 import { buildFloatingOccurrenceRanges, mergeFloatingOccurrences } from "./floatingOccurrenceRanges.ts";
+import { fmtDuration } from "./dateUtils.ts";
 import {
   nextFloatingTheme,
   normalizeFloatingTheme,
@@ -911,4 +912,19 @@ test("parseQuickCapture resolves weekdays (周几/本周/下周/星期/礼拜) a
   assert.equal(replaceQuickDatePrefix("评审 下周五 14:30", "明天"), "明天 评审 14:30");
   assert.equal(toggleQuickDatePrefix("评审 下周一 10:00", "下周一"), "评审 10:00");
   assert.equal(extractDateFromText("写周报 下周五 #工作", monOpts).cleaned, "写周报 #工作");
+});
+
+test("fmtDuration formats compact single-line labels accurately without rounding errors", () => {
+  assert.equal(fmtDuration(0), "0m");
+  assert.equal(fmtDuration(15), "15m");
+  assert.equal(fmtDuration(30), "30m");
+  assert.equal(fmtDuration(45), "45m");
+  assert.equal(fmtDuration(60), "1h");
+  assert.equal(fmtDuration(75), "1h15m");
+  assert.equal(fmtDuration(90), "1.5h");
+  assert.equal(fmtDuration(105), "1h45m");
+  assert.equal(fmtDuration(120), "2h");
+  assert.equal(fmtDuration(150), "2.5h");
+  assert.equal(fmtDuration(180), "3h");
+  assert.equal(fmtDuration(1440), "24h");
 });

@@ -1,5 +1,6 @@
 import { type MutableRefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { SyncIndicator } from "./CloudSync";
 import { EVENT_COLOR_CSS, resolveTaskColor, resolveTaskDotCss, resolveTimedDuration } from "../types/dayweave";
 import type { AppSettings, Priority, RecurringOccurrence, Subtask, SubtaskSchedule, Tag, Task } from "../types/dayweave";
 import { getTagFullPath, getTopLevelTags } from "../utils/tags";
@@ -1835,6 +1836,7 @@ export function DayTimeline({
                             onClick={(e) => e.stopPropagation()}
                             onChange={() => onToggleTaskDone(ev)}
                           />
+                          <SyncIndicator item={ev.id} />
                           <div className={`dw-event-title${ev.done ? " is-done" : ""}`}>{ev.title}</div>
                           {ev.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}
                           {ev.priority === "P2" && <span className="dw-prio-badge is-p2">P2</span>}
@@ -2346,6 +2348,7 @@ export function DayTimeline({
                           />
                           <div className={`dw-event-title${occ.done ? " is-done" : ""}`}>
                             <RecurringIcon />
+                            <SyncIndicator item={occ.id} rule={occ.ruleId} />
                             <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{occ.title}</span>
                           </div>
                           {occ.priority === "P1" && <span className="dw-prio-badge is-p1">P1</span>}

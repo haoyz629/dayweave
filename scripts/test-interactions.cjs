@@ -236,6 +236,27 @@ function fixture(mode) {
         state.floating.visible = args.visible;
         return structuredClone(state.floating);
       case 'get_workspace_snapshot': return structuredClone(state.snap);
+      case 'sync_status': return structuredClone(state.cloud || {auto:false,conflicts:[],pending:0});
+      case 'sync_preview': {
+        const isNew = Boolean(state.cloudNewSpace);
+        const isEmptyLocal = Boolean(state.cloudEmptyLocal);
+        if (args.probe) return {newSpace: isNew};
+        if (isEmptyLocal) {
+          return {token:'preview-empty-local',newSpace:false,local:1,remote:124,same:4,different:0,conflicts:0,deleted:1,cloudDeleted:0,emptyLocal:true,
+            details:[{type:'tags',title:'重要跟进',state:'移除'}],devices:[{name:'办公室电脑',at:'2026-10-01T09:12:00+08:00'}]};
+        }
+        return isNew
+          ? {token:'preview-new',newSpace:true,local:12,remote:0,same:0,different:0,conflicts:0,deleted:0,cloudDeleted:0,emptyLocal:false,
+              recoveryKey:'dwk_mockRecoveryKeyForAuditOnly1234567890',details:[],devices:[]}
+          : {token:'preview-only',newSpace:false,local:5,remote:10,same:100,different:1,conflicts:1,deleted:0,cloudDeleted:0,emptyLocal:false,
+              details:[{type:'tasks',title:'产品评审会议',state:'待确认'}],devices:[{name:'办公室电脑',at:'2026-10-01T09:12:00+08:00'}]};
+      }
+      case 'sync_choose_base': return {id:'base-1',fileName:'shared-base.dayweave-backup'};
+      case 'sync_choose_safe': return {token:'safe-1',fileName:'同步前-20261001-090000.dw-safe'};
+      case 'sync_save_recovery_key': return '今序恢复密钥-20261001-090000.txt';
+      case 'sync_open_safe': return {token:'restore-safe-1',fileName:'同步前-20261001-090000.dw-safe',exportedAt:'2026-10-01T09:00:00+08:00',tasks:3,notes:1,noteGroups:1,trash:0,drafts:0,recurringRules:0};
+      case 'sync_refresh_access': state.cloud = {...state.cloud, error:undefined, pending:0}; return null;
+      case 'sync_resolve': state.cloud.conflicts=[];return null;
       case 'update_note': {
         const note = state.snap.notes.find(n => n.id === args.noteId);
         const saved = { ...note, ...args.input, updatedAt: new Date(Date.parse(note.updatedAt) + 1000).toISOString() };
@@ -539,7 +560,7 @@ function fixture(mode) {
         state.snap[key] = [];
         return count;
       }
-      case 'create_recurring_rule': { const saved = {...args.input,id:'rule-a',createdAt:day,updatedAt:day}; state.snap.recurringRules.push(saved); return saved; }
+      case 'create_recurring_rule': { const id = state.snap.recurringRules.length || state.snap.archivedRecurringRules.length ? 'rule-' + calls.length : 'rule-a'; const saved = {...args.input,id,createdAt:day,updatedAt:day}; state.snap.recurringRules.push(saved); return saved; }
       case 'update_recurring_rule': { const saved = {...state.snap.recurringRules[0],...args.input}; state.snap.recurringRules[0]=saved; return saved; }
       case 'archive_recurring_rule': {
         const rule = state.snap.recurringRules.find(r=>r.id===args.ruleId);
@@ -554,6 +575,14 @@ function fixture(mode) {
         state.snap.archivedRecurringRules = state.snap.archivedRecurringRules.filter(r=>r.id!==args.ruleId);
         state.snap.recurringRules = [restored, ...state.snap.recurringRules.filter(r=>r.id!==args.ruleId)];
         return restored;
+      }
+      case 'delete_recurring_rule': {
+        const exists = state.snap.recurringRules.some(r=>r.id===args.ruleId) || state.snap.archivedRecurringRules.some(r=>r.id===args.ruleId);
+        if (!exists) throw Error('找不到指定重复规则');
+        state.snap.recurringRules = state.snap.recurringRules.filter(r=>r.id!==args.ruleId);
+        state.snap.archivedRecurringRules = state.snap.archivedRecurringRules.filter(r=>r.id!==args.ruleId);
+        state.occurrences = state.occurrences.filter(o=>o.ruleId!==args.ruleId);
+        return null;
       }
       default: return null;
     }
@@ -980,6 +1009,154 @@ async function run() {
       await click('button[aria-label="设置"]');
       await click('.dw-settings-nav-item[data-settings-section="data"]');
       await wait('document.querySelector(\'.dw-settings-dot-btn[data-settings-dot="data"].is-active\')');
+      const cloud = '.dw-sync-dialog[open]';
+      const shot = async name => {
+        if (process.env.DAYWEAVE_SYNC_SCREENSHOTS === '1') {
+          const {data}=await rpc('Page.captureScreenshot',{format:'png'});
+          fs.writeFileSync(path.join(dir, 'sync-'+name+'.png'),Buffer.from(data,'base64'));
+        }
+      };
+      // Toggle dual-lock explainer before opening wizard
+      await pointerByText('.dw-sync-card button','密码与网盘账号有什么区别？');
+      await wait('document.querySelector(".dw-sync-explainer")');
+      await pointerByText('.dw-sync-card button','收起原理说明');
+      await wait('!document.querySelector(".dw-sync-explainer")');
+
+      const fillStep1 = (sel, provider) => js((sel, provider) => {
+        const set = (id, val) => {
+          const input = document.querySelector(`${sel} ${id}`);
+          if (!input) return;
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input, val);
+          input.dispatchEvent(new Event('input',{bubbles:true}));
+        };
+        if (provider === 'WebDAV') {
+          set('#dw-sync-endpoint', 'https://dav.example.com/dav/');
+          set('#dw-sync-user', 'alex@example.com');
+          set('#dw-sync-secret', 'app-pass-fixture');
+        } else if (provider === 'Gitee') {
+          set('#dw-sync-repo', 'owner/vault');
+          set('#dw-sync-branch', 'main');
+          set('#dw-sync-secret', 'token-fixture');
+        }
+      }, sel, provider);
+
+      for (const name of ['WebDAV','S3','GitHub','Gitee']) {
+        await pointerByText('.dw-sync-provider-name',name);
+        await wait(`document.querySelector('${cloud}')?.textContent.includes('连接 ${name}')`);
+        assert.ok(await js(sel=>{const d=document.querySelector(sel);const r=d.getBoundingClientRect();return r.top>=0 && r.bottom<=innerHeight && d.scrollWidth<=d.clientWidth+1;},cloud));
+        if (name === 'WebDAV') {
+          await shot('setup');
+          const surface = theme=>js(async (theme,sel)=>{
+            document.documentElement.dataset.theme=theme;
+            await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+            return getComputedStyle(document.querySelector(sel)).backgroundColor;
+          },theme,cloud);
+          const light=await surface('light');
+          assert.notEqual(await surface('dark'),light);
+          await shot('setup-dark');
+          await surface('light');
+          // Test Step 1 -> Step 2 (New Space branch) -> Step 3 (Recovery Key + Copy)
+          await js(() => { audit.cloudNewSpace = true; });
+          await fillStep1(cloud, 'WebDAV');
+          await pointerByText(cloud+' button','下一步：检查连接');
+          await wait(`document.querySelector('${cloud} #dw-sync-pass-confirm')`);
+          await js(sel => {
+            const set = (id, val) => {
+              const input = document.querySelector(`${sel} ${id}`);
+              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input, val);
+              input.dispatchEvent(new Event('input',{bubbles:true}));
+            };
+            set('#dw-sync-pass', 'Dayweave2026!Safe');
+            set('#dw-sync-pass-confirm', 'Mismatch123');
+          }, cloud);
+          await pointerByText(cloud+' button','下一步：生成恢复密钥');
+          await wait(`document.querySelector('${cloud} .dw-sync-field-err')?.textContent.includes('不一致')`);
+          await js(sel => {
+            const input = document.querySelector(`${sel} #dw-sync-pass-confirm`);
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input, 'Dayweave2026!Safe');
+            input.dispatchEvent(new Event('input',{bubbles:true}));
+          }, cloud);
+          await pointerByText(cloud+' button','下一步：生成恢复密钥');
+          await wait(`document.querySelector('${cloud} .dw-sync-key')?.textContent.includes('dwk_mockRecoveryKey')`);
+          assert.equal(await js(sel => document.querySelector(`${sel} [type=submit]`).disabled, cloud), true);
+          await pointerByText(cloud+' button','一键复制恢复密钥');
+          await wait(`document.querySelector('${cloud}')?.textContent.includes('已复制到剪贴板')`);
+          await pointerByText(cloud+' button','保存为 .txt 文件');
+          await wait(`document.querySelector('${cloud}')?.textContent.includes('已保存文件')`);
+          await js(() => { audit.cloudNewSpace = false; });
+        }
+        if (name === 'Gitee') {
+          await fillStep1(cloud, 'Gitee');
+          await pointerByText(cloud+' button','下一步：检查连接');
+          await wait(`document.querySelector('${cloud} #dw-sync-pass') && !document.querySelector('${cloud} #dw-sync-pass-confirm')`);
+          await js(sel => {
+            const input = document.querySelector(`${sel} #dw-sync-pass`);
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input, 'sample-fixture-pass');
+            input.dispatchEvent(new Event('input',{bubbles:true}));
+          }, cloud);
+          await pointerByText(cloud+' button','预览同步');
+          await wait(`document.querySelector('${cloud} .dw-sync-counts')?.textContent.includes('100')`);
+          await pointerByText(cloud+' summary','查看合并明细（1）');
+          await wait(`document.querySelector('${cloud} details[open]')?.textContent.includes('产品评审会议')`);
+          await pointerByText(cloud+' .dw-sync-option-title','以本机为准');
+          await wait(`document.querySelector('${cloud} [type=submit]').disabled`);
+          await shot('preview');
+          // Also verify brand-new device (emptyLocal: true) Step 3 experience
+          await pointerByText(cloud+' button','上一步');
+          await js(() => { audit.cloudEmptyLocal = true; });
+          await pointerByText(cloud+' button','预览同步');
+          await wait(`document.querySelector('${cloud}')?.textContent.includes('检测到这是一台全新设备')`);
+          assert.equal(await js(sel => document.querySelector(`${sel} [role=alert]`), cloud), null);
+          assert.equal(await js(sel => document.querySelector(`${sel} [type=submit]`).disabled, cloud), false);
+          await pointerByText(cloud+' .dw-sync-option-title','以本机为准');
+          await wait(`document.querySelector('${cloud} [role=alert]')?.textContent.includes('清空云端')`);
+          assert.equal(await js(sel => document.querySelector(`${sel} [type=submit]`).disabled, cloud), true);
+          await js(() => { audit.cloudEmptyLocal = false; });
+        }
+        await press('Escape');
+        await wait('!document.querySelector("dialog[open]")');
+      }
+      assert.equal(await writes('sync_confirm'),0);
+      // Test file-first safe snapshot unlock dialog (without restoring)
+      await pointerByText(`${section} button`,'选择加密快照');
+      await wait(`document.querySelector('${cloud}')?.textContent.includes('同步前-20261001-090000.dw-safe')`);
+      await press('Escape');
+      await wait('!document.querySelector("dialog[open]")');
+
+      // Test dedicated Refresh Access modal when error + pending
+      await js(()=>{
+        audit.cloud={auto:true,pending:2,error:'访问令牌已过期',config:{provider:'github',deviceName:'办公室电脑',prefix:'Dayweave',repo:'owner/vault',branch:'main'},conflicts:[]};
+        audit.emit('sync-updated',null);
+      });
+      await wait('document.querySelector(".dw-titlebar .dw-sync-status-pill.is-error")');
+      await pointerByText('.dw-sync-card button','更新授权（保留待传 2 项）');
+      await wait(`document.querySelector('${cloud}')?.textContent.includes('更新 GitHub 授权与设备名')`);
+      await press('Escape');
+      await wait('!document.querySelector("dialog[open]")');
+
+      await js(()=>{
+        const row=start=>({title:'产品评审会议',schedule:{mode:'timeline',date:'2026-10-01',start_min:start,duration:60}});
+        audit.cloud={auto:true,pending:0,config:{provider:'webdav',deviceName:'办公室电脑',prefix:'Dayweave',endpoint:'https://dav.example.com'},
+          conflicts:[{key:'tasks:audit-task',fields:['schedule'],base:row(600),versions:[
+            {id:'one',name:'办公室电脑',at:'2026-10-01T09:12:00+08:00',value:row(660)},
+            {id:'two',name:'家里电脑',at:'2026-10-01T09:25:00+08:00',value:row(840)}]}]};
+        audit.emit('sync-updated',null);
+      });
+      await wait('document.querySelector(".dw-sync-toast")');
+      await pointerByText('.dw-sync-toast button','查看详情');
+      await wait(`document.querySelector('${cloud}')?.textContent.includes('14:00')`);
+      assert.ok(await evaluate(`document.querySelector('${cloud}').textContent.includes('两个新时间都不会单独提醒')`));
+      await pointerByText(cloud+' button','稍后处理');
+      await wait('!document.querySelector("dialog[open]")');
+      assert.equal(await writes('sync_resolve'),0);
+      await click('.dw-titlebar .dw-sync-flag');
+      await wait(`document.querySelectorAll('${cloud} input[type=radio]').length===2`);
+      await click('.dw-sync-choice:nth-of-type(2) input');
+      await shot('conflict');
+      await pointerByText(cloud+' button','确认并继续');
+      await wait('!document.querySelector(".dw-sync-flag,dialog[open]")');
+      assert.deepEqual(await evaluate('audit.calls.findLast(c=>c.cmd==="sync_resolve").args'),{key:'tasks:audit-task',choice:'two',versions:['one','two'],custom:null});
+      console.log('CLOUD_SYNC',JSON.stringify({providers:4,newSpaceWizard:true,previewReadOnly:true,overwriteGuard:true,refreshAccessModal:true,safeFileFirst:true,deferConflict:true,resolve:true}));
       const timer = status => js(status => {
         audit.pomodoro.status = status;
         audit.pomodoro.revision++;
@@ -1672,12 +1849,38 @@ async function run() {
       await byText('.dw-recurring-card button','编辑');
       await js(()=>{const input=document.querySelector('.dw-modal input');input.focus();input.select();});
       await type('edit retry');
+      await click('.dw-modal button[aria-label="重复频率"]');
+      await wait('[...document.querySelectorAll("[role=option]")].some(el=>el.textContent.trim()==="按周")');
+      await byText('[role="option"]','按周');
+      await wait('document.querySelector("[aria-label=\'按周重复方式\']")');
+      await byText('[aria-label="按周重复方式"] button','最后一个法定工作日');
+      await wait('document.querySelector(".dw-recurring-summary-chip")?.textContent.trim() === "每周最后一个法定工作日"');
+      await byText('.dw-recurring-preset-row button','每两周');
+      await wait('document.querySelector(".dw-recurring-summary-chip")?.textContent.trim() === "每两周最后一个法定工作日"');
+      assert.equal(await evaluate('document.querySelectorAll(".dw-weekday-picks").length'),0);
       await fault('update_recurring_rule',true);
       await click('.dw-modal button[type=submit]');
       await wait('document.querySelector(".dw-toast.is-error")?.innerText.includes("更新重复规则失败")');
       assert.equal(await evaluate('document.querySelector(".dw-modal input").value'),'edit retry');
       await fault('update_recurring_rule',false);
       await click('.dw-modal button[type=submit]');
+      await wait('!document.querySelector(".dw-modal")');
+      await wait('document.querySelector(".dw-recurring-card")?.innerText.includes("每两周最后一个法定工作日")');
+      const lastUpdateCall = await evaluate('[...window.audit.calls].reverse().find(c=>c.cmd==="update_recurring_rule")?.args?.input');
+      assert.equal(lastUpdateCall.frequency,'weekly_last_workday');
+      assert.equal(lastUpdateCall.interval,2);
+      assert.deepEqual(lastUpdateCall.weekdays,[]);
+      await byText('.dw-recurring-card button','编辑');
+      await wait('document.querySelector("[aria-label=\'按周重复方式\'] button[aria-checked=\'true\']")?.textContent.trim() === "最后一个法定工作日"');
+      assert.equal(await evaluate('document.querySelector(".dw-modal button[aria-label=\'重复频率\']")?.textContent.trim()'),'按周');
+      const durBtns = await evaluate('[...document.querySelectorAll(".dw-recurring-dur-grid .dw-dur-quick-btn")].map(b=>({text:b.textContent.trim(),h:Math.round(b.getBoundingClientRect().height),sw:b.scrollWidth,cw:b.clientWidth,sh:b.scrollHeight,ch:b.clientHeight}))');
+      assert.deepEqual(durBtns.map(b=>b.text),['15m','30m','45m','1h','1.5h','2h']);
+      for (const b of durBtns) {
+        assert.ok(b.h <= 27 && b.sh <= b.ch + 1 && b.sw <= b.cw + 1, `Quick duration button overflow/wrap: ${JSON.stringify(b)}`);
+      }
+      await byText('.dw-recurring-dur-grid .dw-dur-quick-btn','1.5h');
+      await wait('document.querySelector(".dw-recurring-dur-grid .dw-dur-quick-btn.is-accent")?.textContent.trim() === "1.5h"');
+      await click('.dw-modal button[aria-label="关闭弹窗"]');
       await wait('!document.querySelector(".dw-modal")');
       await byText('.dw-recurring-card button','归档');
       await wait('!!document.querySelector("dialog.dw-modal[open]")');
@@ -1705,7 +1908,51 @@ async function run() {
       assert.equal(await writes('restore_recurring_rule'),1);
       await js(()=>[...document.querySelectorAll('.dw-tab-btn')].find(b=>b.textContent.includes('当前规则')).click());
       await wait('document.querySelectorAll(".dw-recurring-card").length === 1');
-      log('RECURRING_FORM',{createRetry:true,updateRetry:true,duplicateWrites:0,archiveConfirm:true,archiveCommand:true,archivedTab:true,restoreConfirm:true,restoreCommand:true});
+      // Direct deletion from 当前规则 (cancel, fault retry, success)
+      await byText('.dw-recurring-card button','删除');
+      await wait('!!document.querySelector("dialog.dw-modal[open]")');
+      assert.equal(await evaluate('document.activeElement?.textContent?.trim()'),'取消');
+      await byText('dialog.dw-modal[open] button','取消');
+      await wait('!document.querySelector("dialog.dw-modal")');
+      assert.equal(await writes('delete_recurring_rule'),0);
+      await byText('.dw-recurring-card button','删除');
+      await wait('!!document.querySelector("dialog.dw-modal[open]")');
+      await fault('delete_recurring_rule',true);
+      await byText('dialog.dw-modal[open] button','确认删除');
+      await wait('document.querySelector("dialog.dw-modal[open] [role=alert]")?.textContent.includes("删除未完成")');
+      await fault('delete_recurring_rule',false);
+      await byText('dialog.dw-modal[open] button','确认删除');
+      await wait('!document.querySelector("dialog.dw-modal") && document.querySelectorAll(".dw-recurring-card").length === 0');
+      assert.equal(await writes('delete_recurring_rule'),2);
+      // Create a rule, archive it, then permanently delete it in 已归档 (cancel, fault retry, success)
+      await byText('.dw-module-header button','+ 新建重复规则');
+      await wait('document.querySelector(".dw-modal input")');
+      await js(()=>{const input=document.querySelector('.dw-modal input');input.focus();});
+      await type('archive purge rule');
+      await click('.dw-modal button[type=submit]');
+      await wait('!document.querySelector(".dw-modal") && document.querySelectorAll(".dw-recurring-card").length === 1');
+      await byText('.dw-recurring-card button','归档');
+      await wait('!!document.querySelector("dialog.dw-modal[open]")');
+      await byText('dialog.dw-modal[open] button','确认归档');
+      await wait('!document.querySelector("dialog.dw-modal") && document.querySelectorAll(".dw-recurring-card").length === 0');
+      await js(()=>[...document.querySelectorAll('.dw-tab-btn')].find(b=>b.textContent.includes('已归档')).click());
+      await wait('document.querySelectorAll(".dw-recurring-card.is-archived").length === 1');
+      await byText('.dw-recurring-card button','彻底删除');
+      await wait('!!document.querySelector("dialog.dw-modal[open]")');
+      assert.equal(await evaluate('document.activeElement?.textContent?.trim()'),'取消');
+      await byText('dialog.dw-modal[open] button','取消');
+      await wait('!document.querySelector("dialog.dw-modal")');
+      assert.equal(await writes('delete_recurring_rule'),2);
+      await byText('.dw-recurring-card button','彻底删除');
+      await wait('!!document.querySelector("dialog.dw-modal[open]")');
+      await fault('delete_recurring_rule',true);
+      await byText('dialog.dw-modal[open] button','确认彻底删除');
+      await wait('document.querySelector("dialog.dw-modal[open] [role=alert]")?.textContent.includes("彻底删除未完成")');
+      await fault('delete_recurring_rule',false);
+      await byText('dialog.dw-modal[open] button','确认彻底删除');
+      await wait('!document.querySelector("dialog.dw-modal") && document.querySelectorAll(".dw-recurring-card.is-archived").length === 0');
+      assert.equal(await writes('delete_recurring_rule'),4);
+      log('RECURRING_FORM',{createRetry:true,updateRetry:true,quickDuration15hSingleLine:true,duplicateWrites:0,archiveConfirm:true,archiveCommand:true,archivedTab:true,restoreConfirm:true,restoreCommand:true,activeDeleteConfirm:true,archivedPurgeConfirm:true});
     }
     if(mode==='calendar') {
       await js(()=>{const g=document.querySelector('.dw-timeline-grid');g.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,clientY:g.getBoundingClientRect().top+980}));});
@@ -2353,23 +2600,51 @@ async function run() {
         await rpc('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});
         await rpc('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1});
       };
-      // Quick capture: missing tag prompts user and waits for explicit confirmation (create / keep-text / tag-only / sub-tag / cancel)
-      const beforeTagWrites = await writes('create_tag');
-      const beforeTaskWrites = await writes('create_task');
+      // The picker and the # shortcut must leave the task draft in place until explicit submission.
       await js(() => document.querySelector('.dw-quick-input').focus());
-      await type('明天 写方案 #新项目');
-      await wait('document.querySelector(".dw-qc-ac-item.is-create-tag")?.textContent?.includes("新建标签「新项目」")');
-      await wait('document.querySelector(".dw-quick-preview .dw-qc-chip.is-pending-tag")?.textContent?.includes("新项目")');
-      assert.equal(await writes('create_tag'), beforeTagWrites);
-      assert.equal(await writes('create_task'), beforeTaskWrites);
+      await type('核对收据');
+      await pointerOn('.dw-top-capture [aria-label="任务标签"]');
+      await wait('document.activeElement.matches(".dw-tag-select-search-input")');
+      await pointerOn('.dw-tag-child-add[aria-label*="workshop"]');
+      await wait('document.activeElement.value === "workshop/"');
+      await type('合规回执');
+      await pointerOn('.dw-tag-select-create-btn');
+      await wait('document.activeElement.matches(".dw-quick-input") && document.activeElement.value === "核对收据 #合规回执 "');
+      assert.equal(await evaluate('audit.snap.tags.find(t=>t.name==="合规回执").parentId'), 'shop');
+      await pointerOn('.dw-top-capture [aria-label="任务标签"]');
+      await wait('document.activeElement.matches(".dw-tag-select-search-input")');
+      await press('Escape');
+      await wait('!document.querySelector(".dw-tag-select-menu") && !!document.querySelector(".dw-top-capture .opened")');
+      await js(() => { const el=document.querySelector('.dw-quick-input'); el.focus(); el.select(); });
+      const beforeTaskWrites = await writes('create_task');
+      await type('核对 #报销单');
+      await fault('create_tag', true);
+      await press('ArrowRight');
       await press('Enter');
-      await wait('document.querySelector(".dw-top-capture .dw-qc-tag-confirm")');
-      assert.equal(await evaluate('document.querySelector(".dw-top-capture .dw-qc-tag-btn.is-primary")?.textContent?.trim()'), '新建并继续输入');
-      assert.equal(await count('.dw-top-capture .dw-qc-tag-btn.is-secondary'), 0);
+      await wait('document.querySelector(".dw-toast.is-error") && document.activeElement.matches(".dw-quick-input") && document.activeElement.value === "核对 #报销单"');
+      assert.equal(await evaluate('document.querySelector(".dw-qc-tag-swatch[aria-checked=true]")?.getAttribute("aria-label")'), '靛蓝');
+      await fault('create_tag', false);
+      const failedTagWrites = await writes('create_tag');
+      await defer('create_tag');
+      await press('Enter');
+      await wait('audit.pending.some(p=>p.cmd==="create_tag")');
+      await press('Enter');
+      assert.equal(await writes('create_tag'), failedTagWrites + 1);
+      await release('create_tag');
+      await wait('document.activeElement.matches(".dw-quick-input") && document.activeElement.value === "核对 #报销单 "');
+      assert.equal(await writes('create_task'), beforeTaskWrites);
+      assert.equal(await evaluate('audit.snap.tags.find(t=>t.name==="报销单").color'), 'indigo');
+      await js(() => document.querySelector('.dw-quick-input').select());
+      const beforeTagWrites = await writes('create_tag');
+      await type('明天 写方案 #新项目');
+      await wait('document.querySelector(".dw-qc-new-tag")?.getAttribute("aria-label") === "新建标签「新项目」"');
+      assert.equal(await count('.dw-top-capture .commit, .dw-top-capture .is-pending-tag'), 0);
+      assert.equal(await count('.dw-top-capture .dw-qc-tag-swatch'), 5);
+      assert.equal(await evaluate('document.activeElement.matches(".dw-quick-input")'), true);
       assert.equal(await writes('create_tag'), beforeTagWrites, 'must wait for user confirmation before creating tag');
       assert.equal(await writes('create_task'), beforeTaskWrites, 'must not create task before tag confirmation');
       await press('Escape');
-      await wait('!document.querySelector(".dw-top-capture .dw-qc-tag-confirm") && document.activeElement.matches(".dw-quick-input")');
+      await wait('!document.querySelector(".dw-top-capture .dw-qc-ac-pop") && document.activeElement.matches(".dw-quick-input")');
       assert.equal(await evaluate('document.querySelector(".dw-quick-input").value'), '明天 写方案 #新项目');
       assert.equal(await writes('create_tag'), beforeTagWrites);
       await press('Enter');
@@ -2388,7 +2663,7 @@ async function run() {
       await js(() => document.querySelector('.dw-quick-input').focus());
       await type('#直通父/直通子 核对账单');
       assert.equal(await count('.dw-top-capture .dw-qc-ac-pop'), 0);
-      await wait('document.querySelector(".dw-quick-preview .dw-qc-chip.is-pending-tag")?.textContent?.includes("直通子")');
+      await wait('document.querySelector(".dw-quick-preview .dw-fselect-trigger.is-pending-tag")?.textContent?.includes("直通子")');
       await press('Enter');
       await wait('document.activeElement.matches(".dw-top-capture .dw-qc-tag-btn.is-primary")');
       assert.equal(await evaluate('document.querySelector(".dw-top-capture .dw-qc-tag-btn.is-primary")?.textContent?.trim()'), '新建并创建任务');
@@ -2433,9 +2708,8 @@ async function run() {
       // Tag-only input creates the tag and keeps the input open for typing a title (both AC insert and submit with trailing space)
       await js(() => document.querySelector('.dw-quick-input').focus());
       await type('#仅建标签');
+      await wait('document.querySelector(".dw-top-capture .dw-qc-new-tag.is-active")');
       await press('Enter');
-      await wait('document.querySelector(".dw-top-capture .dw-qc-tag-btn.is-primary")?.textContent?.trim() === "新建并继续输入"');
-      await click('.dw-top-capture .dw-qc-tag-btn.is-primary');
       await wait(`audit.calls.filter(x=>x.cmd==="create_tag").length === ${beforeTagWrites + 3}`);
       await wait('!document.querySelector(".dw-top-capture .dw-qc-tag-confirm") && document.querySelector(".dw-quick-input").value === "#仅建标签 "');
       assert.equal(await writes('create_task'), beforeTaskWrites + 5, 'tag-only creation must not submit an empty task');
@@ -2465,17 +2739,13 @@ async function run() {
       });
       await press('Backspace');
       await wait('document.querySelector(".dw-quick-input").value === ""');
-      await type('接口联调 #workshop/联调子项');
-      await wait('document.querySelector(".dw-qc-ac-item.is-create-tag")');
-      await pointerOn('.dw-qc-ac-item.is-create-tag');
-      await wait('document.querySelector(".dw-top-capture .dw-qc-tag-confirm-inherit")?.textContent?.includes("沿用一级标签的颜色")');
-      assert.equal(await evaluate('document.querySelector(".dw-qc-tag-confirm-name").textContent'), '#workshop / 联调子项');
-      assert.equal(await count('.dw-top-capture .dw-qc-swatch-keys'), 0);
+      await type('接口联调 #workshop/');
+      assert.equal(await count('.dw-top-capture .rules'), 0);
+      await type('联调子项');
+      await wait('document.querySelector(".dw-top-capture .dw-qc-tag-confirm-inherit")?.textContent?.includes("沿用父标签颜色")');
+      assert.equal(await evaluate('document.querySelector(".dw-qc-tag-confirm-name").textContent'), 'workshop / 联调子项');
       assert.equal(await count('.dw-top-capture .dw-qc-tag-swatch'), 0, 'sub-tag must inherit parent color');
-      await wait('document.activeElement.matches(".dw-top-capture .dw-qc-tag-btn.is-primary")');
-      await press('ArrowRight');
-      assert.equal(await count('.dw-top-capture .dw-qc-tag-swatch'), 0);
-      await pointerOn('.dw-top-capture .dw-qc-tag-btn.is-primary');
+      await pointerOn('.dw-top-capture .dw-qc-new-tag');
       await wait('document.activeElement.matches(".dw-quick-input") && document.activeElement.value === "接口联调 #联调子项 "');
       assert.equal(await writes('create_task'), beforeTaskWrites + 5);
       await press('Enter');
@@ -2486,27 +2756,29 @@ async function run() {
       assert.equal(createdSubTagTask.title, '接口联调');
       assert.equal(createdSubTagTask.tagId, createdSubTag.id);
 
-      // ArrowDown / ArrowUp navigates through existing items onto the footer "+ 新建标签" option (#work -> workshop, workshop/联调子项, + 新建标签「work」)
+      // ArrowDown / ArrowUp navigates through existing items onto the footer "+ 新建标签" option (#work -> workshop, workshop/合规回执, workshop/联调子项, + 新建标签「work」)
       await wait('!document.querySelector(".dw-top-capture .composer.opened")');
       await js(() => document.querySelector('.dw-quick-input').focus());
       await type('#work');
-      await wait('document.querySelector(".dw-qc-tag-tip")?.textContent.includes("#父标签/子标签")');
-      await wait('document.querySelector(".dw-qc-ac-list .dw-qc-ac-item.is-active")?.textContent?.includes("workshop") && document.querySelector(".dw-qc-ac-create-foot .dw-qc-ac-item")?.textContent?.includes("新建标签「work」")');
+      await wait('document.querySelector(".dw-qc-ac-list .dw-qc-ac-item.is-active")?.textContent?.includes("workshop") && document.querySelector(".dw-qc-ac-create-foot .dw-qc-new-tag")?.getAttribute("aria-label")?.includes("新建标签「work」")');
+      await press('ArrowDown');
+      await wait('document.querySelector(".dw-qc-ac-list .dw-qc-ac-item.is-active")?.textContent?.includes("合规回执")');
       await press('ArrowDown');
       await wait('document.querySelector(".dw-qc-ac-list .dw-qc-ac-item.is-active")?.textContent?.includes("联调子项")');
       await press('ArrowDown');
-      await wait('document.querySelector(".dw-qc-ac-create-foot .dw-qc-ac-item.is-active")?.getAttribute("aria-selected") === "true"');
+      await wait('document.querySelector(".dw-qc-ac-create-foot .dw-qc-new-tag.is-active")');
       await press('ArrowUp');
       await wait('document.querySelector(".dw-qc-ac-list .dw-qc-ac-item.is-active")?.textContent?.includes("联调子项")');
+      await press('ArrowUp');
+      await wait('document.querySelector(".dw-qc-ac-list .dw-qc-ac-item.is-active")?.textContent?.includes("合规回执")');
       await press('ArrowUp');
       await wait('document.querySelector(".dw-qc-ac-list .dw-qc-ac-item.is-active")?.textContent?.includes("#workshop")');
       await press('ArrowUp');
-      await wait('document.querySelector(".dw-qc-ac-create-foot .dw-qc-ac-item.is-active")?.getAttribute("aria-selected") === "true"');
-      await press('Enter');
-      await wait('document.querySelector(".dw-top-capture .dw-qc-tag-confirm-name")?.textContent === "#work"');
-      assert.equal(await writes('create_tag'), beforeTagWrites + 5, 'selecting footer via keyboard must still wait for confirmation');
+      await wait('document.querySelector(".dw-qc-ac-create-foot .dw-qc-new-tag.is-active")');
+      await press('ArrowRight');
+      assert.equal(await writes('create_tag'), beforeTagWrites + 5, 'choosing a color alone must not create a tag');
       await press('Escape');
-      await wait('!document.querySelector(".dw-top-capture .dw-qc-tag-confirm") && document.activeElement.matches(".dw-quick-input")');
+      await wait('!document.querySelector(".dw-top-capture .dw-qc-ac-pop") && document.activeElement.matches(".dw-quick-input")');
       await press('Escape');
       await wait('!document.querySelector(".dw-top-capture .composer.opened")');
       await js(() => {
@@ -2515,18 +2787,15 @@ async function run() {
         el.select();
       });
       await type('拟定 #周报草稿');
-      await wait('document.querySelector(".dw-qc-ac-item.is-create-tag")');
-      await press('Enter');
-      await wait('document.activeElement.matches(".dw-top-capture .dw-qc-tag-btn.is-primary")');
-      const selectedColor = () => evaluate(`document.activeElement.matches('.dw-qc-tag-swatch[aria-checked=true]') && document.activeElement.getAttribute("aria-label")`);
+      await wait('document.querySelector(".dw-qc-new-tag.is-active")');
+      const selectedColor = () => evaluate(`document.querySelector('.dw-qc-tag-swatch[aria-checked=true]')?.getAttribute("aria-label")`);
       await press('ArrowLeft');
       assert.equal(await selectedColor(), '玫红');
       await press('ArrowRight');
       assert.equal(await selectedColor(), '蓝色');
       await press('ArrowRight');
       assert.equal(await selectedColor(), '靛蓝');
-      assert.equal(await count('.dw-qc-swatch-keys kbd'), 2);
-      assert.equal(await evaluate('document.querySelector(".dw-qc-tag-confirm-color-label").textContent'), '靛蓝');
+      assert.equal(await evaluate('document.activeElement.matches(".dw-quick-input")'), true);
       assert.ok(await js(() => {
         const dot = document.querySelector('.dw-qc-tag-confirm-name .dw-qc-ac-dot');
         const swatch = document.querySelector('.dw-qc-tag-swatch[aria-checked=true] > span');
@@ -2546,10 +2815,7 @@ async function run() {
       await wait('!document.querySelector(".dw-top-capture .composer.opened")');
       await js(() => document.querySelector('.dw-quick-input').focus());
       await type('整理需求 #新项目组/原型评审');
-      await wait('document.querySelector(".dw-qc-ac-item.is-create-tag")?.textContent.includes("同时新建两级标签")');
-      await press('Enter');
-      await wait('document.activeElement.matches(".dw-top-capture .dw-qc-tag-btn.is-primary")');
-      assert.equal(await evaluate('document.querySelector(".dw-qc-tag-confirm-msg").textContent'), '同时新建两级标签');
+      await wait('document.querySelector(".dw-qc-new-tag")?.textContent === "新建两级标签"');
       await press('ArrowLeft');
       await press('Escape');
       await wait('document.activeElement.matches(".dw-quick-input") && document.activeElement.value === "整理需求 #新项目组/原型评审"');
@@ -2577,12 +2843,9 @@ async function run() {
       const hashPairBeforeTasks = await writes('create_task');
       await js(() => document.querySelector('.dw-quick-input').focus());
       await type('对账 #账务一级#账务二级');
-      await wait('document.querySelector(".dw-qc-ac-item.is-create-tag")?.textContent?.includes("同时新建两级标签「账务一级 / 账务二级」")');
-      await wait('document.querySelector(".dw-quick-preview .dw-qc-chip.is-pending-tag")?.textContent?.includes("账务二级")');
-      await press('Enter');
-      await wait('document.querySelector(".dw-top-capture .dw-qc-tag-confirm-name")?.textContent === "#账务一级 / 账务二级"');
+      await wait('document.querySelector(".dw-qc-new-tag")?.getAttribute("aria-label") === "同时新建两级标签「账务一级 / 账务二级」"');
       await pointerOn('.dw-top-capture .dw-qc-tag-swatch[aria-label="琥珀"]');
-      await pointerOn('.dw-top-capture .dw-qc-tag-btn.is-primary');
+      await pointerOn('.dw-top-capture .dw-qc-new-tag');
       await wait(`audit.calls.filter(x=>x.cmd==="create_tag_pair").length === ${hashPairBeforePairs + 1} && document.activeElement.matches(".dw-quick-input") && document.activeElement.value === "对账 #账务二级 "`);
       await press('Enter');
       await wait(`audit.calls.filter(x=>x.cmd==="create_task").length === ${hashPairBeforeTasks + 1} && !document.querySelector(".dw-top-capture .composer.opened")`);
@@ -2595,7 +2858,7 @@ async function run() {
 
       await js(() => document.querySelector('.dw-quick-input').focus());
       await type('核票 #账务一级#账务子二');
-      await wait('document.querySelector(".dw-qc-ac-item.is-create-tag")?.textContent?.includes("新建二级标签「账务一级 / 账务子二」")');
+      await wait('document.querySelector(".dw-qc-new-tag")?.getAttribute("aria-label")?.includes("新建二级标签「账务一级 / 账务子二」")');
       await press('Escape');
       await wait('!document.querySelector(".dw-top-capture .dw-qc-ac-pop")');
       await press('Enter');
@@ -2667,7 +2930,9 @@ async function run() {
       await type('框选复盘 #');
       await wait('document.querySelector(".dw-inline-create .dw-qc-ac-pop")');
       assert.equal(await evaluate('[...document.querySelectorAll(".dw-inline-create .dw-qc-ac-item")].some(el=>el.textContent.includes("全天"))'), false, 'timeline autocomplete must omit #全天');
-      await type('框选父#框选子 中优');
+      await type('框选父#框选子');
+      await wait('document.querySelector(".dw-inline-create .dw-qc-new-tag.is-active")');
+      await type(' 中优');
       await press('Enter');
       await wait('document.querySelector(".dw-inline-create .dw-qc-tag-confirm-name")?.textContent === "#框选父 / 框选子" && document.activeElement?.matches(".dw-inline-create .dw-qc-tag-btn.is-primary")');
       await press('Enter');
@@ -2740,7 +3005,8 @@ async function run() {
       await click('.dw-quick-detail-btn');
       await wait('document.activeElement?.placeholder?.includes("标题")');
       await type('全天 发版检查 #新弹窗父#新弹窗子');
-      await wait('document.querySelector(".dw-modal .dw-qc-ac-item.is-create-tag")?.textContent?.includes("同时新建两级标签")');
+      await wait('document.querySelector(".dw-modal .dw-qc-new-tag")?.getAttribute("aria-label")?.includes("同时新建两级标签")');
+      assert.equal(await count('.dw-modal .dw-modal-quick-preview .is-pending-tag'), 0);
       await wait('document.querySelector(\'.dw-modal [aria-label="任务标签"].is-pending-tag\')?.textContent?.includes("待新建")');
       await press('Escape');
       await wait('!document.querySelector(".dw-modal .dw-qc-ac-pop") && !!document.querySelector(".dw-modal")');
@@ -2859,13 +3125,13 @@ async function run() {
       await press('Backspace');
       await press('Backspace');
       await type('胶囊新签');
-      await press('Enter');
-      await wait('document.querySelector(".dw-fl-cap-quick .dw-qc-tag-confirm")');
+      await wait('document.querySelector(".dw-fl-cap-quick .dw-qc-new-tag")');
+      await checkCapMenu();
       await wait(`audit.calls.filter(x=>x.cmd===${JSON.stringify(resize)}).at(-1)?.args.menu === true && ${lastHold} === true`);
       assert.equal(await writes('create_tag'), flTagBefore);
       assert.equal(await writes('create_task'), flTaskBefore);
       await press('Escape');
-      await wait(`!document.querySelector(".dw-fl-cap-quick .dw-qc-tag-confirm") && ${focused}`);
+      await wait(`!document.querySelector(".dw-fl-cap-quick .dw-qc-ac-pop") && ${focused}`);
       assert.equal(await evaluate(`document.querySelector(${JSON.stringify(capInput)}).value`), '胶囊任务 #胶囊新签');
       await press('Enter');
       await wait('document.querySelector(".dw-fl-cap-quick .dw-qc-tag-confirm") && document.activeElement.matches(".dw-qc-tag-btn.is-primary")');
@@ -2896,11 +3162,10 @@ async function run() {
       await wait('document.documentElement.dataset.theme==="dark" && document.querySelector(".dw-fl-quick-input")');
       await js(()=>document.querySelector('.dw-fl-quick-input').focus());
       await type('浮窗事项 #浮窗暗签');
-      await press('Enter');
-      await wait('document.querySelector(".dw-fl-quick-wrap .dw-qc-tag-confirm.is-top")');
+      await wait('document.querySelector(".dw-fl-quick-wrap .dw-qc-ac-pop.is-top")');
       const flConfirmGeom = await js(() => {
-        const box = document.querySelector('.dw-fl-quick-wrap .dw-qc-tag-confirm.is-top').getBoundingClientRect();
-        const btns = [...document.querySelectorAll('.dw-fl-quick-wrap .dw-qc-tag-btn')].map(b => {
+        const box = document.querySelector('.dw-fl-quick-wrap .dw-qc-ac-pop.is-top').getBoundingClientRect();
+        const btns = [...document.querySelectorAll('.dw-fl-quick-wrap .dw-qc-ac-create-foot button')].map(b => {
           const r = b.getBoundingClientRect();
           return { text: b.textContent.trim(), left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom), width: Math.round(r.width), height: Math.round(r.height) };
         });
@@ -2909,11 +3174,11 @@ async function run() {
       assert.ok(
         flConfirmGeom.box.left >= 0 && flConfirmGeom.box.right <= flConfirmGeom.innerWidth
           && flConfirmGeom.box.top >= 0 && flConfirmGeom.box.bottom <= flConfirmGeom.innerHeight
-          && flConfirmGeom.btns.length === 2
+          && flConfirmGeom.btns.length === 6
           && flConfirmGeom.btns.every(r => r.width > 20 && r.height > 18 && r.right <= flConfirmGeom.box.right + 1),
         `floating dark confirm bar must fit within viewport without clipping: ${JSON.stringify(flConfirmGeom)}`,
       );
-      await wait('document.activeElement.matches(".dw-fl-quick-wrap .dw-qc-tag-btn.is-primary")');
+      await wait('document.activeElement.matches(".dw-fl-quick-input")');
       await press('ArrowRight');
       await press('ArrowRight');
       assert.equal(await selectedColor(), '翠绿');
@@ -2959,14 +3224,13 @@ async function run() {
       // Floating quick capture: ArrowDown selects footer "+ 新建标签" when partial tag matches (#浮窗 -> #浮窗暗签, #浮窗直通 + 新建标签「浮窗」)
       await js(()=>document.querySelector('.dw-fl-quick-input').focus());
       await type('#浮窗');
-      await wait('document.querySelector(".dw-fl-quick-wrap .dw-qc-ac-list .dw-qc-ac-item.is-active")?.textContent?.includes("浮窗暗签") && document.querySelector(".dw-fl-quick-wrap .dw-qc-ac-create-foot .dw-qc-ac-item")?.textContent?.includes("新建标签「浮窗」")');
+      await wait('document.querySelector(".dw-fl-quick-wrap .dw-qc-ac-list .dw-qc-ac-item.is-active")?.textContent?.includes("浮窗暗签") && document.querySelector(".dw-fl-quick-wrap .dw-qc-ac-create-foot .dw-qc-new-tag")?.getAttribute("aria-label")?.includes("新建标签「浮窗」")');
       await press('ArrowDown');
       await press('ArrowDown');
-      await wait('document.querySelector(".dw-fl-quick-wrap .dw-qc-ac-create-foot .dw-qc-ac-item.is-active")?.getAttribute("aria-selected") === "true"');
-      await press('Enter');
-      await wait('document.querySelector(".dw-fl-quick-wrap .dw-qc-tag-confirm-name")?.textContent === "#浮窗"');
+      await wait('document.querySelector(".dw-fl-quick-wrap .dw-qc-ac-create-foot .dw-qc-new-tag.is-active")');
+      await wait('document.querySelector(".dw-fl-quick-wrap .dw-qc-tag-confirm-name")?.textContent === "浮窗"');
       await press('Escape');
-      await wait('!document.querySelector(".dw-fl-quick-wrap .dw-qc-tag-confirm") && document.activeElement.matches(".dw-fl-quick-input")');
+      await wait('!document.querySelector(".dw-fl-quick-wrap .dw-qc-ac-pop") && document.activeElement.matches(".dw-fl-quick-input")');
       await press('Escape');
       await wait('document.querySelector(".dw-fl-quick-input").value === ""');
       await rpc('Emulation.setDeviceMetricsOverride',{width:760,height:520,deviceScaleFactor:1,mobile:false});

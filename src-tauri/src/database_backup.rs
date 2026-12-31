@@ -36,6 +36,9 @@ const TABLES: &[(&str, &str)] = &[
     ("pomodoro_sessions", "id,date,phase,task_id,subtask_id,task_title_snapshot,planned_minutes,actual_seconds,started_at,ended_at,completed"),
 ];
 
+#[path = "sync/mod.rs"]
+pub(crate) mod sync;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 enum Cell {
@@ -378,6 +381,7 @@ impl Database {
         }
         insert_rows(&tx, backup, false)?;
         tx.execute_batch("DELETE FROM task_reminder_snoozes; DELETE FROM task_reminder_sent;")?;
+        sync::after_restore(&tx)?;
         tx.commit()?;
         Ok(recovery)
     }
@@ -433,6 +437,8 @@ pub(crate) fn cancel_workspace_restore(pending: State<'_, PendingBackup>, token:
 #[tauri::command]
 pub(crate) async fn restore_workspace_backup(app: AppHandle, token: Uuid) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let runtime = app.state::<sync::Runtime>();
+        let _guard = sync::acquire(&runtime)?;
         let directory = app.path().app_data_dir().map_err(|e| e.to_string())?.join("backups");
         let pending = app.state::<PendingBackup>();
         let recovery = app.state::<crate::pomodoro::PomodoroRuntime>().while_idle_for_restore(|| {
@@ -446,6 +452,8 @@ pub(crate) async fn restore_workspace_backup(app: AppHandle, token: Uuid) -> Res
             with_database(&app.state::<AppState>(), |db| db.restore_backup(&backup, &directory))
         })?;
         let _ = app.emit("workspace-updated", "restored");
+        drop(_guard);
+        let _ = app.emit_to("main", "sync-updated", ());
         Ok(recovery.to_string_lossy().into_owned())
     }).await.map_err(|error| error.to_string())?
 }
@@ -464,7 +472,7 @@ mod tests {
         }
     }
 
-    fn populate(db: &Database) {
+    pub(super) fn populate(db: &Database) {
         db.connection.execute_batch(r#"
             INSERT INTO tags(id,name,color,sort_order,created_at,parent_id)
             VALUES('work-sub','项目A','blue',10,'2026-08-01T08:00:00+08:00','work');
@@ -664,5 +672,43 @@ mod tests {
         assert_eq!(capture(&target.connection).unwrap().data, before.data);
         let saved = fs::read_dir(recovery).unwrap().next().unwrap().unwrap().path();
         assert_eq!(read_backup(&saved).unwrap().data, before.data);
+    }
+
+    #[test]
+    fn backup_round_trip_preserves_weekly_last_workday_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = Database::open(dir.path().join("source.sqlite3")).unwrap();
+        source
+            .create_recurring_rule(super::super::RecurringRuleInput {
+                title: "提交双周报".into(),
+                note: String::new(),
+                tag_id: "work".into(),
+                priority: String::new(),
+                frequency: "weekly_last_workday".into(),
+                interval: 2,
+                weekdays: vec![],
+                month_day: None,
+                mode: "flex".into(),
+                start_min: None,
+                duration: 30,
+                starts_on: "2026-06-08".into(),
+                ends_on: None,
+                active: true,
+                subtasks: vec![],
+            })
+            .unwrap();
+        let file = dir.path().join("weekly-last-workday.dayweave-backup");
+        source.export_backup(&file).unwrap();
+        let payload = read_backup(&file).unwrap();
+        let preview = validate_backup(&payload, "weekly-last-workday".into()).unwrap();
+        assert_eq!(preview.recurring_rules, 1);
+
+        let mut target = Database::open(dir.path().join("target.sqlite3")).unwrap();
+        target.restore_backup(&payload, &dir.path().join("recovery")).unwrap();
+        let rules = target.list_recurring_rules().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].frequency, "weekly_last_workday");
+        assert_eq!(rules[0].interval, 2);
+        assert!(rules[0].weekdays.is_empty());
     }
 }

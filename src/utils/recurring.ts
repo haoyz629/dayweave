@@ -11,17 +11,20 @@ export interface IntervalPreset {
   label: string;
 }
 
+const WEEKLY_INTERVAL_PRESETS: readonly IntervalPreset[] = [
+  { value: 1, label: "每周" },
+  { value: 2, label: "每两周" },
+  { value: 4, label: "每 4 周" },
+];
+
 export const INTERVAL_PRESETS: Record<Exclude<RecurrenceFrequency, "weekdays">, readonly IntervalPreset[]> = {
   daily: [
     { value: 1, label: "每天" },
     { value: 2, label: "每 2 天" },
     { value: 3, label: "每 3 天" },
   ],
-  weekly: [
-    { value: 1, label: "每周" },
-    { value: 2, label: "每两周" },
-    { value: 4, label: "每 4 周" },
-  ],
+  weekly: WEEKLY_INTERVAL_PRESETS,
+  weekly_last_workday: WEEKLY_INTERVAL_PRESETS,
   monthly: [
     { value: 1, label: "每月" },
     { value: 2, label: "每 2 月" },
@@ -36,7 +39,7 @@ export const INTERVAL_PRESETS: Record<Exclude<RecurrenceFrequency, "weekdays">, 
 
 export function intervalUnitLabel(frequency: RecurrenceFrequency): string {
   if (frequency === "daily") return "天";
-  if (frequency === "weekly") return "周";
+  if (frequency === "weekly" || frequency === "weekly_last_workday") return "周";
   if (frequency === "monthly") return "个月";
   if (frequency === "yearly") return "年";
   return "";
@@ -91,6 +94,18 @@ function fmtShortDate(dateStr: string, refYear?: number): string {
   return `${month}月${day}日`;
 }
 
+function isLastStatutoryWorkdayOfWeek(
+  dateStr: string,
+  isWorkday: (dateStr: string) => boolean,
+): boolean {
+  if (!isWorkday(dateStr)) return false;
+  const wd = weekdayMon1(dateStr);
+  for (let offset = 1; offset <= 7 - wd; offset++) {
+    if (isWorkday(addDaysYmd(dateStr, offset))) return false;
+  }
+  return true;
+}
+
 export function ruleOccursOn(
   rule: Pick<RecurringRule, "active" | "startsOn" | "endsOn" | "frequency" | "interval" | "weekdays" | "monthDay">,
   dateStr: string,
@@ -114,6 +129,12 @@ export function ruleOccursOn(
     const dateMonMs = toUtcMs(dateStr) - (weekdayMon1(dateStr) - 1) * MS_PER_DAY;
     const weeksDiff = Math.round((dateMonMs - startMonMs) / (7 * MS_PER_DAY));
     return weeksDiff >= 0 && weeksDiff % interval === 0;
+  }
+  if (rule.frequency === "weekly_last_workday") {
+    const startMonMs = toUtcMs(rule.startsOn) - (weekdayMon1(rule.startsOn) - 1) * MS_PER_DAY;
+    const dateMonMs = toUtcMs(dateStr) - (weekdayMon1(dateStr) - 1) * MS_PER_DAY;
+    const weeksDiff = Math.round((dateMonMs - startMonMs) / (7 * MS_PER_DAY));
+    return weeksDiff >= 0 && weeksDiff % interval === 0 && isLastStatutoryWorkdayOfWeek(dateStr, isWorkday);
   }
   if (rule.frequency === "monthly") {
     const sp = parseYmd(rule.startsOn);
@@ -153,6 +174,10 @@ export function describeFrequency(
     const prefix = interval === 1 ? "每周" : interval === 2 ? "每两周" : `每 ${interval} 周`;
     return names.length ? `${prefix}${names.join("、")}` : prefix;
   }
+  if (rule.frequency === "weekly_last_workday") {
+    const prefix = interval === 1 ? "每周" : interval === 2 ? "每两周" : `每 ${interval} 周`;
+    return `${prefix}最后一个法定工作日`;
+  }
   if (rule.frequency === "monthly") {
     const sp = parseYmd(rule.startsOn);
     const day = rule.monthDay ?? sp.day;
@@ -177,6 +202,7 @@ export function computeNextOccurrenceLabel(
   const maxLookaheadDays =
     rule.frequency === "yearly" ? Math.min(366 * 12, Math.max(400, normalizeRecurringInterval("yearly", rule.interval) * 366 + 10))
     : rule.frequency === "monthly" ? Math.min(366 * 6, Math.max(120, normalizeRecurringInterval("monthly", rule.interval) * 32 + 10))
+    : rule.frequency === "weekly_last_workday" ? Math.min(366 * 3, Math.max(60, normalizeRecurringInterval("weekly_last_workday", rule.interval) * 14 + 14))
     : rule.frequency === "weekly" ? Math.min(366 * 3, Math.max(60, normalizeRecurringInterval("weekly", rule.interval) * 7 + 14))
     : Math.min(366 * 2, Math.max(60, normalizeRecurringInterval("daily", rule.interval) + 14));
 

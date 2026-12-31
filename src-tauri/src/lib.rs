@@ -2,6 +2,7 @@
 
 mod app_update;
 mod database;
+use database::backup::sync as cloud;
 mod desktop_notifications;
 mod domain;
 mod error;
@@ -496,6 +497,15 @@ fn restore_recurring_rule(
     rule_id: String,
 ) -> Result<RecurringRuleDto, String> {
     with_database_emit(&app, &state, |db| db.restore_recurring_rule(&rule_id))
+}
+
+#[tauri::command]
+fn delete_recurring_rule(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    rule_id: String,
+) -> Result<(), String> {
+    with_database_emit(&app, &state, |db| db.delete_recurring_rule(&rule_id))
 }
 
 #[tauri::command]
@@ -1533,11 +1543,15 @@ fn launch_reminder_worker(app: AppHandle) {
         let mut pending: Vec<ReminderDelivery> = Vec::new();
         loop {
             let state = app.state::<AppState>();
+            let foreground_only = state.database.lock().ok()
+                .and_then(|db| db.get_ui_setting("ui.reminder.foreground_only").ok().flatten())
+                .as_deref() == Some("true");
+            let can_notify = !foreground_only || app.webview_windows().values().any(|window| window.is_focused().unwrap_or(false));
             if let Ok(mut database) = state.database.lock() {
                 let enabled = database.get_ui_setting("ui.reminder.enabled").ok().flatten();
                 let lead = database.get_ui_setting("ui.reminder.task_lead").ok().flatten()
                     .and_then(|value| value.parse::<i64>().ok()).unwrap_or(5);
-                if reminders_enabled_for_settings(enabled.as_deref(), lead) {
+                if can_notify && reminders_enabled_for_settings(enabled.as_deref(), lead) {
                     let now = chrono::Utc::now();
                     pending.retain(|item| std::time::Instant::now() < item.expires
                         && database.reminder_retry_is_current(&item.block, item.snoozed, lead, now.timestamp()).unwrap_or(false));
@@ -1563,6 +1577,9 @@ fn launch_reminder_worker(app: AppHandle) {
 fn show_task_reminder(app: &AppHandle, block: &TaskBlockNotificationDto, is_snoozed: bool) -> Result<(), String> {
     if app.state::<pomodoro::PomodoroRuntime>().mutes(&block.task_id, &block.block_id) {
         return Ok(());
+    }
+    if let Some(message) = &block.sync_notice {
+        return desktop_notifications::show(app, &format!("{} · 时间待确认", block.task_title), message, Some(block.clone()), is_snoozed);
     }
     match desktop_notifications::task_reminder(
         &block.block_id,
@@ -1590,7 +1607,7 @@ fn reminder_delivery_retries_only_failures_and_stops_after_three_attempts() {
     let block = TaskBlockNotificationDto {
         block_id: "task".into(), task_id: "task".into(), task_title: "test".into(),
         task_notes: None, task_priority: None, task_tags: vec![], starts_at: String::new(),
-        ends_at: String::new(), event_at: String::new(), is_end: false, schedule_revision: None,
+        ends_at: String::new(), event_at: String::new(), is_end: false, schedule_revision: None, sync_notice: None,
     };
     for snoozed in [true, false] {
         let fail = |_: &TaskBlockNotificationDto, _: bool| Err("temporary".into());
@@ -2000,6 +2017,7 @@ pub fn run() {
                 database: Arc::new(Mutex::new(database)),
             });
             application.manage(database::backup::PendingBackup::default());
+            application.manage(cloud::Runtime::default());
             application.manage(mcp::McpRuntime::new());
             reconcile_autostart_on_startup(application.handle());
             application.manage(floating_window::FloatingRuntime::new());
@@ -2039,6 +2057,7 @@ pub fn run() {
             }
             launch_holiday_worker(app_handle.clone());
             pomodoro::launch(app_handle.clone());
+            cloud::launch(app_handle.clone());
             launch_reminder_worker(app_handle);
             Ok(())
         })
@@ -2052,6 +2071,13 @@ pub fn run() {
             let _ = (app, event);
         })
         .on_window_event(|window: &Window, event: &WindowEvent| {
+            if matches!(window.label(), "main" | floating_window::FLOATING_LABEL)
+                && matches!(event, WindowEvent::Focused(true))
+            {
+                if let Some(state) = window.try_state::<cloud::Runtime>() {
+                    state.foreground.store(true, std::sync::atomic::Ordering::Release);
+                }
+            }
             if window.label() == pomodoro_window::POMODORO_LABEL {
                 match event {
                     WindowEvent::CloseRequested { api, .. } => {
@@ -2143,6 +2169,16 @@ pub fn run() {
             database::backup::preview_workspace_backup,
             database::backup::cancel_workspace_restore,
             database::backup::restore_workspace_backup,
+            cloud::sync_status,
+            cloud::sync_refresh_access,
+            cloud::sync_preview,
+            cloud::sync_confirm,
+            cloud::sync_control,
+            cloud::sync_resolve,
+            cloud::sync_choose_base,
+            cloud::sync_choose_safe,
+            cloud::sync_save_recovery_key,
+            cloud::sync_open_safe,
             create_tag,
             create_tag_pair,
             update_tag,
@@ -2179,6 +2215,7 @@ pub fn run() {
             toggle_recurring_rule,
             archive_recurring_rule,
             restore_recurring_rule,
+            delete_recurring_rule,
             list_recurring_occurrences_range,
             set_recurring_occurrence_state,
             set_recurring_occurrence_subtask_done,

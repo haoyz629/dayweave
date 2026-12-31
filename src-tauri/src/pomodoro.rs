@@ -846,7 +846,7 @@ fn dispatch(app: &AppHandle, action: Action) -> Result<PomodoroStateDto, String>
 pub fn launch(app: AppHandle) {
     let handle = app.clone();
     app.listen("workspace-updated", move |event| {
-        if event.payload() == "\"restored\"" {
+        if matches!(event.payload(), "\"restored\"" | "\"synced\"") {
             if let Ok(mut timer) = handle.state::<PomodoroRuntime>().0.lock() { timer.date.clear(); }
         }
     });

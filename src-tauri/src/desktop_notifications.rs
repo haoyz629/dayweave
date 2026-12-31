@@ -76,7 +76,7 @@ fn toast_buttons(
     let Some(item) = reminder else {
         return vec![("打开今序", "open")];
     };
-    let mut buttons = vec![("打开今序", "open")];
+    let mut buttons = vec![(if item.sync_notice.is_some() { "查看并确认" } else { "打开今序" }, "open")];
     if item.is_end {
         buttons.push(("快捷完成", "complete"));
         if !is_snoozed {
@@ -139,6 +139,10 @@ fn handle_activation(
         }
         (ToastActivation::OpenReminder, Some(reminder)) => {
             crate::show_main_window(app);
+            if reminder.sync_notice.is_some() {
+                let _ = app.emit_to("main", "sync-open", (reminder.task_id,reminder.block_id));
+                return;
+            }
             let action = action
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| "open".into());
@@ -385,6 +389,8 @@ mod macos {
 
     const CAT_START: &str = "dayweave.reminder.start";
     const CAT_START_SNOOZED: &str = "dayweave.reminder.start.snoozed";
+    const CAT_SYNC_CONFLICT: &str = "dayweave.reminder.sync_conflict";
+    const CAT_SYNC_CONFLICT_SNOOZED: &str = "dayweave.reminder.sync_conflict.snoozed";
     const CAT_END: &str = "dayweave.reminder.end";
     const CAT_END_SNOOZED: &str = "dayweave.reminder.end.snoozed";
     const CAT_GENERAL: &str = "dayweave.general";
@@ -406,6 +412,8 @@ mod macos {
     ) -> &'static str {
         match (reminder, is_snoozed) {
             (None, _) => CAT_GENERAL,
+            (Some(item), false) if item.sync_notice.is_some() => CAT_SYNC_CONFLICT,
+            (Some(item), true) if item.sync_notice.is_some() => CAT_SYNC_CONFLICT_SNOOZED,
             (Some(item), false) if item.is_end => CAT_END,
             (Some(item), true) if item.is_end => CAT_END_SNOOZED,
             (Some(_), false) => CAT_START,
@@ -587,13 +595,21 @@ mod macos {
             event_at: String::new(),
             is_end: false,
             schedule_revision: None,
+            sync_notice: None,
         };
+        let mut sample_sync = sample_start.clone();
+        sample_sync.sync_notice = Some(String::new());
         let mut sample_end = sample_start.clone();
         sample_end.is_end = true;
 
         let categories = vec![
             build_category(CAT_START, &toast_buttons(Some(&sample_start), false)),
             build_category(CAT_START_SNOOZED, &toast_buttons(Some(&sample_start), true)),
+            build_category(CAT_SYNC_CONFLICT, &toast_buttons(Some(&sample_sync), false)),
+            build_category(
+                CAT_SYNC_CONFLICT_SNOOZED,
+                &toast_buttons(Some(&sample_sync), true),
+            ),
             build_category(CAT_END, &toast_buttons(Some(&sample_end), false)),
             build_category(CAT_END_SNOOZED, &toast_buttons(Some(&sample_end), true)),
             build_category(CAT_GENERAL, &toast_buttons(None, false)),
@@ -1025,6 +1041,7 @@ mod tests {
             .into(),
             is_end,
             schedule_revision: None,
+            sync_notice: None,
         }
     }
 
@@ -1038,6 +1055,16 @@ mod tests {
         assert_eq!(
             toast_buttons(Some(&start), true),
             vec![("打开今序", "open"), ("我知道了", "dismiss")]
+        );
+        let mut sync_conflict = sample_reminder(false);
+        sync_conflict.sync_notice = Some("11:00 或 14:00，请打开今序确认安排".into());
+        assert_eq!(
+            toast_buttons(Some(&sync_conflict), false),
+            vec![("查看并确认", "open"), ("稍后提醒", "snooze"), ("我知道了", "dismiss")]
+        );
+        assert_eq!(
+            toast_buttons(Some(&sync_conflict), true),
+            vec![("查看并确认", "open"), ("我知道了", "dismiss")]
         );
     }
 
@@ -1072,9 +1099,19 @@ mod tests {
     #[test]
     fn macos_notification_categories_and_actions_cover_all_reminder_states() {
         let start = sample_reminder(false);
+        let mut sync_conflict = sample_reminder(false);
+        sync_conflict.sync_notice = Some("时间待确认".into());
         let end = sample_reminder(true);
         assert_eq!(macos::category_for(Some(&start), false), "dayweave.reminder.start");
         assert_eq!(macos::category_for(Some(&start), true), "dayweave.reminder.start.snoozed");
+        assert_eq!(
+            macos::category_for(Some(&sync_conflict), false),
+            "dayweave.reminder.sync_conflict"
+        );
+        assert_eq!(
+            macos::category_for(Some(&sync_conflict), true),
+            "dayweave.reminder.sync_conflict.snoozed"
+        );
         assert_eq!(macos::category_for(Some(&end), false), "dayweave.reminder.end");
         assert_eq!(macos::category_for(Some(&end), true), "dayweave.reminder.end.snoozed");
         assert_eq!(macos::category_for(None, false), "dayweave.general");

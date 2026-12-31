@@ -53,6 +53,7 @@ import type { useAppUpdate } from "../app-update";
 import { AppUpdateSettings } from "./AppUpdateSettings";
 import { McpSettingsCard } from "./McpSettingsCard";
 import { DataBackupSettings } from "./DataBackupSettings";
+import { CloudSettings } from "./CloudSettings";
 import { PomodoroSettingsSection } from "./PomodoroSettingsSection";
 import type { FocusRun } from "./FloatingPomodoro";
 import {
@@ -209,7 +210,7 @@ const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
       {
         id: "data",
         label: "数据管理",
-        previewTitle: "离线备份与恢复",
+        previewTitle: "云同步与离线备份",
         icon: (
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <ellipse cx="12" cy="5.5" rx="8" ry="3" />
@@ -2312,6 +2313,20 @@ export function SettingsView({
                     </button>
                   </div>
 
+                  {settings.reminderEnabled && (
+                    <div className="dw-settings-row">
+                      <div>
+                        <div className="dw-settings-row-title">仅在今序位于前台时提醒</div>
+                        <div className="dw-settings-row-sub">仅影响这台设备。开启后，主窗口或浮窗获得焦点时才会发送任务通知。</div>
+                      </div>
+                      <button type="button" role="switch" aria-label="仅在今序位于前台时提醒"
+                        aria-checked={settings.reminderForegroundOnly} disabled={savingSettings}
+                        onClick={() => onUpdateSetting("reminderForegroundOnly", !settings.reminderForegroundOnly)}
+                        className={`sw-track${settings.reminderForegroundOnly ? " on" : ""}`}>
+                        <div className="sw-thumb" />
+                      </button>
+                    </div>
+                  )}
                   {mac && notificationStatus && (
                     <div className="dw-settings-row dw-notif-permission-row">
                       <div className="dw-notif-permission-meta">
@@ -2508,6 +2523,7 @@ export function SettingsView({
                 aria-labelledby="dw-settings-heading-data"
                 className={`dw-settings-section${pulsedSection === "data" ? " is-target-pulse" : ""}`}
               >
+                <CloudSettings blocked={timerActive || savingSettings || hasUnsavedWork} />
                 <DataBackupSettings timerActive={timerActive} restoreBlocked={savingSettings || hasUnsavedWork} />
               </section>
 

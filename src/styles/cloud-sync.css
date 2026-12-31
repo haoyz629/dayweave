@@ -1,0 +1,1189 @@
+/* =========================================================================
+   Cloud Sync — Flattened, Dual-Theme & 3-Style Native Dayweave Styles
+   Uses src/styles/tokens.css variables exclusively (zero nested boxed cards)
+   ========================================================================= */
+
+.dw-sync-card {
+  margin-bottom: 14px;
+}
+
+.dw-sync-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.dw-sync-card-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.dw-sync-card .dw-settings-row-sub,
+.dw-sync-body {
+  overflow-wrap: anywhere;
+}
+
+/* ---- Semantic Status Badges ---- */
+.dw-sync-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--w-radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.dw-sync-badge.is-neutral {
+  background: var(--w-subtle);
+  color: var(--w-text-2);
+  border-color: var(--w-border);
+}
+
+.dw-sync-badge.is-success {
+  background: var(--w-success-soft);
+  color: var(--w-success-text);
+  border-color: var(--w-success-border);
+}
+
+.dw-sync-badge.is-accent {
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+  border-color: var(--w-accent-border);
+}
+
+.dw-sync-badge.is-amber {
+  background: var(--w-amber-soft);
+  color: var(--w-amber-text);
+  border-color: var(--w-amber-border);
+}
+
+.dw-sync-badge.is-rose {
+  background: var(--w-rose-soft);
+  color: var(--w-rose-text);
+  border-color: var(--w-rose-border);
+}
+
+/* ---- Subtle Text Action Link ---- */
+.dw-sync-link {
+  border: 0;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: var(--w-radius-sm);
+  color: var(--w-accent-ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background-color var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-sync-link:hover:not(:disabled) {
+  background: var(--w-accent-soft);
+}
+
+.dw-sync-link:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ---- Dual-Lock Explainer Strip (Flat Hairline Row, No Nested Box) ---- */
+.dw-sync-explainer {
+  padding: 12px 0;
+  border-top: 1px solid var(--w-border);
+  border-bottom: 1px solid var(--w-border);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 18px;
+}
+
+.dw-sync-explainer-item {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.dw-sync-explainer-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--w-radius-sm);
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.dw-sync-explainer-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--w-text);
+  line-height: 1.35;
+}
+
+.dw-sync-explainer-desc {
+  font-size: 12px;
+  color: var(--w-text-2);
+  margin-top: 2px;
+  line-height: 1.48;
+}
+
+/* ---- Provider Selection Grid (Flush 1px Hairline Grid, No Nested Cards) ---- */
+.dw-sync-provider-intro {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dw-sync-provider-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--w-border);
+  border-top: 1px solid var(--w-border);
+  border-bottom: 1px solid var(--w-border);
+  margin: 2px -20px 0;
+}
+
+.dw-sync-provider-grid:last-child {
+  margin-bottom: -16px;
+  border-bottom: 0;
+  border-radius: 0 0 var(--w-radius-lg) var(--w-radius-lg);
+  overflow: hidden;
+}
+
+.dw-sync-provider-option {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 13px 18px;
+  border: 0;
+  background: var(--w-card);
+  color: var(--w-text);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-sync-provider-option:hover:not(:disabled) {
+  background: var(--w-hover);
+}
+
+.dw-sync-provider-option:focus-visible {
+  outline: 2px solid var(--w-focus-outline);
+  outline-offset: -2px;
+  z-index: 1;
+}
+
+.dw-sync-provider-option:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.dw-sync-provider-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--w-radius-md);
+  background: var(--w-subtle);
+  color: var(--w-text);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  transition: background-color var(--w-dur-fast) var(--w-ease), color var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-sync-provider-option:hover:not(:disabled) .dw-sync-provider-icon {
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+}
+
+.dw-sync-provider-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.dw-sync-provider-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dw-sync-provider-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--w-text);
+}
+
+.dw-sync-provider-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: var(--w-radius-pill);
+  background: var(--w-subtle);
+  color: var(--w-text-2);
+}
+
+.dw-sync-provider-tag.is-rec {
+  background: var(--w-accent-soft);
+  color: var(--w-accent-ink);
+}
+
+.dw-sync-provider-desc {
+  font-size: 12px;
+  color: var(--w-text-3);
+  margin-top: 3px;
+  line-height: 1.45;
+}
+
+/* ---- Connected Summary Row (Flat Row Inside Settings Card) ---- */
+.dw-sync-conn-row {
+  padding-top: 12px;
+  border-top: 1px solid var(--w-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.dw-sync-conn-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.dw-sync-conn-info {
+  min-width: 0;
+}
+
+.dw-sync-conn-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--w-text);
+}
+
+.dw-sync-conn-path {
+  font-family: var(--w-font-mono);
+  font-size: 11.5px;
+  color: var(--w-text-2);
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+.dw-sync-conn-meta {
+  font-size: 12px;
+  color: var(--w-text-3);
+  margin-top: 3px;
+}
+
+.dw-sync-conn-pending {
+  color: var(--w-amber-text);
+  font-weight: 600;
+}
+
+/* ---- Left-Accented Flat Notice Strips ---- */
+.dw-sync-banner {
+  padding: 10px 13px;
+  border-radius: 0 var(--w-radius-sm) var(--w-radius-sm) 0;
+  border: 0;
+  border-left: 3px solid var(--w-border-strong);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  line-height: 1.48;
+}
+
+.dw-sync-banner.is-accent {
+  background: var(--w-banner-accent-bg);
+  border-left-color: var(--w-accent);
+  color: var(--w-accent-ink);
+}
+
+.dw-sync-banner.is-success {
+  background: var(--w-banner-success-bg);
+  border-left-color: var(--w-success);
+  color: var(--w-success-text);
+}
+
+.dw-sync-banner.is-amber {
+  background: var(--w-banner-amber-bg);
+  border-left-color: var(--w-amber);
+  color: var(--w-amber-text);
+}
+
+.dw-sync-banner.is-rose {
+  background: var(--w-banner-rose-bg);
+  border-left-color: var(--w-rose);
+  color: var(--w-rose-text);
+}
+
+.dw-sync-banner-text {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.dw-sync-banner-text strong {
+  display: block;
+  font-weight: 600;
+}
+
+.dw-sync-banner-text span {
+  display: block;
+  font-size: 12px;
+  margin-top: 2px;
+  opacity: 0.92;
+}
+
+.dw-sync-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+/* ---- Action Rows ---- */
+.dw-sync-actions-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--w-border);
+}
+
+.dw-sync-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* ---- Modal Dialog (<dialog>) ---- */
+.dw-sync-dialog {
+  color: var(--w-text);
+  width: min(560px, calc(100vw - 40px));
+  max-height: calc(100vh - 48px);
+  margin: auto;
+  padding: 0;
+  border: var(--w-card-border-w) solid var(--w-border-strong);
+  border-radius: var(--w-radius-card);
+  background: var(--w-surface);
+  box-shadow: var(--w-shadow-lg);
+  font-family: var(--w-font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow: hidden;
+}
+
+.dw-sync-dialog.is-sm {
+  width: min(460px, calc(100vw - 40px));
+}
+
+.dw-sync-dialog.is-lg {
+  width: min(620px, calc(100vw - 40px));
+}
+
+.dw-sync-dialog::backdrop {
+  background: var(--w-scrim-modal);
+}
+
+html[data-theme="dark"] .dw-sync-dialog {
+  color-scheme: dark;
+}
+
+.dw-sync-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.dw-sync-dialog form {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.dw-sync-dialog > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--w-border);
+  flex: none;
+}
+
+.dw-sync-dialog-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dw-sync-dialog-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--w-text);
+}
+
+.dw-sync-dialog-sub {
+  font-size: 12px;
+  color: var(--w-text-3);
+}
+
+.dw-sync-dialog-close {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--w-radius-md);
+  border: 0;
+  background: transparent;
+  color: var(--w-text-2);
+  font-size: 19px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.dw-sync-dialog-close:hover:not(:disabled) {
+  background: var(--w-hover);
+  color: var(--w-text);
+}
+
+.dw-sync-dialog footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--w-border);
+  background: var(--w-surface);
+  flex: none;
+}
+
+.dw-sync-footer-hint {
+  font-size: 12px;
+  color: var(--w-text-3);
+  min-width: 0;
+}
+
+.dw-sync-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+/* ---- 3-Step Stepper ---- */
+.dw-sync-stepper {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 20px;
+  background: var(--w-banner-neutral-bg);
+  border-bottom: 1px solid var(--w-border);
+  flex: none;
+}
+
+.dw-sync-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--w-text-3);
+  white-space: nowrap;
+}
+
+.dw-sync-step-num {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--w-radius-pill);
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--w-subtle);
+  color: var(--w-text-3);
+  border: 1px solid var(--w-border-strong);
+  flex-shrink: 0;
+}
+
+.dw-sync-step.is-active {
+  color: var(--w-text);
+  font-weight: 600;
+}
+
+.dw-sync-step.is-active .dw-sync-step-num {
+  background: var(--w-accent);
+  color: var(--w-accent-on);
+  border-color: var(--w-accent);
+}
+
+.dw-sync-step.is-done {
+  color: var(--w-success-text);
+}
+
+.dw-sync-step.is-done .dw-sync-step-num {
+  background: var(--w-success-soft);
+  color: var(--w-success-text);
+  border-color: var(--w-success-border);
+}
+
+.dw-sync-step-line {
+  flex: 1;
+  height: 1px;
+  background: var(--w-border-strong);
+  min-width: 12px;
+}
+
+.dw-sync-step-line.is-done {
+  background: var(--w-success-border);
+}
+
+/* ---- Dialog Body & Form Fields ---- */
+.dw-sync-body {
+  padding: 16px 20px;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--w-scrollbar-thumb) transparent;
+}
+
+.dw-sync-body fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.dw-sync-body p {
+  font-size: 12.5px;
+  margin: 0;
+  color: var(--w-text-2);
+  line-height: 1.5;
+}
+
+.dw-sync-body :is(label, input, textarea) {
+  user-select: text;
+}
+
+.dw-sync-fields {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.dw-sync-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.dw-sync-field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dw-sync-field-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--w-text);
+}
+
+.dw-sync-field-hint {
+  font-size: 11.5px;
+  color: var(--w-text-3);
+  line-height: 1.42;
+}
+
+.dw-sync-field-hint code {
+  font-family: var(--w-font-mono);
+  font-size: 11px;
+}
+
+.dw-sync-field-err {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--w-rose-text);
+}
+
+.dw-sync-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.dw-sync-dialog input:not([type="checkbox"], [type="radio"]),
+.dw-sync-dialog textarea {
+  font: inherit;
+  font-size: 13px;
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  border-radius: var(--w-radius-md);
+  padding: 8px 10px;
+  background: var(--w-input);
+  color: var(--w-text);
+  border: 1px solid var(--w-border-strong);
+  outline: none;
+  transition: border-color var(--w-dur-fast) var(--w-ease), box-shadow var(--w-dur-fast) var(--w-ease), background-color var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-sync-dialog input.has-eye {
+  padding-right: 36px;
+}
+
+.dw-sync-dialog input[type="password"]::-ms-reveal,
+.dw-sync-dialog input[type="password"]::-ms-clear {
+  display: none;
+}
+
+.dw-sync-dialog input[type="password"]::-webkit-credentials-auto-fill-button,
+.dw-sync-dialog input[type="password"]::-webkit-contacts-auto-fill-button {
+  visibility: hidden;
+  pointer-events: none;
+  position: absolute;
+  right: 0;
+}
+
+.dw-sync-dialog input:not([type="checkbox"], [type="radio"]):focus,
+.dw-sync-dialog textarea:focus {
+  background: var(--w-input-focus);
+  border-color: var(--w-accent);
+  box-shadow: 0 0 0 2px var(--w-accent-ring);
+}
+
+.dw-sync-dialog input.is-invalid {
+  border-color: var(--w-rose);
+}
+
+.dw-sync-dialog input::placeholder,
+.dw-sync-dialog textarea::placeholder {
+  color: var(--w-text-3);
+}
+
+.dw-sync-eye {
+  position: absolute;
+  right: 5px;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: var(--w-radius-sm);
+  background: transparent;
+  color: var(--w-text-3);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.dw-sync-eye:hover:not(:disabled) {
+  background: var(--w-hover);
+  color: var(--w-text);
+}
+
+.dw-sync-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--w-text);
+  cursor: pointer;
+  user-select: none;
+}
+
+.dw-sync-check input[type="checkbox"] {
+  margin: 2px 0 0;
+  accent-color: var(--w-accent);
+  flex-shrink: 0;
+}
+
+/* ---- Password Strength Meter ---- */
+.dw-sync-strength {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.dw-sync-strength-bars {
+  display: flex;
+  gap: 4px;
+  flex: 1;
+  max-width: 150px;
+}
+
+.dw-sync-strength-bar {
+  height: 4px;
+  flex: 1;
+  border-radius: var(--w-radius-pill);
+  background: var(--w-border);
+  transition: background-color 180ms var(--w-ease);
+}
+
+.dw-sync-strength-bar.is-weak { background: var(--w-rose); }
+.dw-sync-strength-bar.is-ok { background: var(--w-amber); }
+.dw-sync-strength-bar.is-good { background: var(--w-success); }
+
+.dw-sync-strength-label {
+  font-size: 11.5px;
+  color: var(--w-text-3);
+}
+
+/* ---- Recovery Key Callout Strip ---- */
+.dw-sync-key-panel {
+  padding: 13px 15px;
+  border-radius: 0 var(--w-radius-md) var(--w-radius-md) 0;
+  border-left: 3px solid var(--w-amber);
+  background: var(--w-banner-amber-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dw-sync-key-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--w-amber-text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.dw-sync-key {
+  display: block;
+  padding: 10px 12px;
+  border-radius: var(--w-radius-sm);
+  background: var(--w-surface);
+  border: 1px solid var(--w-border-strong);
+  font-family: var(--w-font-mono);
+  font-size: 12.5px;
+  letter-spacing: 0.02em;
+  color: var(--w-text);
+  word-break: break-all;
+  white-space: pre-wrap;
+  user-select: all;
+}
+
+/* ---- Preview Stats Strip (Hairline 4-Column Row) ---- */
+.dw-sync-counts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: 1px solid var(--w-border);
+  border-bottom: 1px solid var(--w-border);
+  padding: 10px 0;
+}
+
+.dw-sync-counts > span {
+  padding: 2px 6px;
+  text-align: center;
+  color: var(--w-text-3);
+  font-size: 11.5px;
+  border-left: 1px solid var(--w-border);
+}
+
+.dw-sync-counts > span:first-child {
+  border-left: 0;
+}
+
+.dw-sync-counts b {
+  display: block;
+  color: var(--w-text);
+  font-family: var(--w-font-clock);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.25;
+  margin-bottom: 2px;
+}
+
+.dw-sync-counts > span.is-warn b {
+  color: var(--w-amber-text);
+}
+
+/* ---- Merge Strategy Radio List (Flattened Hairline List) ---- */
+.dw-sync-mode-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--w-border);
+  border-bottom: 1px solid var(--w-border);
+}
+
+.dw-sync-option {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--w-border);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-sync-option:first-child {
+  border-top: 0;
+}
+
+.dw-sync-option:hover:not(.is-selected) {
+  background: var(--w-hover);
+}
+
+.dw-sync-option.is-selected {
+  background: var(--w-accent-soft);
+}
+
+.dw-sync-option.is-selected::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--w-accent);
+}
+
+.dw-sync-option input[type="radio"] {
+  margin: 3px 0 0;
+  accent-color: var(--w-accent);
+  flex-shrink: 0;
+}
+
+.dw-sync-option-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--w-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dw-sync-option-desc {
+  font-size: 12px;
+  color: var(--w-text-2);
+  margin-top: 2px;
+  line-height: 1.45;
+}
+
+/* ---- Flat Collapsible Details ---- */
+.dw-sync-details {
+  border-top: 1px solid var(--w-border);
+  padding: 10px 0 2px;
+  font-size: 12px;
+}
+
+.dw-sync-details summary {
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--w-text-2);
+  user-select: none;
+}
+
+.dw-sync-details-body {
+  margin-top: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--w-text-2);
+}
+
+.dw-sync-detail-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 0;
+  border-top: 1px solid var(--w-border);
+  font-size: 12px;
+}
+
+.dw-sync-detail-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+/* ---- Conflict Split Comparison Panes ---- */
+.dw-sync-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--w-border);
+  border-top: 1px solid var(--w-border);
+  border-bottom: 1px solid var(--w-border);
+}
+
+.dw-sync-choice {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 13px;
+  background: var(--w-surface);
+  cursor: pointer;
+  min-width: 0;
+  transition: background-color var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-sync-choice:hover:not(.selected) {
+  background: var(--w-hover);
+}
+
+.dw-sync-choice.selected {
+  background: var(--w-accent-soft);
+}
+
+.dw-sync-choice.selected::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+  background: var(--w-accent);
+}
+
+.dw-sync-choice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--w-text-2);
+  cursor: pointer;
+}
+
+.dw-sync-choice-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--w-text);
+}
+
+.dw-sync-choice-head input[type="radio"] {
+  margin: 0;
+  accent-color: var(--w-accent);
+  flex-shrink: 0;
+}
+
+.dw-sync-choice-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--w-text);
+  overflow-wrap: anywhere;
+}
+
+.dw-sync-diff-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--w-radius-sm);
+  background: var(--w-amber-soft);
+  color: var(--w-amber-text);
+  border: 1px solid var(--w-amber-border);
+  font-family: var(--w-font-clock);
+  font-size: 11.5px;
+  font-weight: 600;
+  width: fit-content;
+  max-width: 100%;
+}
+
+.dw-sync-choice pre,
+.dw-sync-json-pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--w-radius-sm);
+  background: var(--w-input);
+  border: 1px solid var(--w-border);
+  user-select: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 132px;
+  overflow: auto;
+  font-size: 12px;
+  color: var(--w-text);
+}
+
+.dw-sync-json-pre {
+  font-family: var(--w-font-mono);
+  font-size: 11px;
+  color: var(--w-text-2);
+}
+
+/* ---- TitleBar Indicators & Floating Toast ---- */
+.dw-sync-flag,
+.dw-sync-toast,
+.dw-sync-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.dw-sync-flag,
+.dw-sync-toast {
+  color: var(--w-amber-text);
+  background: var(--w-amber-soft);
+  border: 1px solid var(--w-amber-border);
+}
+
+.dw-sync-flag {
+  flex: none;
+  cursor: pointer;
+  border-radius: var(--w-radius-md);
+  padding: 3px 7px;
+  height: 26px;
+}
+
+.dw-sync-flag.is-event {
+  padding: 0;
+  border: 0;
+  height: auto;
+  border-radius: 4px;
+}
+
+.dw-sync-status-pill {
+  flex: none;
+  cursor: pointer;
+  border-radius: var(--w-radius-md);
+  padding: 0 8px;
+  height: 26px;
+  border: 1px solid var(--w-border);
+  background: var(--w-btn-ghost-bg);
+  color: var(--w-text-2);
+  white-space: nowrap;
+  transition: background-color var(--w-dur-fast) var(--w-ease), border-color var(--w-dur-fast) var(--w-ease);
+}
+
+.dw-sync-status-pill.is-error {
+  color: var(--w-rose-text);
+  background: var(--w-rose-soft);
+  border-color: var(--w-rose-border);
+}
+
+.dw-sync-status-pill.is-amber {
+  color: var(--w-amber-text);
+  background: var(--w-amber-soft);
+  border-color: var(--w-amber-border);
+}
+
+.dw-sync-status-pill.is-busy {
+  color: var(--w-accent-ink);
+  background: var(--w-accent-soft);
+  border-color: var(--w-accent-border);
+}
+
+.dw-sync-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.dw-sync-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+  animation: dw-sync-spin 0.7s linear infinite;
+}
+
+@keyframes dw-sync-spin {
+  to { transform: rotate(360deg); }
+}
+
+.dw-sync-toast {
+  position: fixed;
+  z-index: var(--z-toast, 90);
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 9px 15px;
+  gap: 12px;
+  border-radius: var(--w-radius-lg);
+  box-shadow: var(--w-shadow-float);
+}
+
+.dw-sync-toast button {
+  background: none;
+  color: inherit;
+  font-weight: 600;
+  border: 0;
+  cursor: pointer;
+}
+
+.dw-sync-dialog :is(button, input, textarea):focus-visible,
+.dw-sync-flag:focus-visible,
+.dw-sync-status-pill:focus-visible {
+  outline: 2px solid var(--w-focus-outline);
+  outline-offset: 2px;
+}
+
+@media (max-width: 720px) {
+  .dw-sync-explainer,
+  .dw-sync-provider-grid,
+  .dw-sync-fields,
+  .dw-sync-choices {
+    grid-template-columns: 1fr;
+  }
+
+  .dw-sync-counts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 10px;
+  }
+
+  .dw-sync-counts > span:nth-child(3) {
+    border-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dw-sync-spinner {
+    animation: none;
+  }
+}

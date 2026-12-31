@@ -119,11 +119,12 @@ impl Priority {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum RecurrenceFrequency {
     Daily,
     Weekdays,
     Weekly,
+    WeeklyLastWorkday,
     Monthly,
     Yearly,
 }
@@ -134,6 +135,7 @@ impl RecurrenceFrequency {
             Self::Daily => "daily",
             Self::Weekdays => "weekdays",
             Self::Weekly => "weekly",
+            Self::WeeklyLastWorkday => "weekly_last_workday",
             Self::Monthly => "monthly",
             Self::Yearly => "yearly",
         }
@@ -144,6 +146,7 @@ impl RecurrenceFrequency {
             "daily" => Ok(Self::Daily),
             "weekdays" => Ok(Self::Weekdays),
             "weekly" => Ok(Self::Weekly),
+            "weekly_last_workday" => Ok(Self::WeeklyLastWorkday),
             "monthly" => Ok(Self::Monthly),
             "yearly" => Ok(Self::Yearly),
             _ => Err(AppError::Schema(format!("未知重复频率：{value}"))),

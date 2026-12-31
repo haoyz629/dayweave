@@ -32,6 +32,11 @@ pub const MIGRATION: &str = r#"
         DELETE FROM task_reminder_snoozes WHERE status = 'pending'
             AND json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END, '$.task_id') = OLD.id;
     END;
+    CREATE TRIGGER IF NOT EXISTS purge_recurring_rule_snoozes AFTER DELETE ON recurring_rules
+    BEGIN
+        DELETE FROM task_reminder_snoozes WHERE status = 'pending'
+            AND json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END, '$.task_id') = OLD.id;
+    END;
 "#;
 
 impl Database {
@@ -57,6 +62,9 @@ impl Database {
     }
 
     fn reminder_task_is_current(&self, reminder: &TaskBlockNotificationDto) -> AppResult<bool> {
+        if super::backup::sync::time_notice(&self.connection, &reminder.task_id, &reminder.block_id)? != reminder.sync_notice {
+            return Ok(false);
+        }
         let row: Option<(String, i64, i64, Option<String>)> =
             if let Some(date) = Self::reminder_recurring_date(reminder) {
                 self.timed_recurring_reminder_occurrences(date, date)?
@@ -109,7 +117,7 @@ impl Database {
             if !(-60..=lead.saturating_mul(60)).contains(&(event.timestamp() - now)) {
                 return Ok(false);
             }
-            let revision = reminder.schedule_revision.as_deref().unwrap_or_default();
+            let revision = reminder.sync_notice.as_deref().or(reminder.schedule_revision.as_deref()).unwrap_or_default();
             self.connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM task_reminder_sent WHERE reminder_key=?1)",
                 [format!("{key}:{revision}")], |r| r.get(0),
@@ -125,7 +133,7 @@ impl Database {
         self.claim_due_task_block_notifications_at(lead_minutes, shanghai_now())
     }
 
-    fn claim_due_task_block_notifications_at(
+    pub(super) fn claim_due_task_block_notifications_at(
         &mut self,
         lead_minutes: i64,
         now: DateTime<FixedOffset>,
@@ -197,10 +205,12 @@ impl Database {
                 vec![tag_name]
             };
 
+            let sync_notice = super::backup::sync::time_notice(&self.connection, &task_id, &block_id)?;
             for (is_end, event_dt, event_str) in [
                 (false, start_dt, &starts_at),
                 (true, end_dt, &ends_at),
             ] {
+                if is_end && sync_notice.is_some() { continue; }
                 let diff = event_dt.timestamp() - now_ts;
                 // Fire if event is within [0, lead_minutes] from now (allow 60s grace)
                 if diff <= window_secs && diff >= -60 {
@@ -209,7 +219,7 @@ impl Database {
                         block_id,
                         if is_end { "end" } else { "start" },
                         event_str,
-                        revision.as_deref().unwrap_or_default()
+                        sync_notice.as_deref().or(revision.as_deref()).unwrap_or_default()
                     );
                     let inserted = self.connection.execute(
                         "INSERT OR IGNORE INTO task_reminder_sent (reminder_key, sent_at) VALUES (?1, ?2)",
@@ -228,6 +238,7 @@ impl Database {
                             event_at: event_str.clone(),
                             is_end,
                             schedule_revision: revision.clone(),
+                            sync_notice: sync_notice.clone(),
                         });
                     }
                 }
@@ -589,5 +600,29 @@ mod tests {
         assert!(after.done);
         assert!(after.subtasks[0].done && !after.subtasks[0].auto_completed_by_parent);
         assert!(after.subtasks[1].done && after.subtasks[1].auto_completed_by_parent);
+    }
+
+    #[test]
+    fn deleting_recurring_rule_purges_pending_snoozes() {
+        let mut db = Database::in_memory().unwrap();
+        let target = db.create_recurring_rule(daily_rule()).unwrap();
+        let other = db.create_recurring_rule(daily_rule()).unwrap();
+        let now = at("2026-11-23T08:55:00+08:00");
+        let due = db.claim_due_task_block_notifications_at(20, now).unwrap();
+        let target_rem = due.iter().find(|r| r.task_id == target.id && !r.is_end).unwrap();
+        let other_rem = due.iter().find(|r| r.task_id == other.id && !r.is_end).unwrap();
+        assert!(db.snooze_task_block_reminder(target_rem, &now.to_rfc3339()).unwrap());
+        assert!(db.snooze_task_block_reminder(other_rem, &now.to_rfc3339()).unwrap());
+
+        db.delete_recurring_rule(&target.id).unwrap();
+        let remaining: Vec<String> = db
+            .connection
+            .prepare("SELECT json_extract(payload, '$.task_id') FROM task_reminder_snoozes WHERE status = 'pending'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(remaining, vec![other.id]);
     }
 }

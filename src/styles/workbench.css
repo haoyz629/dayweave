@@ -349,7 +349,7 @@
   flex-direction: column;
   gap: 6px;
 }
-:root .dw-workbench :is(.dw-event-block, .dw-woven-item) {
+:root .dw-workbench :is(.dw-event-block, .dw-woven-item, .dw-wk-event, .dw-allday-chip, .dw-week-allday-bar, .dw-wk-cluster-item) {
   --ev-bg: color-mix(in srgb, var(--ev-bar) var(--w-event-tint), var(--w-canvas));
   --ev-bd: color-mix(in srgb, var(--ev-bar) var(--w-event-edge-tint), var(--w-canvas));
 }
@@ -1604,9 +1604,15 @@
   bottom: 4px;
 }
 .dw-workbench .dw-event-block.is-done {
-  --ev-bg: color-mix(in srgb, var(--w-text) 4%, var(--w-canvas));
-  --ev-bd: transparent;
-  opacity: 0.88;
+  --ev-bg: var(--w-event-done-bg);
+  --ev-bd: var(--w-event-done-bd);
+  opacity: 1;
+}
+.dw-workbench .dw-event-block.is-done::before {
+  opacity: 0.66;
+}
+.dw-workbench .dw-event-block.is-done :is(.dw-event-head-time, .dw-event-tag-name, .dw-prio-badge) {
+  opacity: 0.86;
 }
 .dw-event-block.is-selected {
   border-color: var(--w-accent);
@@ -3165,8 +3171,14 @@
   border-color: var(--ev-bar);
   box-shadow: var(--w-shadow-xs);
 }
-.dw-allday-chip.is-done {
-  opacity: 0.62;
+.dw-workbench .dw-allday-chip.is-done {
+  --ev-bg: var(--w-event-done-bg);
+  --ev-bd: var(--w-event-done-bd);
+  background: var(--ev-bg);
+  opacity: 1;
+}
+.dw-workbench .dw-allday-chip.is-done::before {
+  opacity: 0.64;
 }
 .dw-allday-chip.is-selected {
   border-color: var(--w-accent);
@@ -3644,8 +3656,14 @@
   box-shadow: 0 0 0 1.5px var(--w-bar-selected-ring);
   z-index: 5;
 }
-.dw-week-allday-bar.is-done {
-  opacity: 0.6;
+.dw-workbench .dw-week-allday-bar.is-done {
+  --ev-bg: var(--w-event-done-bg);
+  --ev-bd: var(--w-event-done-bd);
+  background: var(--ev-bg);
+  opacity: 1;
+}
+.dw-workbench .dw-week-allday-bar.is-done::before {
+  opacity: 0.64;
 }
 .dw-week-allday-bar.is-done .dw-week-allday-bar-title {
   text-decoration: line-through;
@@ -3920,10 +3938,14 @@
   box-shadow: var(--w-event-pending-ring), var(--w-shadow-sm);
   z-index: var(--z-event-active);
 }
-.dw-wk-event.is-done {
-  background: color-mix(in srgb, var(--w-text) 4.5%, var(--w-canvas));
-  border-color: color-mix(in srgb, var(--w-border) 75%, transparent);
-  opacity: 0.78;
+.dw-workbench .dw-wk-event.is-done {
+  --ev-bg: var(--w-event-done-bg);
+  --ev-bd: var(--w-event-done-bd);
+  background: var(--ev-bg);
+  opacity: 1;
+}
+.dw-workbench .dw-wk-event.is-done::before {
+  opacity: 0.64;
 }
 .dw-wk-event.is-subtask {
   border-style: dashed;

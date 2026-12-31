@@ -9,14 +9,7 @@ import {
 } from "../utils/tags";
 import { inspectNewTagInput, type PendingQuickTagCandidate } from "../utils/quickCapture";
 import { useSaveAttempt } from "../utils/useSaveAttempt";
-
-const TAG_COLORS: { color: TagColor; label: string }[] = [
-  { color: "blue", label: "蓝色" },
-  { color: "indigo", label: "靛蓝" },
-  { color: "emerald", label: "翠绿" },
-  { color: "amber", label: "琥珀" },
-  { color: "rose", label: "玫红" },
-];
+import { QUICK_TAG_COLORS, nextTagColor } from "./QuickCaptureAutocomplete";
 
 export type CreateTagHandler = (
   name: string,
@@ -31,7 +24,7 @@ export interface TaskTagSelectProps {
   value: string;
   pendingTag?: PendingQuickTagCandidate | null;
   pendingTagColor?: TagColor | null;
-  onChange: (tagId: string) => void;
+  onChange: (tagId: string, created?: Tag) => void;
   onCreateTag?: CreateTagHandler;
   ariaLabel?: string;
   placeholder?: string;
@@ -161,25 +154,23 @@ export function TaskTagSelect({
       const trigger = triggerRef.current;
       if (!trigger) return;
       const rect = trigger.getBoundingClientRect();
-      const minW = Math.max(rect.width, menuMinWidth);
-      const maxW = Math.max(minW, 276);
-      const measuredW = menuRef.current ? Math.min(Math.max(minW, menuRef.current.offsetWidth), maxW) : minW;
-      const measuredH = menuRef.current ? menuRef.current.offsetHeight : 292;
       const pad = 10;
+      const width = Math.min(window.innerWidth - pad * 2, Math.max(rect.width, menuMinWidth, 268));
+      const measuredH = menuRef.current?.offsetHeight ?? 292;
       const spaceBelow = window.innerHeight - rect.bottom - pad;
       const spaceAbove = rect.top - pad;
       const openBelow = spaceBelow >= 280 || spaceBelow >= spaceAbove;
-      const preferredLeft = align === "right" ? rect.right - measuredW : rect.left;
-      const left = Math.max(pad, Math.min(preferredLeft, window.innerWidth - measuredW - pad));
+      const preferredLeft = align === "right" ? rect.right - width : rect.left;
+      const left = Math.max(pad, Math.min(preferredLeft, window.innerWidth - width - pad));
       if (openBelow) {
         const top = Math.max(pad, Math.min(window.innerHeight - measuredH - pad, rect.bottom + 5));
-        setMenuPos({ top: Math.round(top), left: Math.round(left), width: Math.round(minW) });
+        setMenuPos({ top: Math.round(top), left: Math.round(left), width: Math.round(width) });
       } else {
         const bottom = Math.max(
           pad,
           Math.min(window.innerHeight - measuredH - pad, window.innerHeight - rect.top + 5),
         );
-        setMenuPos({ bottom: Math.round(bottom), left: Math.round(left), width: Math.round(minW) });
+        setMenuPos({ bottom: Math.round(bottom), left: Math.round(left), width: Math.round(width) });
       }
     }
     updatePosition();
@@ -195,7 +186,8 @@ export function TaskTagSelect({
 
   useEffect(() => {
     if (!open) return;
-    setQuery("");
+    setQuery(pendingTag?.rawToken.slice(1) ?? "");
+    setNewColor(pendingTagColor ?? "blue");
     const currentIdx = hierarchicalOptions.findIndex((o) => o.value === value);
     setHighlightIdx(currentIdx >= 0 ? currentIdx : 0);
     const raf = window.requestAnimationFrame(() => {
@@ -240,8 +232,8 @@ export function TaskTagSelect({
     activeEl?.scrollIntoView({ block: "nearest" });
   }, [highlightIdx, open]);
 
-  function finishSelection(nextTagId: string) {
-    onChange(nextTagId);
+  function finishSelection(nextTagId: string, created?: Tag) {
+    onChange(nextTagId, created);
     setOpen(false);
     setQuery("");
     if (onAfterSelect) {
@@ -254,19 +246,20 @@ export function TaskTagSelect({
   async function handleCreateNew() {
     if (!onCreateTag || !createSpec || pending.current) return;
     const effectiveColor = createSpec.inheritedColor ?? newColor;
-    let created: Tag | null = null;
     await save(async () => {
-      created = await onCreateTag(
+      const created = await onCreateTag(
         createSpec.name,
         effectiveColor,
         createSpec.parentId || undefined,
         createSpec.parentName || undefined,
       );
-      return created !== null;
+      if (!created) {
+        requestAnimationFrame(() => searchInputRef.current?.focus({ preventScroll: true }));
+        return false;
+      }
+      finishSelection(created.id, created);
+      return true;
     });
-    if (created) {
-      finishSelection((created as Tag).id);
-    }
   }
 
   function handleTriggerKeyDown(e: KeyboardEvent<HTMLButtonElement>) {
@@ -282,7 +275,15 @@ export function TaskTagSelect({
       if (e.key === "Enter") e.preventDefault();
       return;
     }
-    if (e.key === "ArrowDown" && totalInteractiveCount > 0) {
+    if (
+      isCreateHighlighted && !createSpec?.parentId &&
+      (e.key === "ArrowLeft" || e.key === "ArrowRight") &&
+      !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey &&
+      e.currentTarget.selectionStart === query.length && e.currentTarget.selectionEnd === query.length
+    ) {
+      e.preventDefault();
+      setNewColor(nextTagColor(newColor, e.key));
+    } else if (e.key === "ArrowDown" && totalInteractiveCount > 0) {
       e.preventDefault();
       setHighlightIdx((i) => (i + 1) % totalInteractiveCount);
     } else if (e.key === "ArrowUp" && totalInteractiveCount > 0) {
@@ -291,6 +292,7 @@ export function TaskTagSelect({
     } else if (e.key === "Enter") {
       e.preventDefault();
       e.stopPropagation();
+      if (e.repeat) return;
       if (highlightIdx >= 0 && highlightIdx < visibleOptions.length) {
         finishSelection(visibleOptions[highlightIdx].value);
       } else if (canCreate) {
@@ -345,7 +347,14 @@ export function TaskTagSelect({
         }`}
       >
         <span className={`dw-fselect-value${!selectedTag && !showPending ? " is-placeholder" : ""}`}>
-          <span className="dw-fselect-dot" style={{ background: displayDotColor }} />
+          {!selectedTag && !showPending ? (
+            <svg width="15" height="15" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+              <path strokeLinejoin="round" d="M3.5 4h9l8.3 8.3a1.6 1.6 0 0 1 0 2.3l-6.3 6.3a1.6 1.6 0 0 1-2.3 0L3.5 12.2z" />
+              <circle cx="8.4" cy="8.6" r="1.1" />
+            </svg>
+          ) : (
+            <span className="dw-fselect-dot" style={{ background: displayDotColor }} />
+          )}
           <span className="dw-fselect-label">{displayLabel}</span>
           {showPending && <span className="dw-fselect-pending-pill">待新建</span>}
         </span>
@@ -367,8 +376,7 @@ export function TaskTagSelect({
             style={{
               ...(menuPos.top !== undefined ? { top: `${menuPos.top}px` } : { bottom: `${menuPos.bottom ?? 10}px` }),
               left: `${menuPos.left}px`,
-              minWidth: `${menuPos.width}px`,
-              maxWidth: `${Math.max(menuPos.width, 276)}px`,
+              width: `${menuPos.width}px`,
             }}
             onMouseDown={(e) => e.stopPropagation()}
           >
@@ -413,51 +421,66 @@ export function TaskTagSelect({
               )}
             </div>
 
-            <div ref={listRef} className="dw-tag-select-list win-scroll" role="listbox" aria-label={ariaLabel}>
+            <div ref={listRef} className="dw-tag-select-list win-scroll" role="group" aria-label={ariaLabel}>
               {visibleOptions.map((opt, idx) => {
                 const isSelected = opt.value === value;
                 const isHighlighted = idx === highlightIdx;
                 return (
-                  <button
-                    key={opt.value || "__untagged__"}
-                    type="button"
-                    role="option"
-                    aria-selected={isSelected}
-                    data-tag-opt-idx={idx}
-                    title={opt.title}
-                    disabled={creating}
-                    onMouseEnter={() => setHighlightIdx(idx)}
-                    onClick={() => finishSelection(opt.value)}
-                    className={`dw-fselect-option${isSelected ? " is-selected" : ""}${
-                      isHighlighted ? " is-highlighted" : ""
-                    }${opt.depth === 1 ? " is-nested" : ""}`}
-                  >
-                    <span className="dw-fselect-opt-main">
-                      {opt.depth === 1 && <span className="dw-fselect-branch" aria-hidden="true" />}
-                      <span className="dw-fselect-dot" style={{ background: opt.dotColor }} />
-                      <span className="dw-fselect-label">
-                        {opt.parentPrefix && (
-                          <span className="dw-tag-select-parent-prefix">{opt.parentPrefix} / </span>
-                        )}
-                        {opt.label}
+                  <div className="dw-tag-select-row" key={opt.value || "__untagged__"}>
+                    <button
+                      type="button"
+                      aria-pressed={isSelected}
+                      data-tag-opt-idx={idx}
+                      title={opt.title}
+                      disabled={creating}
+                      onMouseEnter={() => setHighlightIdx(idx)}
+                      onClick={() => finishSelection(opt.value)}
+                      className={`dw-fselect-option${isSelected ? " is-selected" : ""}${
+                        isHighlighted ? " is-highlighted" : ""
+                      }${opt.depth === 1 ? " is-nested" : ""}`}
+                    >
+                      <span className="dw-fselect-opt-main">
+                        {opt.depth === 1 && <span className="dw-fselect-branch" aria-hidden="true" />}
+                        <span className="dw-fselect-dot" style={{ background: opt.dotColor }} />
+                        <span className="dw-fselect-label">
+                          {opt.parentPrefix && (
+                            <span className="dw-tag-select-parent-prefix">{opt.parentPrefix} / </span>
+                          )}
+                          {opt.label}
+                        </span>
                       </span>
-                    </span>
-                    {isSelected && (
-                      <span className="dw-fselect-opt-right">
-                        <svg
-                          width="13"
-                          height="13"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2.5"
-                          aria-hidden="true"
-                        >
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                        </svg>
-                      </span>
+                      {isSelected && (
+                        <span className="dw-fselect-opt-right">
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.5"
+                            aria-hidden="true"
+                          >
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                          </svg>
+                        </span>
+                      )}
+                    </button>
+                    {onCreateTag && opt.value && !opt.depth && !opt.parentPrefix && (
+                      <button
+                        type="button"
+                        className="dw-tag-child-add"
+                        aria-label={`在「${opt.label}」下新建子标签`}
+                        disabled={creating}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          setQuery(opt.label + "/");
+                          searchInputRef.current?.focus({ preventScroll: true });
+                        }}
+                      >
+                        + 子标签
+                      </button>
                     )}
-                  </button>
+                  </div>
                 );
               })}
 
@@ -470,12 +493,12 @@ export function TaskTagSelect({
 
             {onCreateTag && !trimmedQuery && (
               <div className="dw-tag-select-tip">
-                输入名称可新建，支持 <strong>一级#二级</strong> 或 <strong>一级/二级</strong>
+                输入名称可新建，输入 <strong>一级/二级</strong> 可同时创建两级
               </div>
             )}
 
             {canCreate && createSpec && (
-              <div className="dw-tag-select-create">
+              <div className="dw-tag-select-create" onMouseEnter={() => setHighlightIdx(visibleOptions.length)}>
                 {createSpec.parentId ? (
                   <div className="dw-tag-select-inherit">
                     <span
@@ -491,19 +514,24 @@ export function TaskTagSelect({
                     role="radiogroup"
                     aria-label="选择新标签颜色"
                     onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        if (!e.repeat) void handleCreateNew();
+                        return;
+                      }
                       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
                       e.preventDefault();
                       e.stopPropagation();
-                      const idx = TAG_COLORS.findIndex((c) => c.color === newColor);
-                      const next = (idx + (e.key === "ArrowRight" ? 1 : -1) + TAG_COLORS.length) % TAG_COLORS.length;
-                      setNewColor(TAG_COLORS[next].color);
-                      e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
+                      const color = nextTagColor(newColor, e.key);
+                      setNewColor(color);
+                      const index = QUICK_TAG_COLORS.findIndex((item) => item.color === color);
+                      e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]')[index]?.focus();
                     }}
                   >
                     <span className="dw-tag-select-color-label">
-                      {TAG_COLORS.find((c) => c.color === newColor)?.label}
+                      {QUICK_TAG_COLORS.find((c) => c.color === newColor)?.label}
                     </span>
-                    {TAG_COLORS.map((item) => {
+                    {QUICK_TAG_COLORS.map((item) => {
                       const selected = newColor === item.color;
                       return (
                         <button
@@ -516,7 +544,11 @@ export function TaskTagSelect({
                           title={item.label}
                           disabled={creating}
                           className={`dw-tag-select-swatch${selected ? " is-selected" : ""}`}
-                          onClick={() => setNewColor(item.color)}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            setHighlightIdx(visibleOptions.length);
+                            setNewColor(item.color);
+                          }}
                         >
                           <span style={{ background: TAG_COLOR_CSS[item.color] }} />
                         </button>
@@ -529,7 +561,6 @@ export function TaskTagSelect({
                   type="button"
                   className={`dw-tag-select-create-btn${isCreateHighlighted ? " is-highlighted" : ""}`}
                   disabled={creating}
-                  onMouseEnter={() => setHighlightIdx(visibleOptions.length)}
                   onClick={() => void handleCreateNew()}
                 >
                   <span className="dw-tag-select-create-plus" aria-hidden="true">

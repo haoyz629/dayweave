@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useLayoutEffect, useMemo, type KeyboardEvent } from "react";
-import { TAG_COLOR_CSS, type AppModule, type Draft, type Note, type NoteGroup, type NoteInput, type Tag, type TagColor } from "../types/dayweave";
-import { getTagFullPath, orderTagsHierarchically } from "../utils/tags";
+import { type AppModule, type Draft, type Note, type NoteGroup, type NoteInput, type Tag, type TagColor } from "../types/dayweave";
+import { TaskTagSelect } from "./TaskTagSelect";
 import { CaptureIcon, CaptureModes } from "./CaptureModes";
 import { tip } from "./TooltipHost";
 import { snapMinutes } from "../utils/timelineLayout";
@@ -14,7 +14,7 @@ import type {
 import { getNoteDisplayTitle } from "../utils/markdownNote";
 import { NoteGroupPicker } from "./NoteGroupPicker";
 import { FluentDatePicker } from "./FluentDatePicker";
-import { QuickCaptureAutocompleteMenu, QuickTagCreateConfirm } from "./QuickCaptureAutocomplete";
+import { QuickCaptureAutocompleteMenu, QuickTagCreateConfirm, useQuickTagAction, useTagInputResume } from "./QuickCaptureAutocomplete";
 import {
   extractNoteDateFromText,
   extractNoteGroupFromText,
@@ -26,6 +26,7 @@ import {
   getQuickAutocompleteOptionCount,
   getQuickCaptureAutocomplete,
   replacePendingQuickTagToken,
+  stripQuickTagTokens,
   toggleQuickDirective,
   toggleQuickDatePrefix,
 } from "../utils/quickCapture";
@@ -152,8 +153,13 @@ export function TopQuickCapture({
           hasGroup: note && Boolean(groupDefault),
         })
       : null;
+  const waitingForChild = open && !note && !dismissed && !ac && /[#＃][^\s#＃/／]+[/／]$/.test(task);
   const acOptionCount = getQuickAutocompleteOptionCount(ac);
   const choice = acOptionCount > 0 ? Math.min(idx, acOptionCount - 1) : 0;
+  const resumeTagInput = useTagInputResume(editor, busy, open && !note);
+  const tagAction = useQuickTagAction(ac, choice, highlight, busy, (candidate, color) =>
+    void confirmTagCreate({ candidate, color, intent: "insert", submitAfterCreate: false }),
+  );
   const recent = useMemo(
     () =>
       picker
@@ -227,7 +233,7 @@ export function TopQuickCapture({
     if (!open) return;
     function outside(e: PointerEvent | FocusEvent) {
       if (!(e.target instanceof Element)) return;
-      if (e.target.closest(".dw-note-tag-popover,.dw-date-popover")) return;
+      if (e.target.closest(".dw-note-tag-popover,.dw-date-popover,.dw-tag-select-menu")) return;
       if (!box.current?.contains(e.target)) close();
       else if (!e.target.closest(".destination,.add-here")) pick(false);
     }
@@ -235,7 +241,7 @@ export function TopQuickCapture({
       if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       if (tagConfirm) cancelTagConfirm();
-      else if (ac) dismiss(true);
+      else if (ac || waitingForChild) dismiss(true);
       else if (picker) {
         pick(false);
         focus();
@@ -250,7 +256,7 @@ export function TopQuickCapture({
       document.removeEventListener("focusin", outside, true);
       document.removeEventListener("keydown", esc);
     };
-  }, [open, tagConfirm, ac, picker, details]);
+  }, [open, tagConfirm, ac, waitingForChild, picker, details]);
   useLayoutEffect(() => {
     const e = editor.current;
     if (!e || !wide) return;
@@ -268,7 +274,8 @@ export function TopQuickCapture({
       }
     } else {
       setTask(next.replace(/\n/g, " "));
-      if (/[/、]$/.test(next)) showDetails(true);
+      if (/[#＃][^\s]*$/.test(next)) showDetails(false);
+      else if (/[/、]$/.test(next)) showDetails(true);
       else if (!next.trim()) showDetails(false);
     }
     setPos(pos);
@@ -277,10 +284,6 @@ export function TopQuickCapture({
   }
   function select(item: QuickAutocompleteItem) {
     if (!ac) return;
-    if (item.category === "create-tag" && item.createTag) {
-      openTagCreateConfirm(item.createTag, "insert");
-      return;
-    }
     const next = applyQuickAutocomplete(value, ac.triggerStart, ac.triggerEnd, item);
     if (note) {
       const stripped = value.slice(0, ac.triggerStart) + value.slice(ac.triggerEnd);
@@ -338,25 +341,28 @@ export function TopQuickCapture({
     }
     close();
   }
-  async function confirmTagCreate() {
-    if (!tagConfirm || pending.current) return;
-    const { candidate, color, submitAfterCreate } = tagConfirm;
+  async function confirmTagCreate(current = tagConfirm) {
+    if (!current || pending.current) return;
+    const { candidate, color, submitAfterCreate } = current;
     await save(async () => {
       const created = await onCreateTag(
         candidate.name,
         color,
         candidate.parentId || undefined,
         candidate.parentName,
-        submitAfterCreate ? { silentSuccessToast: true } : undefined,
+        { silentSuccessToast: true },
       );
-      if (!created) return false;
+      if (!created) {
+        if (!tagConfirm) resumeTagInput(pos);
+        return false;
+      }
       const replaced = replacePendingQuickTagToken(task, candidate, created, editor.current?.selectionStart);
       if (submitAfterCreate) {
         const ok = await onQuickCapture(replaced.value.trim(), [created]);
         if (!ok) {
           setTask(replaced.value);
           setTagConfirm(null);
-          requestAnimationFrame(() => focus(replaced.nextCaret));
+          resumeTagInput(replaced.nextCaret);
           return false;
         }
         setTask("");
@@ -366,7 +372,8 @@ export function TopQuickCapture({
       }
       setTask(replaced.value);
       setTagConfirm(null);
-      requestAnimationFrame(() => focus(replaced.nextCaret));
+      dismiss(true);
+      resumeTagInput(replaced.nextCaret);
       return true;
     });
   }
@@ -380,6 +387,11 @@ export function TopQuickCapture({
       if (e.key === "Enter") e.preventDefault();
       return;
     }
+    if (e.key === "Enter" && (e.repeat || waitingForChild)) {
+      e.preventDefault();
+      return;
+    }
+    if (tagAction?.handleKeyDown(e)) return;
     if (ac && acOptionCount > 0 && ["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) {
       e.preventDefault();
       if (e.key === "Enter") {
@@ -444,6 +456,14 @@ export function TopQuickCapture({
         {token}
       </button>
     );
+  }
+  function chooseTag(id: string, created?: Tag) {
+    const tag = created ?? tags.find((t) => t.id === id);
+    const clean = stripQuickTagTokens(task, tags).trimEnd();
+    const next = tag ? `${clean ? clean + " " : ""}#${tag.name} ` : clean;
+    setTask(next);
+    dismiss(true);
+    showDetails(false);
   }
   function detailed() {
     const date = preview.targetDate || selectedDate;
@@ -623,29 +643,9 @@ export function TopQuickCapture({
                   {["今天", "明天", "后天", "下周一"].map((t) => chip("date", t, active.datePrefix === t))}
                 </div>
                 <div className="dw-quick-hint-row">
-                  <span>属性</span>
+                  <span>优先级</span>
                   {chip("priority", "高优", active.isP1)}
                   {chip("priority", "中优", active.isP2)}
-                  {orderTagsHierarchically(tags).map((t) => {
-                    const fullPath = getTagFullPath(tags, t);
-                    return (
-                      <button
-                        type="button"
-                        className="plain dw-hint-chip"
-                        key={t.id}
-                        title={fullPath}
-                        aria-pressed={active.tagId === t.id}
-                        onClick={() => directive("tag", "#" + t.name)}
-                      >
-                        <span
-                          className="dw-qc-ac-dot"
-                          style={{ background: TAG_COLOR_CSS[t.color] ?? TAG_COLOR_CSS.blue }}
-                          aria-hidden="true"
-                        />
-                        <span>{t.name}</span>
-                      </button>
-                    );
-                  })}
                 </div>
               </div>
             )}
@@ -664,7 +664,11 @@ export function TopQuickCapture({
                 onKeepPlainText={keepPlainTextSubmit}
                 onCancel={cancelTagConfirm}
               />
-            ) : open && (
+            ) : waitingForChild ? (
+              <div className="compose-bottom">
+                <div className="task-info" role="status">继续输入子标签名称</div>
+              </div>
+            ) : open && (note || !ac) && (
               <div className="compose-bottom">
                 {note ? (
                   target ? (
@@ -704,35 +708,18 @@ export function TopQuickCapture({
                         {preview.priority}
                       </strong>
                     )}
-                    {matchedTag && (
-                      <span
-                        className="dw-qc-chip is-tag dw-quick-preview-tag"
-                        title={`标签：${getTagFullPath(tags, matchedTag)}`}
-                      >
-                        <span
-                          className="dw-qc-ac-dot"
-                          style={{ background: TAG_COLOR_CSS[matchedTag.color] ?? TAG_COLOR_CSS.blue }}
-                          aria-hidden="true"
-                        />
-                        <span className="dw-quick-preview-tag-name">{matchedTag.name}</span>
-                      </span>
-                    )}
-                    {pendingTag && (
-                      <button
-                        type="button"
-                        className="dw-qc-chip is-pending-tag dw-quick-preview-tag"
-                        title={`标签「${pendingTag.parentName ? `${pendingTag.parentName} / ${pendingTag.name}` : pendingTag.name}」不存在，点击确认新建`}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => openTagCreateConfirm(pendingTag, "insert")}
-                      >
-                        <span className="dw-qc-pending-plus" aria-hidden="true">
-                          +
-                        </span>
-                        <span className="dw-quick-preview-tag-name">{pendingTag.name}</span>
-                        <span className="dw-qc-pending-badge">未建</span>
-                      </button>
-                    )}
-                    {previewHasTitle && <b>{previewDisplayTitle}</b>}
+                    <TaskTagSelect
+                      compact
+                      tags={tags}
+                      placeholder="标签"
+                      untaggedLabel="无标签"
+                      value={matchedTag?.id ?? ""}
+                      pendingTag={pendingTag}
+                      onCreateTag={onCreateTag}
+                      onChange={chooseTag}
+                      onAfterSelect={() => focus()}
+                    />
+                    {previewHasTitle && previewDisplayTitle !== task.trim() && <b>{previewDisplayTitle}</b>}
                   </div>
                 )}
                 <div className="capture-space" />
@@ -771,7 +758,7 @@ export function TopQuickCapture({
                   </button>
                 )}
                 <button type="submit" className="dw-btn-primary commit" disabled={!ready || busy}>
-                  {note ? (target ? "追加" : "保存") : "创建"}
+                  {note ? (target ? "追加" : "保存") : "创建任务"}
                   {!wide && <CaptureIcon name="enter" size={14} />}
                 </button>
               </div>
@@ -781,10 +768,9 @@ export function TopQuickCapture({
                 items={ac.items}
                 activeIndex={choice}
                 mode={mode}
-                createTagCandidate={ac.createTagCandidate}
+                tagAction={tagAction}
                 onHover={highlight}
                 onSelect={select}
-                onRequestCreateTag={(cand) => openTagCreateConfirm(cand, "insert")}
               />
             )}
             {open && picker && (

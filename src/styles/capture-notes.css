@@ -179,6 +179,7 @@
 }
 .dw-top-capture .task-info b {
   min-width: 0;
+  flex-shrink: 2;
 }
 .dw-top-capture .task-info {
   overflow: hidden;
@@ -187,24 +188,39 @@
 .dw-top-capture .task-info > strong {
   flex: none;
 }
-.dw-top-capture .task-info .dw-quick-preview-tag {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 120px;
-  line-height: normal;
+.dw-top-capture .task-info .dw-fselect-trigger {
+  width: auto;
+  max-width: 172px;
+  min-width: 76px;
+  gap: 5px;
+  padding: 0 6px;
+  border-radius: var(--w-radius-sm);
 }
-.dw-top-capture .task-info .dw-quick-preview-tag.is-pending-tag {
-  max-width: 156px;
+.dw-top-capture .task-info .dw-fselect-trigger:not(.is-pending-tag, .is-open, :focus-visible) {
+  background: var(--w-subtle);
+  border-color: transparent;
 }
-.dw-top-capture .task-info .dw-quick-preview-tag .dw-qc-ac-dot {
-  width: 6px;
-  height: 6px;
+.dw-top-capture .task-info .dw-fselect-trigger:hover:not(:disabled) {
+  background: var(--w-accent-soft);
 }
-.dw-top-capture .task-info .dw-quick-preview-tag-name {
-  min-width: 0;
-  line-height: normal;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.dw-top-capture .task-info .dw-fselect-value {
+  gap: 6px;
+}
+.dw-top-capture .task-info .dw-fselect-value.is-placeholder {
+  color: var(--w-text-2);
+}
+.dw-top-capture .composer:not(:has(.compose-bottom)) > .dw-qc-ac-pop {
+  position: relative;
+  top: auto;
+  border: none;
+  border-top: 1px solid var(--w-divider-soft);
+  border-radius: 0;
+  border-bottom-left-radius: inherit;
+  border-bottom-right-radius: inherit;
+  box-shadow: none;
+}
+.dw-top-capture .composer > .dw-qc-ac-pop.is-create-only .dw-qc-ac-create-foot {
+  background: color-mix(in srgb, var(--w-canvas) 68%, var(--w-surface));
 }
 @media (max-width: 1050px) {
   .dw-top-capture .task-info {
@@ -526,6 +542,9 @@
 }
 
 @container (max-width:500px) {
+  .dw-top-capture .task-info b {
+    display: none;
+  }
   .dw-top-capture .switch-tip,
   .dw-top-capture .shortcut {
     display: none;
@@ -538,7 +557,7 @@
   }
   .dw-top-capture .task-info {
     gap: 6px;
-    max-width: calc(100% - 148px);
+    max-width: calc(100% - 166px);
   }
   .dw-top-capture .compose-bottom .task-info > span:last-of-type {
     overflow: hidden;
@@ -547,6 +566,12 @@
   }
   .dw-top-capture .hotkeys {
     font-size: 10.5px;
+  }
+}
+@container (max-width:455px) {
+  .dw-top-capture .task-info {
+    width: 100%;
+    max-width: none;
   }
 }
 @container (max-width:410px) {
@@ -568,9 +593,6 @@
   }
   .dw-top-capture .compose-bottom .dw-note-meta-pill {
     max-width: 76px;
-  }
-  .dw-top-capture .task-info {
-    max-width: calc(100% - 140px);
   }
 }
 /* Notebook navigation, list and document */
